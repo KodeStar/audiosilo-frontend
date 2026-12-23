@@ -5,6 +5,7 @@ import type {
   BridgeEstimate,
   BridgeEstimateBook,
   BridgeJob,
+  BridgeSeriesBook,
   ServerInfo,
   SidecarsGenerateParams,
   User,
@@ -18,6 +19,7 @@ import {
   SIDECARS_GENERATE,
   statusJobOf,
 } from '@/lib/bridge-jobs';
+import { seriesPositionValue } from '@/lib/series-position';
 
 // The rules behind the player's one Bridge action, "Generate characters and recaps"
 // (Bridge Phase 1a): who may see it, when it is offered, how a job's state reads and the
@@ -132,22 +134,23 @@ export function generateOffer(opts: {
   return generatedShown(content) ? 'regenerate' : 'generate';
 }
 
-/** The order books are queued in: the earlier books of the series first, in reading
- * order (the estimate's `earlier`), when the admin kept that switch on, then this one.
- * Ids ascend in that order, so the Bridge takes them in it. */
+/** The order books are queued in: the chosen books before this one in reading order,
+ * this one, then the chosen books after it (`seriesChoiceBooks`, or the fallback's
+ * `earlier` while that switch is on), each once. Ids ascend in that order, so the Bridge
+ * takes them in it. */
 export function queueOrder(
   current: BookRef,
-  earlier: readonly BridgeEstimateBook[],
-  includeEarlier: boolean,
+  before: readonly BookRef[],
+  after: readonly BookRef[] = [],
 ): BookRef[] {
-  const before = includeEarlier
-    ? earlier.map((b) => ({ library_id: b.library_id, path: b.path }))
-    : [];
-  return [
-    ...before.filter((b) => !(b.library_id === current.library_id && b.path === current.path)),
-    current,
-  ];
+  const ref = (b: BookRef) => ({ library_id: b.library_id, path: b.path });
+  const other = (b: BookRef) => !sameBook(b, current);
+  return [...before.filter(other).map(ref), current, ...after.filter(other).map(ref)];
 }
+
+/** Whether two refs name the same book (library and path). */
+export const sameBook = (a: BookRef, b: BookRef) =>
+  a.library_id === b.library_id && a.path === b.path;
 
 /** Queue `books` one after another (each waits for the one before, so their ids keep
  * the order), stopping at the first refusal: the books queued before it stay queued. */
@@ -424,7 +427,7 @@ function figure(v: number | null | undefined): number | null {
 
 /** What the confirmation quotes for a run (see `runEstimate`). */
 export type RunEstimate = {
-  /** How many books the run queues (this one and the earlier ones it takes first). */
+  /** How many books the run queues (this one and the others it takes with it). */
   books: number;
   /** Transcription hours in all: 0 when none is needed (an ebook), null when not known. */
   asrHours: number | null;
@@ -433,18 +436,18 @@ export type RunEstimate = {
 };
 
 /**
- * What generating would take in all: this book's figures plus each earlier book's that
- * the confirmation queues first (`includeEarlier`, the books `queueOrder` adds), so the
- * quote covers every run the button starts. An audio book's 0 transcription hours means
- * "not known" (no figures, or the audio's length unknown), never "none"; an earlier book
- * is always read from its audio.
+ * What generating would take in all: this book's figures plus each other book's the
+ * confirmation queues with it (`others`, the books `queueOrder` adds), so the quote covers
+ * every run the button starts. An audio book's 0 transcription hours means "not known" (no
+ * figures, or the audio's length unknown), never "none"; another book is always read from
+ * its audio.
  */
 export function runEstimate(
-  e: Pick<
-    BridgeEstimate,
-    'library_id' | 'path' | 'source' | 'asr_hours' | 'agent_cost_usd' | 'earlier'
-  >,
-  includeEarlier: boolean,
+  e: Pick<BridgeEstimate, 'library_id' | 'path' | 'source' | 'asr_hours' | 'agent_cost_usd'>,
+  others: readonly Pick<
+    BridgeEstimateBook,
+    'library_id' | 'path' | 'asr_hours' | 'agent_cost_usd'
+  >[],
 ): RunEstimate {
   const hoursOf = (v: number | undefined) => {
     const h = figure(v);
@@ -452,14 +455,188 @@ export function runEstimate(
   };
   let asrHours = e.source === 'ebook' ? 0 : hoursOf(e.asr_hours);
   let costUsd = figure(e.agent_cost_usd);
-  const earlier = includeEarlier
-    ? e.earlier.filter((b) => !(b.library_id === e.library_id && b.path === e.path))
-    : [];
-  for (const b of earlier) {
+  const rest = others.filter((b) => !sameBook(b, e));
+  for (const b of rest) {
     const hours = hoursOf(b.asr_hours);
     asrHours = asrHours === null || hours === null ? null : asrHours + hours;
     const cost = figure(b.agent_cost_usd);
     costUsd = costUsd === null || cost === null ? null : costUsd + cost;
   }
-  return { books: earlier.length + 1, asrHours, costUsd };
+  return { books: rest.length + 1, asrHours, costUsd };
+}
+
+// --- The series around the book (server#638) ---------------------------------------
+// One rule with the console's generate-model.ts (seriesChoices, seriesChoiceBooks,
+// seriesSentence, replaceWarning), its test vectors copied into bridge-model.test.ts. The
+// server works out each book's state; the player has no describe offer.
+
+/**
+ * The confirmation's choice over the book's series: the missing books before it and then
+ * it (`upTo`, the default), every missing book of the list in reading order (`whole`), or
+ * the book alone (`just`).
+ */
+export type SeriesChoice = 'upTo' | 'whole' | 'just';
+
+/** Where a listed book's place in the series starts (a range's start: "3-4" is 3). */
+const placeStart = (b: BridgeSeriesBook) => seriesPositionValue(b.series_index) ?? NaN;
+
+/**
+ * The series' books split around the confirmation's book, in reading order, and `earlier`:
+ * the ones before it that start below its place. A copy at its place, or a single book at
+ * a range's start, is listed before it but is never generated first or built on (the
+ * server's `earlier` alike).
+ */
+function aroundCurrent(books: readonly BridgeSeriesBook[]): {
+  before: BridgeSeriesBook[];
+  earlier: BridgeSeriesBook[];
+  current?: BridgeSeriesBook;
+  after: BridgeSeriesBook[];
+} {
+  const at = books.findIndex((b) => b.current);
+  if (at < 0) return { before: [], earlier: [], after: [] };
+  const current = books[at];
+  const before = books.slice(0, at);
+  const start = placeStart(current);
+  return {
+    before,
+    earlier: before.filter((b) => !(placeStart(b) >= start)),
+    current,
+    after: books.slice(at + 1),
+  };
+}
+
+/** Only a missing book is ever queued (a state a newer server adds never is). */
+const missing = (b: BridgeSeriesBook) => b.state === 'missing';
+
+/**
+ * The choices worth offering, in order: `upTo` while an earlier book is missing, `whole`
+ * while one after it is, and `just` beside either; none when every choice would queue the
+ * book alone.
+ */
+export function seriesChoices(books: readonly BridgeSeriesBook[]): SeriesChoice[] {
+  const { earlier, after } = aroundCurrent(books);
+  const out: SeriesChoice[] = [];
+  if (earlier.some(missing)) out.push('upTo');
+  if (after.some(missing)) out.push('whole');
+  return out.length ? [...out, 'just'] : [];
+}
+
+/** The choice the confirmation starts on: `upTo` when offered, else the book alone. */
+export function defaultSeriesChoice(books: readonly BridgeSeriesBook[]): SeriesChoice {
+  return seriesChoices(books)[0] === 'upTo' ? 'upTo' : 'just';
+}
+
+/**
+ * The books a choice queues besides the confirmation's book, in reading order: only
+ * missing ones (a book done, with an open generate job, busy with another job or that
+ * couldn't be checked is never queued), `upTo` only the earlier ones. The book goes in its
+ * place among them (`queueOrder`). `busy` is the busy books the choice passes over (its
+ * range's, none for `just`), which the confirmation counts apart.
+ */
+export function seriesChoiceBooks(
+  books: readonly BridgeSeriesBook[],
+  choice: SeriesChoice,
+): { before: BridgeSeriesBook[]; after: BridgeSeriesBook[]; busy: BridgeSeriesBook[] } {
+  const { before, earlier, after } = aroundCurrent(books);
+  const inBefore = choice === 'just' ? [] : choice === 'upTo' ? earlier : before;
+  const inAfter = choice === 'whole' ? after : [];
+  return {
+    before: inBefore.filter(missing),
+    after: inAfter.filter(missing),
+    busy: [...inBefore, ...inAfter].filter((b) => b.state === 'busy'),
+  };
+}
+
+const SERIES_STATES = [
+  'done',
+  'queued',
+  'generating',
+  'waiting',
+  'busy',
+  'missing',
+  'unknown',
+] as const;
+type KnownSeriesState = (typeof SERIES_STATES)[number];
+
+/** A listed book's state words (a done book's by where its recaps come from), or null for a
+ * state a newer server adds. */
+export function seriesStateKey(b: Pick<BridgeSeriesBook, 'state' | 'recaps_from'>) {
+  if (b.state === 'done' && b.recaps_from === 'community') {
+    return 'bridge.generate.series.state.doneCommunity' as const;
+  }
+  return (SERIES_STATES as readonly string[]).includes(b.state)
+    ? (`bridge.generate.series.state.${b.state as KnownSeriesState}` as const)
+    : null;
+}
+
+/** The series sentence's words (`seriesSentence`). */
+export type SeriesSentence = {
+  key:
+    | 'bridge.generate.series.opens'
+    | 'bridge.generate.series.waits'
+    | 'bridge.generate.series.first'
+    | 'bridge.generate.series.without'
+    | 'bridge.generate.series.builds'
+    | 'bridge.generate.series.communityOnly'
+    | 'bridge.generate.series.busy'
+    | 'bridge.generate.series.unchecked';
+  values: { book: string; prev: string };
+};
+
+/**
+ * The one sentence saying what the run builds on, from the nearest earlier book
+ * (`aroundCurrent`): an open generate job there means it waits for that book and builds on
+ * it; a missing one goes first when the choice queues it, else the book starts without it;
+ * a done one is built on, unless its recaps are only the community's and the Bridge can't
+ * build on those (the estimate's `can_carryover`, `carryover`): then the book runs as a
+ * series opener; one busy with another job isn't generated now, so the book may start
+ * without it (it never goes first); one that couldn't be checked (or in a state this
+ * player doesn't know) may be missed. No book before it: it opens the series.
+ */
+export function seriesSentence(
+  books: readonly BridgeSeriesBook[],
+  choice: SeriesChoice,
+  carryover: boolean,
+): SeriesSentence {
+  const { earlier, current } = aroundCurrent(books);
+  const prev = earlier.at(-1);
+  const values = { book: current?.series_index ?? '', prev: prev?.series_index ?? '' };
+  if (!prev) return { key: 'bridge.generate.series.opens', values };
+  switch (prev.state) {
+    case 'queued':
+    case 'generating':
+    case 'waiting':
+      return { key: 'bridge.generate.series.waits', values };
+    case 'missing':
+      return {
+        key: choice === 'just' ? 'bridge.generate.series.without' : 'bridge.generate.series.first',
+        values,
+      };
+    case 'busy':
+      return { key: 'bridge.generate.series.busy', values };
+    case 'done':
+      return {
+        key:
+          prev.recaps_from === 'community' && !carryover
+            ? 'bridge.generate.series.communityOnly'
+            : 'bridge.generate.series.builds',
+        values,
+      };
+    default:
+      return { key: 'bridge.generate.series.unchecked', values };
+  }
+}
+
+/**
+ * The confirmation's warning that a run rewrites files the book has, as a key, or null for
+ * none: any generated characters or recaps, and a hand-placed `recaps.json` holding only a
+ * summary, which `has.local` doesn't count but `has.files` does (server#616), in words of
+ * its own. From an older server (no `files`), `has.local` alone.
+ */
+export function replaceWarning(e: Pick<BridgeEstimate, 'has'>) {
+  const { local, files = local } = e.has;
+  if (local.characters || local.recaps || files.characters) {
+    return 'bridge.generate.replaces' as const;
+  }
+  return files.recaps ? ('bridge.generate.replacesSummary' as const) : null;
 }

@@ -2124,6 +2124,39 @@ export type BridgeEstimateBook = {
   agent_cost_usd: number | null;
 };
 
+/** A book's state in the estimate's series list (server#638, the server's `seriesState`):
+ * `done` (recaps generated here or the community's: `recaps_from`), an open generate job
+ * `queued`, `generating` or `waiting` (parked, needs attention), `busy` (an open job of
+ * another kind refuses a generate job now, a chapter detection, say), `missing` (none), or
+ * `unknown` (the community couldn't be asked). Only a `missing` book is ever queued. The
+ * wire field stays open: a state a newer server adds is never queued either. */
+export type BridgeSeriesState =
+  'done' | 'queued' | 'generating' | 'waiting' | 'busy' | 'missing' | 'unknown' | (string & {});
+
+/** A book of the estimate's series list (`BridgeEstimateSeries.books`). */
+export type BridgeSeriesBook = BridgeEstimateBook & {
+  /** The estimate's own book. */
+  current?: boolean;
+  state: BridgeSeriesState;
+  /** Where a `done` book's recaps come from. */
+  recaps_from?: 'generated' | 'community';
+  /** Its open generate job, in an open state. */
+  job_id?: number;
+  /** It has a description, generated here or the community's; absent when not known. The
+   * player writes none (the console's describe offer). */
+  description?: boolean;
+};
+
+/** The book's numbered series around it (server#638): the nearest 30 books before and
+ * after it in its library, in reading order, the book itself among them (`current`);
+ * `more_before`/`more_after` when the list leaves some out. */
+export type BridgeEstimateSeries = {
+  name: string;
+  more_before: boolean;
+  more_after: boolean;
+  books: BridgeSeriesBook[];
+};
+
 /** What a book already has, per source (the estimate's `has`). `description` (Bridge
  * Phase 1c): the community's `community_description`, or one generated here; absent on
  * older servers. */
@@ -2160,11 +2193,26 @@ export type BridgeEstimate = {
   /** The Bridge is online and runs `sidecars.describe` (a description from the notes it
    * kept, Bridge Phase 1c); the player queues none. Absent on older servers. */
   can_describe?: boolean;
+  /** The Bridge builds a book's run on an earlier book's community recaps when it has no
+   * notes of its own of that book (server#638); without it the series sentence says that
+   * book's successor starts fresh. Absent on older servers. */
+  can_carryover?: boolean;
   /** `community_unknown`: the community couldn't be asked just now, so `community` is no
-   * answer (never "none"); omitted otherwise. */
-  has: { community: BridgeContentFlags; local: BridgeContentFlags; community_unknown?: boolean };
-  /** At most 10, reading order. */
+   * answer (never "none"); omitted otherwise. `files` (server#616): every generated file
+   * the book has, a hand-placed `recaps.json` holding only a summary included (what a run
+   * rewrites); absent on older servers. */
+  has: {
+    community: BridgeContentFlags;
+    local: BridgeContentFlags;
+    files?: BridgeContentFlags;
+    community_unknown?: boolean;
+  };
+  /** The nearest earlier books still missing recaps, at most 10, reading order: for a
+   * server without `series` (the dialog's fallback). */
   earlier: BridgeEstimateBook[];
+  /** The book's series around it (server#638): null for a book in no numbered series,
+   * absent from an older server (the dialog falls back to `earlier`). */
+  series?: BridgeEstimateSeries | null;
   /** The open `sidecars.generate` job for this book, else (Bridge Phase 1d) the open job of
    * another kind that refuses a new one now: a `chapters.detect` job queued or working (the
    * server answers a generate job for the book 409 `detect_open` until it ends; the

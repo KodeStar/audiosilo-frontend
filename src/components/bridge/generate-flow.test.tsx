@@ -1,8 +1,15 @@
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, screen, waitFor } from '@testing-library/react-native';
-import { AppState, Text } from 'react-native';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react-native';
+import { AppState, Dimensions, ScrollView, Text } from 'react-native';
 
-import type { BridgeEstimate, BridgeJob, BridgeJobRequest, ServerInfo, User } from '@/api/types';
+import type {
+  BridgeEstimate,
+  BridgeJob,
+  BridgeJobRequest,
+  BridgeSeriesBook,
+  ServerInfo,
+  User,
+} from '@/api/types';
 
 // "Generate characters and recaps" end to end over the real hooks, against a stand-in
 // client: who sees it, the confirmation's estimate, the order books are queued in, and the
@@ -47,6 +54,7 @@ import { qk } from '@/api/hooks';
 import { BRIDGE_POLL_MS } from '@/lib/bridge-jobs';
 import { useSession } from '@/stores/session';
 import { ADMIN, bridgeEstimate, bridgeJob, bridgeServer } from '@/testing/bridge-fixtures';
+import { setFontScale } from '@/testing/font-scale';
 import { notifyQueriesSynchronously } from '@/testing/query-notify';
 import { mountWithPortal } from '@/testing/render-overlay';
 
@@ -534,6 +542,310 @@ describe('the confirmation', () => {
     await fireEvent.press(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByTestId('generate-estimate')).toBeTruthy();
     expect(mockEstimate).toHaveBeenCalledTimes(2);
+  });
+});
+
+// server#638: a server with the series list shows each book's state, offers the choice and
+// says in one sentence what the run builds on; the earlier-books switch is the fallback for
+// a server without it (the tests above).
+describe('the series in the confirmation', () => {
+  const book = (index: string, over: Partial<BridgeSeriesBook> = {}): BridgeSeriesBook => ({
+    library_id: 1,
+    path: `Saga/Book ${index}`,
+    title: `Book ${index}`,
+    series_index: index,
+    asr_hours: 1.5,
+    agent_cost_usd: 10,
+    state: 'missing',
+    ...over,
+  });
+  const SERIES: BridgeSeriesBook[] = [
+    book('1', { state: 'done', recaps_from: 'generated' }),
+    book('1.5', { state: 'busy' }),
+    book('2'),
+    book('3', { current: true }),
+    book('4'),
+    book('5', { state: 'queued', job_id: 7 }),
+  ];
+  const withSeries = (over: Partial<BridgeEstimate> = {}) =>
+    bridgeEstimate({
+      path: TARGET.path,
+      // What an older client reads: never shown beside the list.
+      earlier: EARLIER,
+      can_carryover: false,
+      series: { name: 'Saga', more_before: false, more_after: true, books: SERIES },
+      ...over,
+    });
+  const open = async () => {
+    await mount();
+    await fireEvent.press(await screen.findByTestId('generate-action'));
+    return screen.findByTestId('generate-series');
+  };
+  const queuedPaths = () => mockQueue.mock.calls.map(([j]) => j.path);
+
+  beforeEach(() => {
+    mockEstimate.mockResolvedValue(withSeries());
+  });
+
+  it('lists the series with each state, up to here by default, and queues the missing earlier book first', async () => {
+    await open();
+    expect(screen.getByText('Series: Saga')).toBeTruthy();
+    expect(screen.getByText('Done')).toBeTruthy();
+    expect(screen.getByText('Busy with another job')).toBeTruthy();
+    expect(screen.getByText('Queued')).toBeTruthy();
+    expect(screen.getAllByText('Not yet')).toHaveLength(3);
+    expect(screen.getByText('Later books not shown')).toBeTruthy();
+    expect(screen.queryByText('Earlier books not shown')).toBeNull();
+    // The old switch never shows beside the list.
+    expect(screen.queryByTestId('generate-earlier')).toBeNull();
+    expect(screen.getByRole('radio', { name: /^Up to here/, checked: true })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: /^The whole series/, checked: false })).toBeTruthy();
+    expect(screen.getByRole('radio', { name: /^Just this book/, checked: false })).toBeTruthy();
+    expect(screen.getByTestId('generate-series-sentence')).toHaveTextContent(
+      'Book 2 goes first; book 3 waits for it and builds on it.',
+    );
+    // Book 1.5 is busy: skipped, said apart, never queued.
+    expect(screen.getByTestId('generate-series-skipped')).toHaveTextContent(
+      '1 book busy with another job is skipped this time.',
+    );
+    expect(screen.getByText('About 4h for 2 books')).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId('generate-confirm'));
+    await waitFor(() => expect(mockQueue).toHaveBeenCalledTimes(2));
+    expect(queuedPaths()).toEqual(['Saga/Book 2', 'Saga/Book 3']);
+    expect(mockToast).toHaveBeenLastCalledWith({ title: 'Queued 2 books, earliest first.' });
+  });
+
+  it('queues the whole series in reading order, never a busy or queued book', async () => {
+    await open();
+    await fireEvent.press(screen.getByTestId('generate-series-whole'));
+    expect(screen.getByRole('radio', { name: /^The whole series/, checked: true })).toBeTruthy();
+    expect(screen.getByText('About 5h 30m for 3 books')).toBeTruthy();
+    expect(screen.getByTestId('generate-confirm')).toHaveTextContent('Generate 3 books');
+    await fireEvent.press(screen.getByTestId('generate-confirm'));
+    await waitFor(() => expect(mockQueue).toHaveBeenCalledTimes(3));
+    expect(queuedPaths()).toEqual(['Saga/Book 2', 'Saga/Book 3', 'Saga/Book 4']);
+  });
+
+  it('queues this book alone, saying it starts without the missing one', async () => {
+    await open();
+    await fireEvent.press(screen.getByTestId('generate-series-just'));
+    expect(screen.getByTestId('generate-series-sentence')).toHaveTextContent(
+      "Book 3 starts without book 2, so its recaps won't know what happened there.",
+    );
+    expect(screen.queryByTestId('generate-series-skipped')).toBeNull();
+    expect(screen.getByText('About 2h 30m')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('generate-confirm'));
+    await waitFor(() => expect(mockQueue).toHaveBeenCalledTimes(1));
+    expect(queuedPaths()).toEqual(['Saga/Book 3']);
+  });
+
+  it('offers no choice when only this book can be queued, and says what it waits for', async () => {
+    mockEstimate.mockResolvedValue(
+      withSeries({
+        series: {
+          name: 'Saga',
+          more_before: false,
+          more_after: false,
+          books: [
+            book('1', { state: 'busy' }),
+            book('2', { state: 'generating', job_id: 6 }),
+            book('3', { current: true }),
+            book('4', { state: 'unknown' }),
+          ],
+        },
+      }),
+    );
+    await open();
+    expect(screen.queryAllByRole('radio')).toHaveLength(0);
+    expect(screen.getByText("Couldn't check")).toBeTruthy();
+    expect(screen.getByTestId('generate-series-sentence')).toHaveTextContent(
+      'Book 3 will wait for book 2 and build on it.',
+    );
+    await fireEvent.press(screen.getByTestId('generate-confirm'));
+    await waitFor(() => expect(mockQueue).toHaveBeenCalledTimes(1));
+    expect(queuedPaths()).toEqual(['Saga/Book 3']);
+  });
+
+  it('says the book starts fresh after community-only recaps, unless the Bridge builds on them', async () => {
+    const books = [
+      book('2', { state: 'done', recaps_from: 'community' }),
+      book('3', { current: true }),
+    ];
+    const series = { name: 'Saga', more_before: false, more_after: false, books };
+    mockEstimate.mockResolvedValue(withSeries({ series }));
+    await open();
+    expect(screen.getByText('Done (community)')).toBeTruthy();
+    expect(screen.getByTestId('generate-series-sentence')).toHaveTextContent(
+      "Book 3 starts fresh: book 2's recaps are the community's, and the Bridge has no notes of it to build on.",
+    );
+    await fireEvent.press(screen.getByRole('button', { name: 'Cancel' }));
+    mockEstimate.mockResolvedValue(withSeries({ series, can_carryover: true }));
+    await fireEvent.press(screen.getByTestId('generate-action'));
+    await waitFor(() =>
+      expect(screen.getByTestId('generate-series-sentence')).toHaveTextContent(
+        'Book 3 builds on book 2.',
+      ),
+    );
+  });
+
+  it('warns that a run replaces a recaps.json holding only a summary (server#616)', async () => {
+    const none = { characters: false, recaps: false, description: false };
+    mockEstimate.mockResolvedValue(
+      withSeries({ has: { community: none, local: none, files: { ...none, recaps: true } } }),
+    );
+    await open();
+    expect(screen.getByTestId('generate-replaces')).toHaveTextContent(
+      "This replaces the book's recaps.json, which holds a summary only.",
+    );
+  });
+
+  it('warns that a run replaces what it generated before, from an older server too', async () => {
+    const none = { characters: false, recaps: false };
+    mockEstimate.mockResolvedValue(
+      bridgeEstimate({ has: { community: none, local: { characters: true, recaps: false } } }),
+    );
+    await mount();
+    await fireEvent.press(await screen.findByTestId('generate-action'));
+    expect(await screen.findByTestId('generate-replaces')).toHaveTextContent(
+      'This replaces the characters and recaps generated before.',
+    );
+    expect(screen.queryByTestId('generate-series')).toBeNull();
+  });
+
+  it('says no more than the estimate for a book in no numbered series', async () => {
+    mockEstimate.mockResolvedValue(withSeries({ series: null, earlier: [] }));
+    await mount();
+    await fireEvent.press(await screen.findByTestId('generate-action'));
+    expect(await screen.findByTestId('generate-estimate')).toBeTruthy();
+    expect(screen.queryByTestId('generate-series')).toBeNull();
+    expect(screen.queryByTestId('generate-earlier')).toBeNull();
+    expect(screen.queryByTestId('generate-replaces')).toBeNull();
+  });
+
+  // A refused queue reads the list again: a choice it no longer offers (book 4 was queued
+  // from elsewhere meanwhile) gives way to the default.
+  it('falls back to the default when the list read again no longer offers the choice', async () => {
+    mockQueue.mockRejectedValue(new ApiError(500, 'could not queue'));
+    await open();
+    await fireEvent.press(screen.getByTestId('generate-series-whole'));
+    mockEstimate.mockResolvedValue(
+      withSeries({
+        series: {
+          name: 'Saga',
+          more_before: false,
+          more_after: false,
+          books: [book('2'), book('3', { current: true }), book('4', { state: 'queued' })],
+        },
+      }),
+    );
+    await fireEvent.press(screen.getByTestId('generate-confirm'));
+    await waitFor(() => expect(screen.queryByTestId('generate-series-whole')).toBeNull());
+    expect(screen.getByRole('radio', { name: /^Up to here/, checked: true })).toBeTruthy();
+    expect(screen.getByTestId('generate-confirm')).toHaveTextContent('Generate 2 books');
+  });
+
+  describe('at each text size', () => {
+    afterEach(async () => {
+      await setFontScale(1);
+    });
+
+    // Beside the place and the state, the title had a few letters' width ("Thre/e").
+    it('stacks each row: place and title together, the state below', async () => {
+      await setFontScale(2);
+      await open();
+      const row = screen.getByTestId('generate-series-current');
+      expect(within(row).getByText('3 Book 3 · this book')).toBeTruthy();
+      expect(within(row).getByText('Not yet')).toBeTruthy();
+      expect(row.props.className).not.toMatch(/\bflex-row\b/);
+    });
+
+    it('lays each row out in one line at the usual size', async () => {
+      await open();
+      const row = screen.getByTestId('generate-series-current');
+      expect(within(row).queryByText('3 Book 3 · this book')).toBeNull();
+      expect(row.props.className).toMatch(/\bflex-row\b/);
+      expect(within(row).getByText('3')).toBeTruthy();
+      expect(within(row).getByText('Book 3 · this book')).toBeTruthy();
+    });
+
+    // At a 32 px browser font the header alone filled the dialog and the estimate's
+    // scroller shrank to nothing.
+    it('scrolls the header with the estimate, which keeps a floor of the window', async () => {
+      await setFontScale(2);
+      await open();
+      const scroller = screen.getByTestId('generate-body');
+      expect(
+        within(scroller).getByText('Generate characters, recaps and a description'),
+      ).toBeTruthy();
+      expect(within(scroller).getByTestId('generate-series')).toBeTruthy();
+      const { height } = Dimensions.get('window');
+      await fireEvent(scroller, 'contentSizeChange', 390, 5000);
+      expect(scroller).toHaveStyle({ minHeight: Math.round(height * 0.3) });
+      // Never taller than what it holds.
+      await fireEvent(scroller, 'contentSizeChange', 390, 120);
+      expect(scroller).toHaveStyle({ minHeight: 120 });
+    });
+
+    // A rem cap grew with a 32 px browser font to the body's whole height, so the book
+    // list was a scroller as tall as the one around it; the scroller starts below the
+    // close button, which the header no longer keeps clear once it scrolls away.
+    it('keeps the book list below the body floor and the body below the close button', async () => {
+      await setFontScale(2);
+      await open();
+      const { height } = Dimensions.get('window');
+      expect(screen.getByTestId('generate-series-list')).toHaveStyle({
+        maxHeight: Math.round(height * 0.2),
+      });
+      expect(screen.getByTestId('generate-body').props.className).toMatch(/\bmt-7\b/);
+    });
+
+    // Lining up the row's bottom with the list's cut off the place and the title's start
+    // of a row taller than the list (a long title, stacked).
+    it('opens the list on the top of a book row taller than the list', async () => {
+      await setFontScale(2);
+      await open();
+      const scrollTo = jest.mocked(ScrollView.prototype.scrollTo);
+      scrollTo.mockClear();
+      const layout = (height: number, y = 0) => ({
+        nativeEvent: { layout: { x: 0, y, width: 300, height } },
+      });
+      await fireEvent(screen.getByTestId('generate-series-list'), 'layout', layout(120));
+      await fireEvent(screen.getByTestId('generate-series-current'), 'layout', layout(200, 150));
+      expect(scrollTo).toHaveBeenCalledWith({ y: 150, animated: false });
+    });
+
+    it('keeps the header above the scroller at the usual size, the floor too', async () => {
+      await open();
+      const scroller = screen.getByTestId('generate-body');
+      expect(
+        within(scroller).queryByText('Generate characters, recaps and a description'),
+      ).toBeNull();
+      await fireEvent(scroller, 'contentSizeChange', 390, 5000);
+      expect(scroller).toHaveStyle({
+        minHeight: Math.round(Dimensions.get('window').height * 0.3),
+      });
+    });
+  });
+
+  // The whole series refused at a later book: this book is queued, so its status takes
+  // the confirmation's place, and the rest are queued from a later book.
+  it('closes once this book is queued when a later book is refused, saying so', async () => {
+    mockQueue.mockImplementation(async (job) => {
+      if (job.path === 'Saga/Book 4') throw new ApiError(500, 'could not queue');
+      return bridgeJob({ id: nextId++, state: 'queued', library_id: 1, path: job.path });
+    });
+    await open();
+    await fireEvent.press(screen.getByTestId('generate-series-whole'));
+    await fireEvent.press(screen.getByTestId('generate-confirm'));
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenLastCalledWith({
+        title: "Queued 2 of 3 books. The rest couldn't be queued.",
+        description:
+          "This book is queued, the books after it aren't. Generate from a later book to queue them.",
+      }),
+    );
+    await waitFor(() => expect(screen.queryByTestId('generate-estimate')).toBeNull());
   });
 });
 

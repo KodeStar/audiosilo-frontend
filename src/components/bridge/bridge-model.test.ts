@@ -1,4 +1,6 @@
 import { ApiError } from '@/api/client';
+import type { BridgeSeriesBook } from '@/api/types';
+import i18n from '@/i18n';
 import en from '@/i18n/locales/en.json';
 import { ADMIN, bridgeEstimate, bridgeJob, bridgeServer } from '@/testing/bridge-fixtures';
 
@@ -11,8 +13,15 @@ import {
   mayGenerate,
   parkReason,
   queueInOrder,
+  defaultSeriesChoice,
   queueOrder,
+  replaceWarning,
   runEstimate,
+  type SeriesChoice,
+  seriesChoiceBooks,
+  seriesChoices,
+  seriesSentence,
+  seriesStateKey,
   stageOf,
   statusJob,
 } from './bridge-model';
@@ -370,17 +379,25 @@ describe('queueOrder and queueInOrder', () => {
     },
   ];
 
-  it('queues the earlier books first, in reading order, then this one', () => {
-    expect(queueOrder(current, earlier, true)).toEqual([
+  it('queues the earlier books first, in reading order, then this one, then the later ones', () => {
+    expect(queueOrder(current, earlier)).toEqual([
       { library_id: 1, path: 'Saga/Book 1' },
       { library_id: 1, path: 'Saga/Book 2' },
       current,
     ]);
+    const later = [{ ...earlier[0], path: 'Saga/Book 4' }];
+    expect(queueOrder(current, earlier, later)).toEqual([
+      { library_id: 1, path: 'Saga/Book 1' },
+      { library_id: 1, path: 'Saga/Book 2' },
+      current,
+      { library_id: 1, path: 'Saga/Book 4' },
+    ]);
   });
 
-  it('queues only this one with the switch off, and never this one twice', () => {
-    expect(queueOrder(current, earlier, false)).toEqual([current]);
-    expect(queueOrder(current, [{ ...earlier[0], path: current.path }], true)).toEqual([current]);
+  it('queues only this one with nothing chosen, and never this one twice', () => {
+    expect(queueOrder(current, [])).toEqual([current]);
+    const self = { ...earlier[0], path: current.path };
+    expect(queueOrder(current, [self], [self])).toEqual([current]);
   });
 
   it('queues one after another, each waiting for the one before', async () => {
@@ -394,7 +411,7 @@ describe('queueOrder and queueInOrder', () => {
       inFlight -= 1;
       return bridgeJob({ path: b.path });
     });
-    const out = await queueInOrder(queueOrder(current, earlier, true), queue);
+    const out = await queueInOrder(queueOrder(current, earlier), queue);
     expect(calls).toEqual(['Saga/Book 1', 'Saga/Book 2', 'Saga/Book 3']);
     expect(out.queued.map((j) => j.path)).toEqual(calls);
     expect(out.error).toBeUndefined();
@@ -406,7 +423,7 @@ describe('queueOrder and queueInOrder', () => {
       if (b.path === 'Saga/Book 2') throw refusal;
       return bridgeJob({ path: b.path });
     });
-    const out = await queueInOrder(queueOrder(current, earlier, true), queue);
+    const out = await queueInOrder(queueOrder(current, earlier), queue);
     expect(queue).toHaveBeenCalledTimes(2);
     expect(out.queued.map((j) => j.path)).toEqual(['Saga/Book 1']);
     expect(out.error).toBe(refusal);
@@ -541,16 +558,16 @@ describe('runEstimate (what the confirmation quotes)', () => {
       agent_cost_usd: 8.5,
     },
   ];
-  const estimate = bridgeEstimate({ path: 'Saga/Book 3', earlier });
+  const estimate = bridgeEstimate({ path: 'Saga/Book 3' });
 
-  it('quotes every run the button queues: this book and the earlier ones', () => {
-    expect(runEstimate(estimate, true)).toEqual({ books: 3, asrHours: 5.25, costUsd: 34.5 });
+  it('quotes every run the button queues: this book and the others', () => {
+    expect(runEstimate(estimate, earlier)).toEqual({ books: 3, asrHours: 5.25, costUsd: 34.5 });
   });
 
-  it('quotes this book alone with the switch off, and never counts it twice', () => {
-    expect(runEstimate(estimate, false)).toEqual({ books: 1, asrHours: 2.5, costUsd: 16 });
+  it('quotes this book alone with nothing else chosen, and never counts it twice', () => {
+    expect(runEstimate(estimate, [])).toEqual({ books: 1, asrHours: 2.5, costUsd: 16 });
     const self = { ...earlier[0], path: 'Saga/Book 3' };
-    expect(runEstimate({ ...estimate, earlier: [self] }, true)).toEqual({
+    expect(runEstimate(estimate, [self])).toEqual({
       books: 1,
       asrHours: 2.5,
       costUsd: 16,
@@ -558,16 +575,217 @@ describe('runEstimate (what the confirmation quotes)', () => {
   });
 
   it('reads an audio book with no transcription figure as not known, never as none', () => {
-    expect(runEstimate(bridgeEstimate({ asr_hours: 0 }), false).asrHours).toBeNull();
-    expect(runEstimate(bridgeEstimate({ source: 'ebook', asr_hours: 0 }), false).asrHours).toBe(0);
-    // An earlier book is read from its audio: one without a figure makes the whole unknown.
+    expect(runEstimate(bridgeEstimate({ asr_hours: 0 }), []).asrHours).toBeNull();
+    expect(runEstimate(bridgeEstimate({ source: 'ebook', asr_hours: 0 }), []).asrHours).toBe(0);
+    // Another book is read from its audio: one without a figure makes the whole unknown.
     const unknown = [{ ...earlier[0], asr_hours: 0 }];
-    expect(runEstimate({ ...estimate, earlier: unknown }, true).asrHours).toBeNull();
+    expect(runEstimate(estimate, unknown).asrHours).toBeNull();
   });
 
   it('has no cost estimate when any book has none', () => {
-    expect(runEstimate(bridgeEstimate({ agent_cost_usd: null }), false).costUsd).toBeNull();
+    expect(runEstimate(bridgeEstimate({ agent_cost_usd: null }), []).costUsd).toBeNull();
     const unknown = [{ ...earlier[0], agent_cost_usd: null }];
-    expect(runEstimate({ ...estimate, earlier: unknown }, true).costUsd).toBeNull();
+    expect(runEstimate(estimate, unknown).costUsd).toBeNull();
+  });
+});
+
+// The console's vectors (audiosilo-server admin-ui generate-model.test.ts, "the series in
+// the generate dialog"), copied: one rule in both clients. The console's describe offer has
+// no player side.
+describe('the series in the confirmation (server#638)', () => {
+  const sb = (index: string, over: Partial<BridgeSeriesBook> = {}): BridgeSeriesBook => ({
+    library_id: 1,
+    path: `S/${index}`,
+    title: index,
+    series_index: index,
+    asr_hours: 1,
+    agent_cost_usd: 1,
+    state: 'missing',
+    ...over,
+  });
+  const cur = (over: Partial<BridgeSeriesBook> = {}) => sb('3', { current: true, ...over });
+  const paths = (books: readonly BridgeSeriesBook[]) => books.map((b) => b.path);
+  const sentence = (
+    books: BridgeSeriesBook[],
+    choice: SeriesChoice = 'upTo',
+    carryover = false,
+  ) => {
+    const p = seriesSentence(books, choice, carryover);
+    return i18n.t(p.key, p.values);
+  };
+
+  it('offers up to here while an earlier book is missing, the whole series while a later one is, and the book alone beside them', () => {
+    const books = [
+      sb('1', { state: 'done', recaps_from: 'generated' }),
+      sb('2'),
+      cur(),
+      sb('4'),
+      sb('5', { state: 'unknown' }),
+    ];
+    expect(seriesChoices(books)).toEqual(['upTo', 'whole', 'just']);
+    expect(defaultSeriesChoice(books)).toBe('upTo');
+    expect(seriesChoices([sb('2', { state: 'queued' }), cur(), sb('4')])).toEqual([
+      'whole',
+      'just',
+    ]);
+    expect(defaultSeriesChoice([sb('2', { state: 'queued' }), cur(), sb('4')])).toBe('just');
+    expect(seriesChoices([sb('2'), cur()])).toEqual(['upTo', 'just']);
+    // Nothing else missing: no choice at all.
+    expect(
+      seriesChoices([sb('2', { state: 'generating' }), cur(), sb('4', { state: 'done' })]),
+    ).toEqual([]);
+    expect(seriesChoices([])).toEqual([]);
+  });
+
+  it('queues only missing books, around this one, in reading order', () => {
+    const books = [
+      sb('1'),
+      sb('1.5', { state: 'queued', job_id: 4 }),
+      sb('2', { state: 'waiting', job_id: 5 }),
+      sb('2.5', { state: 'unknown' }),
+      sb('2.7', { state: 'done', recaps_from: 'community' }),
+      cur(),
+      sb('4'),
+      sb('5', { state: 'generating', job_id: 6 }),
+      sb('6'),
+      // A state a newer server adds is never queued either.
+      sb('7', { state: 'archived' }),
+    ];
+    const up = seriesChoiceBooks(books, 'upTo');
+    expect([paths(up.before), paths(up.after)]).toEqual([['S/1'], []]);
+    const whole = seriesChoiceBooks(books, 'whole');
+    expect([paths(whole.before), paths(whole.after)]).toEqual([['S/1'], ['S/4', 'S/6']]);
+    const just = seriesChoiceBooks(books, 'just');
+    expect([paths(just.before), paths(just.after)]).toEqual([[], []]);
+    // The queue: the chosen earlier books, this one in its place, then the later ones.
+    const current = { library_id: 1, path: 'S/3' };
+    expect(queueOrder(current, whole.before, whole.after).map((b) => b.path)).toEqual([
+      'S/1',
+      'S/3',
+      'S/4',
+      'S/6',
+    ]);
+  });
+
+  it('never queues a busy book under any choice, and counts the ones a choice passes over', () => {
+    const books = [
+      sb('1', { state: 'busy' }),
+      sb('2'),
+      sb('2.5', { state: 'busy' }),
+      cur(),
+      sb('4', { state: 'busy' }),
+      sb('5'),
+    ];
+    expect(seriesChoices(books)).toEqual(['upTo', 'whole', 'just']);
+    const up = seriesChoiceBooks(books, 'upTo');
+    expect([paths(up.before), paths(up.after), paths(up.busy)]).toEqual([
+      ['S/2'],
+      [],
+      ['S/1', 'S/2.5'],
+    ]);
+    const whole = seriesChoiceBooks(books, 'whole');
+    expect([paths(whole.before), paths(whole.after), paths(whole.busy)]).toEqual([
+      ['S/2'],
+      ['S/5'],
+      ['S/1', 'S/2.5', 'S/4'],
+    ]);
+    const just = seriesChoiceBooks(books, 'just');
+    expect([paths(just.before), paths(just.after), paths(just.busy)]).toEqual([[], [], []]);
+    // Busy books alone: nothing to choose, and none is ever queued.
+    const allBusy = [sb('2', { state: 'busy' }), cur(), sb('4', { state: 'busy' })];
+    expect(seriesChoices(allBusy)).toEqual([]);
+    expect(defaultSeriesChoice(allBusy)).toBe('just');
+    for (const choice of ['upTo', 'whole', 'just'] as const) {
+      const { before, after } = seriesChoiceBooks(allBusy, choice);
+      expect([...before, ...after]).toEqual([]);
+    }
+  });
+
+  it('never takes a copy at its place, or a single book at a range start, as an earlier book', () => {
+    // A copy of book 3 listed before it by path: not offered up to here, not built on.
+    const copy = [sb('2', { state: 'done', recaps_from: 'generated' }), sb('3 copy'), cur()];
+    copy[1].series_index = '3';
+    expect(seriesChoices(copy)).toEqual([]);
+    expect(paths(seriesChoiceBooks(copy, 'upTo').before)).toEqual([]);
+    expect(sentence(copy)).toBe('Book 3 builds on book 2.');
+    // Book 3 before the omnibus 3-4: the omnibus opens with it.
+    const omnibus = [sb('2'), sb('3'), sb('3-4', { current: true })];
+    expect(seriesChoices(omnibus)).toEqual(['upTo', 'just']);
+    expect(paths(seriesChoiceBooks(omnibus, 'upTo').before)).toEqual(['S/2']);
+    expect(sentence(omnibus)).toBe('Book 2 goes first; book 3-4 waits for it and builds on it.');
+  });
+
+  it('says in one sentence what the run builds on, from the nearest book before it', () => {
+    expect(sentence([cur(), sb('4')])).toBe('Book 3 opens the series.');
+    for (const state of ['queued', 'generating', 'waiting'] as const) {
+      expect(sentence([sb('1'), sb('2', { state }), cur()])).toBe(
+        'Book 3 will wait for book 2 and build on it.',
+      );
+    }
+    expect(sentence([sb('2'), cur()], 'upTo')).toBe(
+      'Book 2 goes first; book 3 waits for it and builds on it.',
+    );
+    expect(sentence([sb('2'), cur(), sb('4')], 'whole')).toBe(
+      'Book 2 goes first; book 3 waits for it and builds on it.',
+    );
+    expect(sentence([sb('2'), cur()], 'just')).toBe(
+      "Book 3 starts without book 2, so its recaps won't know what happened there.",
+    );
+    expect(sentence([sb('2', { state: 'done', recaps_from: 'generated' }), cur()])).toBe(
+      'Book 3 builds on book 2.',
+    );
+    // Community recaps only: an opener, unless the Bridge builds on them.
+    const community = [sb('2', { state: 'done', recaps_from: 'community' }), cur()];
+    expect(sentence(community)).toBe(
+      "Book 3 starts fresh: book 2's recaps are the community's, and the Bridge has no notes of it to build on.",
+    );
+    expect(sentence(community, 'upTo', true)).toBe('Book 3 builds on book 2.');
+    expect(sentence([sb('2', { state: 'unknown' }), cur()])).toBe(
+      "Book 2 couldn't be checked, so book 3 may start without it.",
+    );
+    // A state this player doesn't know reads as one that couldn't be checked.
+    expect(sentence([sb('2', { state: 'archived' }), cur()])).toBe(
+      "Book 2 couldn't be checked, so book 3 may start without it.",
+    );
+    // A busy book never goes first, whatever the choice.
+    for (const choice of ['upTo', 'whole', 'just'] as const) {
+      expect(sentence([sb('1'), sb('2', { state: 'busy' }), cur(), sb('4')], choice)).toBe(
+        "Book 2 is busy with another job and isn't generated now, so book 3 may start without it.",
+      );
+    }
+  });
+
+  it("words each listed book's state, a done book's by where its recaps come from, and none for a state this player doesn't know", () => {
+    expect(seriesStateKey({ state: 'done', recaps_from: 'generated' })).toBe(
+      'bridge.generate.series.state.done',
+    );
+    expect(seriesStateKey({ state: 'done', recaps_from: 'community' })).toBe(
+      'bridge.generate.series.state.doneCommunity',
+    );
+    for (const state of ['queued', 'generating', 'waiting', 'busy', 'missing', 'unknown']) {
+      const key = seriesStateKey({ state });
+      expect(key).toBe(`bridge.generate.series.state.${state}`);
+      expect(i18n.exists(key!)).toBe(true);
+    }
+    expect(seriesStateKey({ state: 'archived' })).toBeNull();
+  });
+
+  it('warns a run rewrites what the book has, a summary-only recaps.json in words of its own (server#616)', () => {
+    const none = { characters: false, recaps: false, description: false };
+    const has = (local: typeof none, files?: typeof none) =>
+      bridgeEstimate({ has: { community: none, local, ...(files ? { files } : {}) } });
+    expect(replaceWarning(has(none, none))).toBeNull();
+    expect(replaceWarning(has({ ...none, characters: true }))).toBe('bridge.generate.replaces');
+    expect(replaceWarning(has({ ...none, recaps: true }, { ...none, recaps: true }))).toBe(
+      'bridge.generate.replaces',
+    );
+    expect(replaceWarning(has(none, { ...none, characters: true }))).toBe(
+      'bridge.generate.replaces',
+    );
+    expect(replaceWarning(has(none, { ...none, recaps: true }))).toBe(
+      'bridge.generate.replacesSummary',
+    );
+    // An older server (no files): has.local alone.
+    expect(replaceWarning(has(none))).toBeNull();
   });
 });

@@ -948,8 +948,15 @@ Read-along); the console covers everything else.
   `asr_hours` (0 = not known for audio), `agent_cost_usd` (null = no history),
   `subscription`, `agent_ready`, `can_contribute?`, `figures` (without them readiness and
   costs are only defaults), `writable`, `can_describe?` (Phase 1c; the player queues no
-  description), `has {community, local, community_unknown?}` (each `{characters, recaps,
-  description?}`), `earlier` (up to 10 earlier series books without recaps, each costed),
+  description), `can_carryover?` (server#638: the Bridge builds on an earlier book's community
+  recaps), `has {community, local, files?, community_unknown?}` (each `{characters, recaps,
+  description?}`; `files`, server#616, every generated file, a summary-only `recaps.json`
+  included), `earlier` (up to 10 earlier series books still missing recaps, each costed: the
+  fallback for a server without `series`), `series?` (server#638, null for no numbered series:
+  `{name, more_before, more_after, books}`, each `BridgeSeriesBook` an `earlier` book plus
+  `current?`, `state` (done, queued, generating, waiting, busy, missing, unknown; open for a
+  newer one), `recaps_from?`, `job_id?`, `description?`); pinned by the
+  `admin-bridge-estimate(-outage)` goldens, `readalong_follows` UNMIRRORED,
   `open_job`: the book's open generate job, else (Phase 1d) the open job of another kind that
   refuses one now, a queued or working `chapters.detect` or (Phase 2b) `sidecars.contribute`;
   its `kind` says which). `client.ts`:
@@ -981,7 +988,8 @@ Read-along); the console covers everything else.
   `estimatePollInterval`, 10 s while claimed or running, 60 s while queued, so the hold lifts
   once it ends; a detection is not waited for), `useQueueBridgeJob` / `useCancelBridgeJob`
   (`CapabilityError` without the flag; the answer goes into the book's job list, a cancel's 409
-  reads it again, a refused queue reads the book's estimate again).
+  reads it again, a refused queue reads the book's estimate again, and `useGenerate` the
+  confirmation's own too when another book of its series was refused).
   `useCapabilityQuery` gained `retry`, `select` and a query-aware `refetchInterval` for them.
 - **The gate** (`bridge-model.ts`, pure and tested): `mayGenerate(user, server)` = an admin
   (never a household member, a kid's or a demo account, whatever the role says), the `bridge`
@@ -1006,8 +1014,16 @@ Read-along); the console covers everything else.
   and cancel writes; its own job read is `active: false` with a `select`, so progress polls
   re-render only the status), `GenerateDialog` (the confirmation: source, transcription time
   and agent cost of every run it queues, `runEstimate`, a subscription's note, where the
-  results appear, and a switch, on by default, to queue the series' earlier books without
-  recaps first, `queueOrder` / `queueInOrder`, stopping at the first refusal; Generate held
+  results appear, the replace warning (`replaceWarning`: generated files, or a summary-only
+  `recaps.json` from `has.files`, server#616), and the series list (server#638, one rule with
+  the console's `generate-model.ts`, its vectors copied into `bridge-model.test.ts`): each
+  book's state, the choice `seriesChoices` (Up to here, the default; The whole series; Just
+  this book; only when one changes something), `seriesChoiceBooks` (only `missing` books, a
+  `busy` one counted apart), one sentence `seriesSentence` (the community-only one only while
+  `can_carryover` is off), queued in reading order by `queueOrder` / `queueInOrder`, stopping
+  at the first refusal (once this book is queued, a later book's refusal closes it:
+  `queuedLaterFailed`); from a server without `series`, a switch, on by default, to queue
+  `earlier` first; the player writes no descriptions (the console's describe offer); Generate held
   back with `blockedReason` while the library isn't writable, the estimate's `open_job` is a
   `chapters.detect` (Phase 1d: the server would answer 409 `detect_open`) or a
   `sidecars.contribute` (Phase 2b, a console share: 409 `contribute_open`), or the agent is
