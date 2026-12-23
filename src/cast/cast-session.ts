@@ -234,6 +234,9 @@ export function startCastSync(
   /** A session was left so the rejoin can join its device again (`leaveForRejoin`): its end
    * keeps the record, and the rejoin looks once it came, or when this timer fires first. */
   let leftTimer: ReturnType<typeof setTimeout> | undefined;
+  /** That left session's end has not come yet: one that comes after `LEFT_END_WAIT_MS` (the
+   * SDK can end it only when the rejoin selects the device) still keeps the record. */
+  let leftUnended = false;
   /** The timers of the latest `ending` (`ENDING_STALE_MS`) and rejoin asked for. */
   let endingTimer: ReturnType<typeof setTimeout> | undefined;
   let rejoinTimer: ReturnType<typeof setTimeout> | undefined;
@@ -286,6 +289,7 @@ export function startCastSync(
     castTrailLine(line);
     clearTimeout(leftTimer);
     leftTimer = setTimeout(rejoinAfterLeft, LEFT_END_WAIT_MS);
+    leftUnended = true;
     leave(true);
   };
 
@@ -565,6 +569,9 @@ export function startCastSync(
           (event.type === 'resumed' || rejoining.asked) &&
           (!event.deviceId || event.deviceId === rejoining.deviceId);
         rejoining = null;
+        // A session that opens (the rejoin's, or the SDK's own resume of that device): the left
+        // one's end came, or never will, so a later end is this session's own.
+        leftUnended = false;
         const waited = resuming;
         resuming = false;
         // The listener played on the phone while the app waited for the SDK's resume: their
@@ -622,10 +629,16 @@ export function startCastSync(
       }
       case 'ended': {
         const router = currentRouter();
-        // The end of a session left for the rejoin, or of the SDK's resume at launch that
-        // never connected: the record stays, and the rejoin looks next (`rejoinAfterLeft`).
-        const left = resuming || leftTimer !== undefined;
+        // The end of a session left for the rejoin (also one that comes after the rejoin began
+        // to look), or of the SDK's resume at launch that never connected: the record stays,
+        // and the rejoin looks next (`rejoinAfterLeft`). An end the resume gave with an error
+        // that is no network end (Google Home's Stop casting, code 2055) is for good.
+        const lookNext = leftTimer !== undefined;
+        const left =
+          lookNext || leftUnended || (resuming && (!event.error || isNetworkEnd(event.error)));
+        const rejoinNext = lookNext || (resuming && left);
         resuming = false;
+        leftUnended = false;
         const own = !ending || ending.generation === generation;
         // A connect that was still awaiting the router at `ending` took the route since: no
         // later session has begun (same generation), so that one is the session ending.
@@ -654,7 +667,8 @@ export function startCastSync(
             });
           } else void records.clear();
         }
-        if (left) rejoinAfterLeft();
+        // A left session's end that came after the rejoin began to look: that look is the one.
+        if (rejoinNext) rejoinAfterLeft();
         break;
       }
     }

@@ -5633,10 +5633,15 @@ on first need). NOT device-verified (no Cast device yet).
   only once its receiver answers a status read or it reports `resumed` (`awaitResume`, said
   `connecting` meanwhile); with neither in `SDK_RESUME_WAIT_MS` (10 s) it is left with
   `endSession(false)` (which also drops the SDK's saved session), the record kept, and the
-  launch's rejoin looks once its end came (or 3 s with none: `leaveForRejoin`). A resumed
-  session with no book in the store whose receiver never answers the adoption's reads (4, as
-  `readJoined`) is left the same way; one holding nothing of ours, or a book that could not be
-  adopted, is left and its record dropped: never "Casting" with no book. So the app keeps its own record (`CAST_REJOIN_KEY`: the device id, the
+  launch's rejoin looks once its end came (or 3 s with none: `leaveForRejoin`; an end that comes
+  only after that look began, `leftUnended`, keeps the record too). An end of the resuming
+  session during the wait with an error that is no network end (Google Home's Stop casting,
+  2055) is for good, and a play on the phone during the wait leaves the session (never a
+  handover over the receiver's book). A resumed session with no book in the store whose
+  receiver never answers the adoption's reads (4, as `readJoined`) is left the same way on
+  Android (iOS keeps it: no rejoin there); one holding nothing of ours, or a book that could not
+  be adopted, is left and its record dropped: never "Casting" with no book. So the app keeps its
+  own record (`CAST_REJOIN_KEY`: the device id, the
   connection of the book then, when), written once a session took the route (after a
   resumed one's adoption), its person named again whenever the receiver's book is another
   person's (`named`; a record that names no person had no book of this phone's on the receiver

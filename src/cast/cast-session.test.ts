@@ -1473,6 +1473,37 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
       stop();
     });
 
+    it("takes Google Home's stop during the wait as an end for good, with no rejoin", async () => {
+      const rx = remote();
+      jest.mocked(rx.readStatus).mockResolvedValue(undefined);
+      const { driver, value, stop } = launchResuming(rx);
+      await flush();
+      driver.fire({ type: 'ended', error: 'Cast controller status code 2055' });
+      await flush();
+      await jest.advanceTimersByTimeAsync(SDK_RESUME_WAIT_MS + 4_000);
+      expect(value()).toBeNull();
+      expect(driver.rejoin).not.toHaveBeenCalled();
+      expect(driver.endSession).not.toHaveBeenCalled();
+      stop();
+    });
+
+    it('keeps the record when the left session ends only once the rejoin looks', async () => {
+      const rx = remote();
+      jest.mocked(rx.readStatus).mockResolvedValue(undefined);
+      // The rejoin is still looking when the left session's end comes.
+      const { driver, value, stop } = launchResuming(rx);
+      driver.rejoin.mockImplementation(() => new Promise<boolean>(() => {}));
+      await flush();
+      await jest.advanceTimersByTimeAsync(SDK_RESUME_WAIT_MS + 4_000);
+      expect(driver.rejoin).toHaveBeenCalledTimes(1);
+      driver.fire({ type: 'ending' });
+      driver.fire({ type: 'ended' });
+      await flush();
+      expect(value()).toMatchObject({ deviceId: 'tv-1', searches: 1 });
+      expect(driver.rejoin).toHaveBeenCalledTimes(1);
+      stop();
+    });
+
     it('a play on the phone during the wait, the receiver answering: left, nothing handed over', async () => {
       const phone = emittingEngine();
       routed(phone.engine);
