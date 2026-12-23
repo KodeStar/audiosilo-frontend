@@ -15,7 +15,7 @@ import { AnimatedPressable } from '@/components/ui/animated-pressable';
 import { Card } from '@/components/ui/card';
 import { CHIP_SLOP, chipClass } from '@/components/ui/filter-chip';
 import { Icon } from '@/components/ui/icon';
-import { Text } from '@/components/ui/text';
+import { READING_CLASS, Text } from '@/components/ui/text';
 import type { LabelKind } from '@/lib/labels';
 import { useLargeText } from '@/lib/text-scale';
 import { openLibraryRoot } from '@/lib/open';
@@ -109,10 +109,7 @@ export function BookAbout({
       <Text variant="eyebrow">{t('book.meta.about')}</Text>
       {source === 'generated' ? <GeneratedChip testID="about-generated-mark" /> : null}
       <View className="gap-1">
-        <Text
-          className="text-[15px] web:text-[0.9375rem] leading-6 text-foreground"
-          numberOfLines={expanded || !canCollapse ? undefined : 6}
-        >
+        <Text className={READING_CLASS} numberOfLines={expanded || !canCollapse ? undefined : 6}>
           {text}
         </Text>
         {canCollapse ? (

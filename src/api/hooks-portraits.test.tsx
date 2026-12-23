@@ -2,12 +2,19 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderHook, waitFor } from '@testing-library/react-native';
 import type { ReactNode } from 'react';
 
-import type { Capabilities, PersonPortraitsResponse, ServerInfo } from '@/api/types';
+import type {
+  Capabilities,
+  PersonPortraitsResponse,
+  PersonProfile,
+  PortraitRole,
+  ServerInfo,
+} from '@/api/types';
 import { notifyQueriesSynchronously } from '@/testing/query-notify';
 
 // usePersonPortraits: one read of `/people/portraits` per connection, asked only of a server
 // that advertises `person_portraits`, handed back by role and name, and not asked again by every
-// reader that mounts after a failed read.
+// reader that mounts after a failed read. usePersonProfile: one name in one role, asked only of a
+// server that advertises `person_descriptions`.
 function makeClient() {
   return {
     serverInfo: jest.fn<Promise<ServerInfo>, []>(),
@@ -29,6 +36,15 @@ function makeClient() {
         { name: 'Zoe Doe', role: 'narrator', person_id: 'zoe-reads', portraits: { flat: 'bb' } },
       ],
     })),
+    personProfile: jest.fn<
+      Promise<PersonProfile | null>,
+      [role: PortraitRole, name: string, signal?: AbortSignal]
+    >(async (role, name) => ({
+      person_id: 'zoe',
+      name,
+      role,
+      description: `${name}, as ${role}.`,
+    })),
   };
 }
 const mockClients: Record<string, ReturnType<typeof makeClient>> = {};
@@ -46,7 +62,7 @@ jest.mock('@/playback/progress-sync', () => ({
 }));
 
 /* eslint-disable import/first */
-import { useCapability, usePersonPortraits } from '@/api/hooks';
+import { useCapability, usePersonPortraits, usePersonProfile } from '@/api/hooks';
 /* eslint-enable import/first */
 
 notifyQueriesSynchronously();
@@ -83,10 +99,15 @@ async function mount<T>(
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
   queryClients.push(qc);
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={qc}>{children}</QueryClientProvider>
-  );
-  return renderHook(useHooks, { wrapper });
+  return renderHook(useHooks, { wrapper: sameCache() });
+}
+
+/** A wrapper on the last `mount`'s cache: a reader that mounts later. */
+function sameCache() {
+  const qc = queryClients[queryClients.length - 1];
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+  };
 }
 
 afterEach(() => {
@@ -169,12 +190,84 @@ describe('usePersonPortraits', () => {
     await waitFor(() => expect(first.result.current.known).toBe(true));
     await waitFor(() => expect(client.personPortraits).toHaveBeenCalledTimes(1));
     // A later reader of the same cache (a grid's next cell, a palette row).
-    const qc = queryClients[queryClients.length - 1];
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
-    );
-    const later = await renderHook(() => usePersonPortraits(), { wrapper });
+    const later = await renderHook(() => usePersonPortraits(), { wrapper: sameCache() });
     expect(later.result.current).toBeUndefined();
     expect(client.personPortraits).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('usePersonProfile', () => {
+  it('asks for the name in its role, each kept apart', async () => {
+    const { result } = await mount({ person_descriptions: true }, () => [
+      usePersonProfile('author', 'Zoe Doe'),
+      usePersonProfile('narrator', 'Zoe Doe'),
+    ]);
+    await waitFor(() => expect(result.current.every(Boolean)).toBe(true));
+    expect(result.current.map((p) => p?.description)).toEqual([
+      'Zoe Doe, as author.',
+      'Zoe Doe, as narrator.',
+    ]);
+    expect(mockClients.c1.personProfile).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks each connection's own server, by that server's flag", async () => {
+    const { result } = await mount(
+      { person_descriptions: true },
+      () => ({
+        c1: usePersonProfile('author', 'Zoe Doe', 'c1'),
+        c2: usePersonProfile('author', 'Zoe Doe', 'c2'),
+        c3: usePersonProfile('author', 'Zoe Doe', 'c3'),
+        c3Known: useCapability('person_descriptions', 'c3'),
+      }),
+      () => {
+        mockClients.c2 = makeClient();
+        mockClients.c2.serverInfo.mockResolvedValue(server({ person_descriptions: true }));
+        mockClients.c2.personProfile.mockResolvedValue({
+          person_id: 'zoe',
+          name: 'Zoe Doe',
+          role: 'author',
+          description: 'As the second server has it.',
+        });
+        // An older server beside them.
+        mockClients.c3 = makeClient();
+        mockClients.c3.serverInfo.mockResolvedValue(server({}));
+      },
+    );
+    await waitFor(() => expect(result.current.c1).toBeDefined());
+    await waitFor(() => expect(result.current.c2).toBeDefined());
+    await waitFor(() => expect(result.current.c3Known).toBe(false));
+    expect(result.current.c1?.description).toBe('Zoe Doe, as author.');
+    expect(result.current.c2?.description).toBe('As the second server has it.');
+    expect(result.current.c3).toBeUndefined();
+    expect(mockClients.c1.personProfile).toHaveBeenCalledTimes(1);
+    expect(mockClients.c2.personProfile).toHaveBeenCalledTimes(1);
+    expect(mockClients.c3.personProfile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['absent', { person_portraits: true }],
+    ['false (metadata off)', { metadata: false, person_descriptions: false }],
+  ])('asks nothing of a server whose flag is %s', async (_label, caps) => {
+    const { result } = await mount(caps, () => ({
+      known: useCapability('person_descriptions'),
+      profile: usePersonProfile('author', 'Zoe Doe'),
+    }));
+    await waitFor(() => expect(result.current.known).toBe(false));
+    expect(result.current.profile).toBeUndefined();
+    expect(mockClients.c1.personProfile).not.toHaveBeenCalled();
+  });
+
+  it('keeps "nothing on them" as an answer: null, not asked again by the next visit', async () => {
+    const { result } = await mount(
+      { person_descriptions: true },
+      () => usePersonProfile('author', 'Zoe Doe'),
+      (c) => c.personProfile.mockResolvedValue(null),
+    );
+    await waitFor(() => expect(result.current).toBeNull());
+    const later = await renderHook(() => usePersonProfile('author', 'Zoe Doe'), {
+      wrapper: sameCache(),
+    });
+    expect(later.result.current).toBeNull();
+    expect(mockClients.c1.personProfile).toHaveBeenCalledTimes(1);
   });
 });

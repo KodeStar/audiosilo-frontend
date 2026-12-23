@@ -25,6 +25,10 @@ export const EYEBROW_CLASS =
 export const MINI_TITLE_CLASS =
   'text-[13.5px] web:text-[0.84375rem] leading-[17px] web:leading-[1.0625rem]';
 
+/** Reading text of a paragraph or more (a book's About, a recap, a person's description), over
+ * the `body` variant. */
+export const READING_CLASS = 'text-[15px] web:text-[0.9375rem] leading-6';
+
 /** The web's keyboard focus ring on a pressable (put it in its `web` classes): the
  * browser outline off, the ring token on `:focus-visible`. */
 export const FOCUS_RING_CLASS = 'outline-none focus-visible:ring-2 focus-visible:ring-ring';
