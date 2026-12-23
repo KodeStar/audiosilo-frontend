@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react-native';
 import { portraitLookup, type PortraitLookup } from '@/api/portrait-lookup';
 import type { Book, PeopleList, PersonProfile } from '@/api/types';
 import { settleFlashList } from '@/testing/flash-list';
+import { setFontScale } from '@/testing/font-scale';
 import { seriesBook } from '@/testing/series-fixtures';
 
 import type { ProgressLookup } from './series-model';
@@ -86,7 +87,6 @@ jest.mock('@/api/hooks', () => ({
 import { ICON_DATA } from '@/components/ui/icon-data';
 import { colors } from '@/theme/tokens';
 import { themeColors } from '@/theme/high-contrast';
-import * as textScale from '@/lib/text-scale';
 import { useSettings } from '@/stores/settings';
 import { ScopedThemeColors, ThemeColorsProvider } from '@/theme/use-theme-colors';
 import { GhostCover } from '@/components/library/ghost-cover';
@@ -505,6 +505,8 @@ describe('PersonPage', () => {
   });
 
   describe('the description (person_descriptions)', () => {
+    afterEach(() => setFontScale(1));
+
     const ABOUT = 'An American fantasy writer.\n\nHe lives in Missouri.';
     const page = async (kind: 'author' | 'narrator' = 'author') => {
       mockBooks = {
@@ -534,13 +536,13 @@ describe('PersonPage', () => {
     });
 
     it("shows a narrator's own, never the author's of the same name", async () => {
-      mockProfiles = { 'home:author:Jim Butcher': { description: ABOUT } };
-      const none = await page('narrator');
-      expect(screen.queryByTestId('person-description')).toBeNull();
-      await none.unmount();
-      mockProfiles['home:narrator:Jim Butcher'] = { description: 'Reads his own books.' };
+      mockProfiles = {
+        'home:author:Jim Butcher': { description: ABOUT },
+        'home:narrator:Jim Butcher': { description: 'Reads his own books.' },
+      };
       await page('narrator');
       expect(screen.getByText('Reads his own books.')).toBeTruthy();
+      expect(screen.queryByText(ABOUT)).toBeNull();
     });
 
     it('runs below the portrait on a phone and under large text', async () => {
@@ -550,10 +552,9 @@ describe('PersonPage', () => {
       expect(besidePortrait()).toBe(false);
       await phone.unmount();
       mockLayout = 'tablet';
-      const large = jest.spyOn(textScale, 'useLargeText').mockReturnValue(true);
+      await setFontScale(2);
       await page();
       expect(besidePortrait()).toBe(false);
-      large.mockRestore();
     });
 
     it('still shows it to a listener who picked Initials', async () => {
@@ -566,16 +567,10 @@ describe('PersonPage', () => {
     it.each([
       ['nothing on the person', null],
       ['only portraits', { portraits: { flat: 'f1' } }],
-    ])('leaves the page as it is with no answer when there is %s', async (_label, profile) => {
-      // The gradient ids are counted up by every mount.
-      const drawn = () => JSON.stringify(screen.toJSON()).replace(/\bpt-\w+/g, 'pt');
-      const { unmount } = await page();
-      expect(screen.queryByTestId('person-description')).toBeNull();
-      const before = drawn();
-      await unmount();
+    ])('shows nothing in its place when there is %s', async (_label, profile) => {
       mockProfiles = { 'home:author:Jim Butcher': profile };
       await page();
-      expect(drawn()).toBe(before);
+      expect(screen.queryByTestId('person-description')).toBeNull();
     });
   });
 

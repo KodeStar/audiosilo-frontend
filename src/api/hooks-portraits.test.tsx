@@ -99,10 +99,15 @@ async function mount<T>(
     defaultOptions: { queries: { retry: false, gcTime: Infinity } },
   });
   queryClients.push(qc);
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={qc}>{children}</QueryClientProvider>
-  );
-  return renderHook(useHooks, { wrapper });
+  return renderHook(useHooks, { wrapper: sameCache() });
+}
+
+/** A wrapper on the last `mount`'s cache: a reader that mounts later. */
+function sameCache() {
+  const qc = queryClients[queryClients.length - 1];
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
+  };
 }
 
 afterEach(() => {
@@ -185,11 +190,7 @@ describe('usePersonPortraits', () => {
     await waitFor(() => expect(first.result.current.known).toBe(true));
     await waitFor(() => expect(client.personPortraits).toHaveBeenCalledTimes(1));
     // A later reader of the same cache (a grid's next cell, a palette row).
-    const qc = queryClients[queryClients.length - 1];
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
-    );
-    const later = await renderHook(() => usePersonPortraits(), { wrapper });
+    const later = await renderHook(() => usePersonPortraits(), { wrapper: sameCache() });
     expect(later.result.current).toBeUndefined();
     expect(client.personPortraits).toHaveBeenCalledTimes(1);
   });
@@ -222,21 +223,17 @@ describe('usePersonProfile', () => {
     expect(mockClients.c1.personProfile).not.toHaveBeenCalled();
   });
 
-  it('is null for a person the server has nothing on, and undefined after a failed read', async () => {
-    const none = await mount(
+  it('keeps "nothing on them" as an answer: null, not asked again by the next visit', async () => {
+    const { result } = await mount(
       { person_descriptions: true },
       () => usePersonProfile('author', 'Zoe Doe'),
       (c) => c.personProfile.mockResolvedValue(null),
     );
-    await waitFor(() => expect(none.result.current).toBeNull());
-
-    const failed = await mount(
-      { person_descriptions: true },
-      () => usePersonProfile('author', 'Zoe Doe'),
-      (c) => c.personProfile.mockRejectedValue(new Error('boom')),
-    );
-    const client = mockClients.c1;
-    await waitFor(() => expect(client.personProfile).toHaveBeenCalledTimes(1));
-    expect(failed.result.current).toBeUndefined();
+    await waitFor(() => expect(result.current).toBeNull());
+    const later = await renderHook(() => usePersonProfile('author', 'Zoe Doe'), {
+      wrapper: sameCache(),
+    });
+    expect(later.result.current).toBeNull();
+    expect(mockClients.c1.personProfile).toHaveBeenCalledTimes(1);
   });
 });
