@@ -210,6 +210,40 @@ describe('usePersonProfile', () => {
     expect(mockClients.c1.personProfile).toHaveBeenCalledTimes(2);
   });
 
+  it("asks each connection's own server, by that server's flag", async () => {
+    const { result } = await mount(
+      { person_descriptions: true },
+      () => ({
+        c1: usePersonProfile('author', 'Zoe Doe', 'c1'),
+        c2: usePersonProfile('author', 'Zoe Doe', 'c2'),
+        c3: usePersonProfile('author', 'Zoe Doe', 'c3'),
+        c3Known: useCapability('person_descriptions', 'c3'),
+      }),
+      () => {
+        mockClients.c2 = makeClient();
+        mockClients.c2.serverInfo.mockResolvedValue(server({ person_descriptions: true }));
+        mockClients.c2.personProfile.mockResolvedValue({
+          person_id: 'zoe',
+          name: 'Zoe Doe',
+          role: 'author',
+          description: 'As the second server has it.',
+        });
+        // An older server beside them.
+        mockClients.c3 = makeClient();
+        mockClients.c3.serverInfo.mockResolvedValue(server({}));
+      },
+    );
+    await waitFor(() => expect(result.current.c1).toBeDefined());
+    await waitFor(() => expect(result.current.c2).toBeDefined());
+    await waitFor(() => expect(result.current.c3Known).toBe(false));
+    expect(result.current.c1?.description).toBe('Zoe Doe, as author.');
+    expect(result.current.c2?.description).toBe('As the second server has it.');
+    expect(result.current.c3).toBeUndefined();
+    expect(mockClients.c1.personProfile).toHaveBeenCalledTimes(1);
+    expect(mockClients.c2.personProfile).toHaveBeenCalledTimes(1);
+    expect(mockClients.c3.personProfile).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['absent', { person_portraits: true }],
     ['false (metadata off)', { metadata: false, person_descriptions: false }],
