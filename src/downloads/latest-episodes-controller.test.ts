@@ -352,7 +352,7 @@ describe('runLatestEpisodes', () => {
 
   // The app coming back in front marks every answer stale: a glance at the phone must not
   // read every show again, but a list the show's page read since may know more.
-  it('reads a list again only once it is old, or a newer one of the show is there', async () => {
+  it('reads a list again only once it is old, or a newer one of the show says more', async () => {
     const qc = queryClient as QueryClient;
     const start = Date.now();
     const now = jest.spyOn(Date, 'now');
@@ -370,6 +370,10 @@ describe('runLatestEpisodes', () => {
       expect(await readsAt(1)).toBe(1);
       home(ep(4), ep(3));
       expect(await readsAt(2)).toBe(2);
+      // Home's list read again, with nothing new in it.
+      now.mockReturnValue(start + 3 * 60_000);
+      home(ep(4), ep(3));
+      expect(await readsAt(3)).toBe(2);
       expect(await readsAt(2 + 5)).toBe(3);
     } finally {
       now.mockRestore();

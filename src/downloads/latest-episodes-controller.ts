@@ -1,3 +1,4 @@
+import type { QueryState } from '@tanstack/react-query';
 import { create } from 'zustand';
 
 import type { ApiClient } from '@/api/client';
@@ -68,10 +69,14 @@ const LISTS_AT_ONCE = 3;
 /** What one connection answered. */
 type Followed = { connectionId: string; shows: FollowedEpisodes[]; progress: Progress[] };
 
+/** What the lists of a show held when its newest episodes were last read (`newestEpisodes`):
+ * an answer read again unchanged stays the same object. */
+const weighed = new WeakSet<object>();
+
 /** A show's newest episodes. The app coming back in front marks every cached answer stale
  * (`refreshAfterResume`), which would read every followed show again at each glance at the
  * phone: an answer still young by the clock is taken as it is, unless a list of the show
- * read since (its page) may know more. */
+ * read since (its page, Home's) says something new. */
 async function newestEpisodes(
   cid: string,
   client: ApiClient,
@@ -81,14 +86,17 @@ async function newestEpisodes(
   const own = queryClient.getQueryState<PodcastEpisodePage>(options.queryKey);
   const lists = queryClient
     .getQueryCache()
-    .findAll({ queryKey: qk.podcastEpisodesOfShow(cid, show.library_id, show.path) });
+    .findAll({ queryKey: qk.podcastEpisodesOfShow(cid, show.library_id, show.path) })
+    .map((q) => q.state as QueryState<object>);
   if (
     own?.data &&
     Date.now() - own.dataUpdatedAt < Number(options.staleTime) &&
-    lists.every((q) => q.state.dataUpdatedAt <= own.dataUpdatedAt)
+    lists.every((s) => s.dataUpdatedAt <= own.dataUpdatedAt || (s.data && weighed.has(s.data)))
   )
     return own.data.episodes;
-  return (await fetchFailFast({ ...options, staleTime: 0 })).episodes;
+  const { episodes } = await fetchFailFast({ ...options, staleTime: 0 });
+  for (const { data } of lists) if (data) weighed.add(data);
+  return episodes;
 }
 
 /** What `cid`'s listener follows and where they are, or null for a server with no podcast

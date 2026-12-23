@@ -6743,7 +6743,8 @@ are asked, at most 10,000 rows.
     settings and removes nothing. It never polls: it plans on the settings, the person listening,
     the registry, `/me/podcasts` or an episode list read again, a finish in the progress list, the
     network and the app coming back in front (which marks the whole cache stale: a show's list
-    younger than five minutes is still taken as it is, `newestEpisodes`).
+    younger than five minutes is still taken as it is unless another list of the show says
+    something new, `newestEpisodes`).
 - **The session decline mark**: cancelling or removing a download marks it declined until the app
   restarts (`isDeclined`, memory only); automatic downloads skip it, a listener's download lifts it.
 - **One choke point**: `useDownloads.download(..., origin)` applies the automatic rules itself for
