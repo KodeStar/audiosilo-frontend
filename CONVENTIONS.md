@@ -5622,11 +5622,21 @@ on first need). NOT device-verified (no Cast device yet).
   mediarouter's internal `android.R.id.button1`: re-check it when the cast-framework pin
   moves), and the
   notification's stop is `ACTION_STOP_CASTING`; `withCast.test.ts` fails if the patch is lost.
-  A stop from outside the app (the system output switcher, Google Home) is not covered and
-  likely leaves the TV playing (not device-checked).
-- **Android rejoin (fe#593, fe#352 A4, `cast-rejoin.ts`).** The SDK resumed no session after
-  the app's process was ended mid-cast (Play services 26.45) and ends one a Wi-Fi drop takes,
-  while the TV plays on. So the app keeps its own record (`CAST_REJOIN_KEY`: the device id, the
+  A stop from outside the app: Google Home's Stop casting ends the session (`Cast controller
+  status code 2055`) and the book comes back paused at the TV's place; the system output
+  switcher offers no stop for the cast (TV run 2026-12-23, Pixel 6a).
+- **Android rejoin (fe#593, fe#352 A4, `cast-rejoin.ts`).** The SDK's resume of a session after
+  the app's process was ended mid-cast can stall for good (TV run 2026-12-23: `SessionImpl:
+  resuming session`, `getCurrentCastSession` returns it, it never connects, and
+  react-native-google-cast 4.9.1 drops `onSessionResumeFailed`), and the SDK ends a session a
+  Wi-Fi drop takes, while the TV plays on. At launch a session the SDK holds counts as running
+  only once its receiver answers a status read or it reports `resumed` (`awaitResume`, said
+  `connecting` meanwhile); with neither in `SDK_RESUME_WAIT_MS` (10 s) it is left with
+  `endSession(false)` (which also drops the SDK's saved session), the record kept, and the
+  launch's rejoin looks once its end came (or 3 s with none: `leaveForRejoin`). A resumed
+  session with no book in the store whose receiver never answers the adoption's reads (4, as
+  `readJoined`) is left the same way; one holding nothing of ours, or a book that could not be
+  adopted, is left and its record dropped: never "Casting" with no book. So the app keeps its own record (`CAST_REJOIN_KEY`: the device id, the
   connection of the book then, when), written once a session took the route (after a
   resumed one's adoption), its person named again whenever the receiver's book is another
   person's (`named`; a record that names no person had no book of this phone's on the receiver
@@ -5646,7 +5656,9 @@ on first need). NOT device-verified (no Cast device yet).
   asked for. A session started from the Cast dialog replaces the record (cleared at its
   `started`, written once it takes the route; none when its device id was not read). A record is
   rejoined while younger than a cast token (`REJOIN_MAX_AGE_MS`, 24 h), and one the network
-  ended (`isNetworkEnd`: `NETWORK_ERROR`, `TIMEOUT`, ...) only within `DROP_REJOIN_MS` (30 min) of
+  ended (`isNetworkEnd`: `NETWORK_ERROR`, `TIMEOUT`, ..., and the unnamed `Cast session status
+  code 2155` a Pixel gives for a Wi-Fi drop; Google Home's Stop casting, `Cast controller status
+  code 2055`, is an end for good) only within `DROP_REJOIN_MS` (30 min) of
   the drop. Dropped: an end with no error (Stop casting from the app, the dialog or the
   notification, the car's `endCastForCar`) or any other error, a failed start (which also calls
   off a rejoin still looking), a removed connection's (`onConnectionRemoved`), and a play on

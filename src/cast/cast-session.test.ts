@@ -39,11 +39,13 @@ import { createRejoinRecords, REJOIN_MAX_AGE_MS, type RejoinRecord } from './cas
 import {
   ENDING_STALE_MS,
   endCastForCar,
+  SDK_RESUME_WAIT_MS,
   startCastSync,
   stopCasting,
   SUPPORT_RETRY_MS,
 } from './cast-session';
 import { useCast } from './cast-state';
+import { setCastTrailSink } from './cast-trail';
 import { currentRouter, forgetRouter, routed } from './routed-service';
 import type { CastDriver, CastRemote, CastSessionEvent } from './types';
 /* eslint-enable import/first */
@@ -1246,6 +1248,10 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
     expect(driver.rejoin).not.toHaveBeenCalled();
     expect(mockAdopt).not.toHaveBeenCalled();
     expect(rx.load).not.toHaveBeenCalled();
+    // Left playing there: the session left, the receiver never stopped, no cast said.
+    expect(driver.endSession).toHaveBeenCalledWith(false);
+    expect(rx.stop).not.toHaveBeenCalled();
+    expect(useCast.getState().status).toBe('off');
     stop();
   });
 
@@ -1281,6 +1287,260 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
     await flush();
     expect(rx.load).toHaveBeenCalledWith(expect.objectContaining({ sender: 'me', book: BOOK }));
     stop();
+  });
+
+  it("keeps the record for the Wi-Fi drop code the Pixel gives, not for Google Home's stop", async () => {
+    routed(localEngine());
+    const { records, value } = memoryRecords();
+    const driver = rejoinDriver();
+    const stop = startCastSync({
+      driver,
+      prepare: async () => ({ items: [] }),
+      rejoin: records,
+      now: () => NOW,
+      watchLan: () => () => {},
+      lanNow: async () => false,
+    });
+    await flush();
+    mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
+    driver.fire({ type: 'started', remote: remote(), deviceId: 'tv-1' });
+    await flush();
+    driver.fire({ type: 'ending' });
+    driver.fire({ type: 'ended', error: 'Cast session status code 2155' });
+    await flush();
+    expect(value()).toMatchObject({ deviceId: 'tv-1', droppedAt: NOW });
+    // Cast again, then stopped from Google Home: an end for good.
+    driver.fire({ type: 'started', remote: remote(), deviceId: 'tv-1' });
+    await flush();
+    driver.fire({ type: 'ending' });
+    driver.fire({ type: 'ended', error: 'Cast controller status code 2055' });
+    await flush();
+    expect(value()).toBeNull();
+    expect(driver.rejoin).not.toHaveBeenCalled();
+    stop();
+  });
+
+  describe("the SDK's own resume at launch (fe#593)", () => {
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    /** A launch whose SDK holds a session (`current`) on the recorded TV. */
+    function launchResuming(rx: CastRemote, record: RejoinRecord | null = RECORD) {
+      const { records, value } = memoryRecords(record);
+      const driver = rejoinDriver();
+      jest.mocked(driver.current).mockResolvedValue({
+        remote: rx,
+        deviceId: 'tv-1',
+        deviceName: 'Upstairs TV',
+      });
+      const lines: string[] = [];
+      setCastTrailSink((line) => lines.push(line));
+      const stop = startCastSync({
+        driver,
+        prepare: async () => ({ items: [] }),
+        rejoin: records,
+        now: () => NOW,
+        watchLan: () => () => {},
+      });
+      return {
+        driver,
+        value,
+        lines,
+        stop: () => {
+          stop();
+          setCastTrailSink(null);
+        },
+      };
+    }
+
+    const adoptsBook = () =>
+      mockAdopt.mockImplementation(async () => {
+        mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
+        return true;
+      });
+
+    it('leaves a resume that never connects and rejoins the device, the record kept', async () => {
+      const rx = remote();
+      // A session still resuming has no media channel: every read goes unanswered.
+      jest.mocked(rx.readStatus).mockResolvedValue(undefined);
+      const { driver, value, lines, stop } = launchResuming(rx);
+      await flush();
+      // Connecting while it waits, never "Casting" with no book.
+      expect(useCast.getState().status).toBe('connecting');
+      await jest.advanceTimersByTimeAsync(SDK_RESUME_WAIT_MS - 1_000);
+      expect(driver.endSession).not.toHaveBeenCalled();
+      expect(driver.rejoin).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(driver.endSession).toHaveBeenCalledWith(false); // the receiver never stopped
+      expect(useCast.getState()).toMatchObject({ status: 'off', deviceName: null });
+      expect(lines).toContain(
+        `[cast] launch: the SDK resume did not connect in ${SDK_RESUME_WAIT_MS} ms, left`,
+      );
+      // The session it left ends with no error: the record stays, and the rejoin looks.
+      driver.fire({ type: 'ending' });
+      driver.fire({ type: 'ended' });
+      await flush();
+      expect(driver.rejoin).toHaveBeenCalledWith('tv-1', 15_000, expect.any(Function));
+      expect(value()).toMatchObject({ deviceId: 'tv-1', connectionId: 'srv.1', searches: 1 });
+      // The rejoin's session is adopted as it plays.
+      adoptsBook();
+      const joined = remote();
+      playingHere(joined);
+      driver.fire({ type: 'starting' });
+      driver.fire({ type: 'started', remote: joined, deviceId: 'tv-1', deviceName: 'Upstairs TV' });
+      await jest.advanceTimersByTimeAsync(100);
+      await flush();
+      expect(mockAdopt).toHaveBeenCalledWith(expect.objectContaining({ ...BOOK, position: 61 }));
+      expect(useCast.getState()).toMatchObject({ status: 'connected', deviceName: 'Upstairs TV' });
+      expect(joined.load).not.toHaveBeenCalled();
+      stop();
+    });
+
+    it('rejoins after a while when the session it left reports no end', async () => {
+      const rx = remote();
+      jest.mocked(rx.readStatus).mockResolvedValue(undefined);
+      const { driver, stop } = launchResuming(rx);
+      await flush();
+      await jest.advanceTimersByTimeAsync(SDK_RESUME_WAIT_MS + 1_000);
+      expect(driver.rejoin).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(3_000);
+      expect(driver.rejoin).toHaveBeenCalledTimes(1);
+      stop();
+    });
+
+    it('takes a resume that connects within the wait, and never rejoins', async () => {
+      adoptsBook();
+      const rx = remote();
+      playingHere(rx);
+      // Unanswered twice while the SDK still connects, then the receiver answers.
+      jest.mocked(rx.readStatus).mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
+      const { driver, value, stop } = launchResuming(rx);
+      await jest.advanceTimersByTimeAsync(3_000);
+      await flush();
+      expect(mockAdopt).toHaveBeenCalledWith(expect.objectContaining({ ...BOOK, position: 61 }));
+      expect(useCast.getState()).toMatchObject({ status: 'connected', deviceName: 'Upstairs TV' });
+      await jest.advanceTimersByTimeAsync(SDK_RESUME_WAIT_MS * 2);
+      expect(driver.endSession).not.toHaveBeenCalled();
+      expect(driver.rejoin).not.toHaveBeenCalled();
+      expect(value()).toMatchObject({ deviceId: 'tv-1', at: NOW });
+      stop();
+    });
+
+    it("takes the SDK's resumed event as the end of the wait", async () => {
+      adoptsBook();
+      const rx = remote();
+      jest.mocked(rx.readStatus).mockResolvedValue(undefined);
+      const { driver, stop } = launchResuming(rx);
+      await flush();
+      const resumed = remote();
+      playingHere(resumed);
+      driver.fire({ type: 'resumed', remote: resumed, deviceId: 'tv-1' });
+      await jest.advanceTimersByTimeAsync(100);
+      await flush();
+      expect(mockAdopt).toHaveBeenCalledWith(expect.objectContaining({ ...BOOK, position: 61 }));
+      await jest.advanceTimersByTimeAsync(SDK_RESUME_WAIT_MS * 2);
+      expect(driver.endSession).not.toHaveBeenCalled();
+      expect(driver.rejoin).not.toHaveBeenCalled();
+      stop();
+    });
+
+    it('rejoins after an end of the resuming session, the record kept', async () => {
+      const rx = remote();
+      jest.mocked(rx.readStatus).mockResolvedValue(undefined);
+      const { driver, value, stop } = launchResuming(rx);
+      await flush();
+      driver.fire({ type: 'ended' });
+      await flush();
+      expect(driver.rejoin).toHaveBeenCalledTimes(1);
+      expect(value()).toMatchObject({ deviceId: 'tv-1', searches: 1 });
+      stop();
+    });
+
+    it('a play on the phone during the wait: the session left, no rejoin', async () => {
+      const phone = emittingEngine();
+      routed(phone.engine);
+      const rx = remote();
+      jest.mocked(rx.readStatus).mockResolvedValue(undefined);
+      const { driver, value, stop } = launchResuming(rx);
+      await flush();
+      phone.emit({ state: 'playing' });
+      await flush();
+      expect(value()).toBeNull();
+      await jest.advanceTimersByTimeAsync(SDK_RESUME_WAIT_MS + 4_000);
+      expect(driver.endSession).toHaveBeenCalledWith(false);
+      expect(driver.rejoin).not.toHaveBeenCalled();
+      stop();
+    });
+
+    it('asks a resumed receiver again while it gives no answer, then adopts its book', async () => {
+      adoptsBook();
+      const rx = remote();
+      playingHere(rx);
+      // The wait's read is answered; the adoption's first read is not.
+      jest
+        .mocked(rx.readStatus)
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce(undefined);
+      const { driver, stop } = launchResuming(rx);
+      await jest.advanceTimersByTimeAsync(3_000);
+      await flush();
+      expect(mockAdopt).toHaveBeenCalledWith(expect.objectContaining({ ...BOOK, position: 61 }));
+      expect(useCast.getState().status).toBe('connected');
+      expect(driver.endSession).not.toHaveBeenCalled();
+      stop();
+    });
+
+    it('leaves a resumed session whose receiver never answers the adoption, and rejoins', async () => {
+      const rx = remote();
+      // Answered once (the wait), then never again.
+      jest.mocked(rx.readStatus).mockResolvedValueOnce(null).mockResolvedValue(undefined);
+      const { driver, value, lines, stop } = launchResuming(rx);
+      await jest.advanceTimersByTimeAsync(5_000);
+      await flush();
+      expect(mockAdopt).not.toHaveBeenCalled();
+      expect(lines).toContain('[cast] resume: the receiver gave no status, session left');
+      expect(driver.endSession).toHaveBeenCalledWith(false);
+      expect(useCast.getState()).toMatchObject({ status: 'off', deviceName: null });
+      driver.fire({ type: 'ending' });
+      driver.fire({ type: 'ended' });
+      await flush();
+      expect(currentRouter()?.castRoute() ?? null).toBeNull();
+      expect(driver.rejoin).toHaveBeenCalledTimes(1);
+      expect(value()).toMatchObject({ deviceId: 'tv-1', searches: 1 });
+      stop();
+    });
+
+    it("still leaves an unanswering receiver when the SDK's resumed event opens it again", async () => {
+      const rx = remote();
+      jest.mocked(rx.readStatus).mockResolvedValueOnce(null).mockResolvedValue(undefined);
+      const { driver, stop } = launchResuming(rx);
+      await jest.advanceTimersByTimeAsync(100);
+      await flush();
+      driver.fire({ type: 'resumed', remote: rx, deviceId: 'tv-1' });
+      await jest.advanceTimersByTimeAsync(5_000);
+      await flush();
+      expect(driver.endSession).toHaveBeenCalledWith(false);
+      expect(useCast.getState().status).toBe('off');
+      stop();
+    });
+
+    it('leaves a resumed receiver with nothing of ours, saying no cast, and forgets the record', async () => {
+      const rx = remote(); // answers: no media
+      const { driver, value, lines, stop } = launchResuming(rx);
+      await jest.advanceTimersByTimeAsync(100);
+      await flush();
+      expect(lines).toContain(
+        '[cast] resume: the receiver book was not adopted (not ours), session left',
+      );
+      expect(driver.endSession).toHaveBeenCalledWith(false);
+      expect(useCast.getState().status).toBe('off');
+      expect(value()).toBeNull();
+      driver.fire({ type: 'ended' });
+      await flush();
+      expect(driver.rejoin).not.toHaveBeenCalled();
+      stop();
+    });
   });
 
   describe('a rejoin that finds no device', () => {
