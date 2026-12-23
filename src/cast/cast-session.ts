@@ -565,7 +565,15 @@ export function startCastSync(
           (event.type === 'resumed' || rejoining.asked) &&
           (!event.deviceId || event.deviceId === rejoining.deviceId);
         rejoining = null;
+        const waited = resuming;
         resuming = false;
+        // The listener played on the phone while the app waited for the SDK's resume: their
+        // play stands, never handed over the receiver's book (`beginCast`), the session left.
+        if (waited && phonePlaying(currentRouter())) {
+          castTrailLine('launch: the phone plays, the resumed session left');
+          leave();
+          break;
+        }
         open(rejoined ? 'rejoined' : event.type, event);
         break;
       }
@@ -689,7 +697,12 @@ export function startCastSync(
     );
     if (!waiting()) return;
     resuming = false;
-    if (status !== undefined) open('resumed', running);
+    // A play on the phone during the wait stands: the session is left, never handed the
+    // phone's book over the receiver's (`beginCast`), and its record went with the play.
+    if (phonePlaying(currentRouter())) {
+      castTrailLine('launch: the phone plays, the resumed session left');
+      leave();
+    } else if (status !== undefined) open('resumed', running);
     else leaveForRejoin(`launch: the SDK resume did not connect in ${SDK_RESUME_WAIT_MS} ms, left`);
   };
 

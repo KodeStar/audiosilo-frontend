@@ -1473,6 +1473,24 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
       stop();
     });
 
+    it('a play on the phone during the wait, the receiver answering: left, nothing handed over', async () => {
+      const phone = emittingEngine();
+      routed(phone.engine);
+      const rx = remote();
+      playingHere(rx);
+      jest.mocked(rx.readStatus).mockResolvedValueOnce(undefined);
+      const { driver, value, stop } = launchResuming(rx);
+      await flush();
+      phone.emit({ state: 'playing' });
+      await jest.advanceTimersByTimeAsync(3_000);
+      await flush();
+      expect(currentRouter()?.castRoute() ?? null).toBeNull();
+      expect(rx.load).not.toHaveBeenCalled();
+      expect(driver.endSession).toHaveBeenCalledWith(false);
+      expect(value()).toBeNull();
+      stop();
+    });
+
     it('a play on the phone during the wait: the session left, no rejoin', async () => {
       const phone = emittingEngine();
       routed(phone.engine);
