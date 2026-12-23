@@ -15,7 +15,7 @@ import { CoverTile } from '@/components/library/cover-tile';
 import { ShelfRow } from '@/components/library/shelf-row';
 import { Icon, type IconName } from '@/components/ui/icon';
 import { Skeleton } from '@/components/ui/skeleton';
-import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
+import { FOCUS_RING_CLASS, READING_CLASS, Text } from '@/components/ui/text';
 import { formatDuration, formatDurationOrZero } from '@/lib/format';
 import { useLayout } from '@/lib/layout';
 import { useUnreadBooks } from '@/lib/offline-state';
@@ -164,7 +164,7 @@ export function PersonPage({
 }
 
 /** The portrait beside the name, with the description under the name; on a phone and under
- * large text, where that column is too narrow to read, under both at the page's width. */
+ * large text, where that column is too narrow to read, under both. */
 function PersonHeader({
   kind,
   name,
@@ -181,14 +181,11 @@ function PersonHeader({
   const { t } = useTranslation();
   const cid = useCid();
   const phone = useLayout() === 'phone';
-  const below = useLargeText() || phone;
+  const large = useLargeText();
+  const beside = !!description && !phone && !large;
   const s = personStats(books, cid, progressOf);
   const about = description ? (
-    <Text
-      selectable
-      testID="person-description"
-      className="max-w-[640px] text-[15px] web:text-[0.9375rem] leading-6"
-    >
+    <Text selectable testID="person-description" className={cn('max-w-[640px]', READING_CLASS)}>
       {description}
     </Text>
   ) : null;
@@ -208,7 +205,7 @@ function PersonHeader({
         className={cn(
           'flex-row flex-wrap gap-x-7 gap-y-4',
           // Text taller than the portrait keeps the two level at the top.
-          about && !below ? 'items-start' : 'items-center',
+          beside ? 'items-start' : 'items-center',
         )}
       >
         <Portrait name={name} kind={kind} size={phone ? 96 : 140} connectionId={cid} />
@@ -223,10 +220,10 @@ function PersonHeader({
           >
             {name}
           </Text>
-          {below ? null : about}
+          {beside ? about : null}
         </View>
       </View>
-      {below ? about : null}
+      {beside ? null : about}
       <View className="flex-row flex-wrap gap-3">
         {tiles.map((tile) => (
           <StatTile key={tile.label} {...tile} />

@@ -13,7 +13,7 @@ import {
 } from '@/components/library/book-meta';
 import { recapMarks } from '@/components/library/meta-gating';
 import { EmptyState } from '@/components/ui/empty-state';
-import { Text } from '@/components/ui/text';
+import { READING_CLASS, Text } from '@/components/ui/text';
 
 import { storySoFar } from './companion-model';
 import { Attribution, SpoilerStrip } from './companion-pieces';
@@ -45,7 +45,7 @@ function StoryPart({ recap, spoiler }: { recap: BookMetaRecap; spoiler?: boolean
           {spoiler ? <SpoilerChip /> : null}
         </View>
       ) : null}
-      <Text variant="body" className="text-[15px] web:text-[0.9375rem] leading-6">
+      <Text variant="body" className={READING_CLASS}>
         {recap.text}
       </Text>
     </View>
