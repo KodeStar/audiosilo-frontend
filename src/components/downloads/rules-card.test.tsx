@@ -1,9 +1,16 @@
-import { render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
 import { Platform } from 'react-native';
 
 jest.mock('@/downloads/keep-ahead-controller', () => ({
   useKeepAhead: (select: (s: { status: string }) => unknown) => select({ status: 'off' }),
 }));
+let mockEpisodesStatus = 'off';
+jest.mock('@/downloads/latest-episodes-controller', () => ({
+  useLatestEpisodes: (select: (s: { status: string }) => unknown) =>
+    select({ status: mockEpisodesStatus }),
+}));
+let mockOffered = true;
+jest.mock('@/downloads/store', () => ({ useDownloadsOffered: () => mockOffered }));
 
 /* eslint-disable import/first */
 import { useSettings, type AutoDownloadMode } from '@/stores/settings';
@@ -58,5 +65,45 @@ describe('RulesCard', () => {
     });
     expect(toggle.props.accessibilityState).toMatchObject({ checked: false });
     expect(screen.getByText(/^Uses the same network rule as books\./)).toBeTruthy();
+  });
+
+  // fe#279.
+  describe('Keep the latest episodes', () => {
+    const group = () => screen.getByLabelText('Keep the latest episodes');
+    beforeEach(() => {
+      mockOffered = true;
+      mockEpisodesStatus = 'off';
+      useSettings.setState({ keepEpisodes: 0, keepAhead: 0, autoDownloadNext: 'wifi' });
+    });
+
+    it('offers Off, 1, 3 and 5, Off by default, and says what turning it off leaves', async () => {
+      await render(<RulesCard />);
+      const choices = within(group()).getAllByRole('radio');
+      expect(
+        choices.map((c) => c.props.accessibilityLabel ?? within(c).getByText(/./).props.children),
+      ).toEqual(['Off', '1', '3', '5']);
+      expect(within(group()).getByRole('radio', { name: 'Off' })).toBeChecked();
+      expect(screen.getByText(/Turning this off removes nothing\.$/)).toBeTruthy();
+      await fireEvent.press(within(group()).getByRole('radio', { name: '3' }));
+      expect(useSettings.getState().keepEpisodes).toBe(3);
+      // Its own setting: the books' stays.
+      expect(useSettings.getState().keepAhead).toBe(0);
+    });
+
+    it('is not there where downloads are not offered', async () => {
+      mockOffered = false;
+      await render(<RulesCard />);
+      expect(screen.queryByText('Keep the latest episodes')).toBeNull();
+      expect(screen.getByText('Keep the next books ready')).toBeTruthy();
+    });
+
+    it('says what it is doing, and what it needs while automatic downloads are off', async () => {
+      useSettings.setState({ keepEpisodes: 3 });
+      mockEpisodesStatus = 'ready';
+      await render(<RulesCard />);
+      expect(screen.getByText('The latest episodes are ready offline.')).toBeTruthy();
+      await act(() => useSettings.setState({ autoDownloadNext: 'never' }));
+      expect(screen.getByText('Turn on automatic downloads to use this.')).toBeTruthy();
+    });
   });
 });

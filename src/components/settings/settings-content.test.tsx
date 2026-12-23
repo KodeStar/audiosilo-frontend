@@ -20,6 +20,8 @@ jest.mock('@/components/downloads/rules-card', () => {
   return {
     KeepAheadControl: () => <RNText>keep-ahead</RNText>,
     KeepAheadStatusLine: () => null,
+    KeepEpisodesControl: () => <RNText>keep-episodes</RNText>,
+    KeepEpisodesStatusLine: () => null,
     AutoDownloadHint: ({ mode }: { mode: string }) => <RNText>{`hint-${mode}`}</RNText>,
     useAutoDownloadModes: () => [
       { value: 'never', label: 'Never' },
@@ -28,6 +30,8 @@ jest.mock('@/components/downloads/rules-card', () => {
     ],
   };
 });
+let mockOffered = true;
+jest.mock('@/downloads/store', () => ({ useDownloadsOffered: () => mockOffered }));
 const mockOnRemove = jest.fn();
 jest.mock('@/components/account/connections-section', () => {
   const { Text: RNText } = jest.requireActual('react-native');
@@ -77,6 +81,7 @@ async function layOut(width: number) {
 const prevOS = Platform.OS;
 beforeEach(() => {
   mockLayout = 'desktop';
+  mockOffered = true;
   Platform.OS = 'web';
   useSettings.setState({ skipBackward: 15 });
   mockContrast = { highContrastPref: 'system', osHighContrast: false };
@@ -199,10 +204,20 @@ describe('SettingsContent, stacked', () => {
     // The rules card's hint for the chosen mode (its own suite covers the words).
     expect(screen.getAllByText(`hint-${useSettings.getState().autoDownloadNext}`)).toHaveLength(1);
     expect(screen.getAllByText('keep-ahead')).toHaveLength(1);
+    expect(screen.getAllByText('keep-episodes')).toHaveLength(1);
     // Household is a link to its page, where its pane was.
     expect(screen.getAllByTestId('settings-section-household')).toHaveLength(1);
     // No Journal row: the Journal lives in the You hub.
     expect(screen.queryByText('Journal')).toBeNull();
+  });
+
+  // fe#279: no setting for downloads this device can't make.
+  it('leaves out Keep the latest episodes where downloads are not offered', async () => {
+    mockOffered = false;
+    await render(<SettingsContent />);
+    await layOut(390);
+    expect(screen.queryByText('Keep the latest episodes')).toBeNull();
+    expect(screen.queryByText('keep-episodes')).toBeNull();
   });
 
   it('leaves the heading to the hub when embedded', async () => {

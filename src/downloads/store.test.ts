@@ -2983,6 +2983,107 @@ describe('podcast episodes', () => {
     expect(entry()?.manifest.showTitle).toBe('The Show');
   });
 
+  // fe#279: "Keep the latest episodes" and its prune.
+  describe('the latest episodes', () => {
+    const kept = (over: Partial<DownloadEntry> = {}) =>
+      downloadedEntry({
+        connectionId: 'c1',
+        libraryId: 2,
+        path: 'Show/Monday.mp3',
+        origin: 'episodes',
+        manifest: { ...downloadedEntry().manifest, book: episodeBook(true) },
+        ...over,
+      });
+    const hold = (e: DownloadEntry) => useDownloads.setState({ entries: { [key]: e } });
+    const prune = () => useDownloads.getState().prune('c1', 2, 'Show/Monday.mp3');
+
+    it('downloads one its server holds, and never asks a server to fetch one', async () => {
+      const ask = (book: Book) =>
+        useDownloads.getState().download('c1', 2, book, chapters, 'episodes');
+      await expect(ask(episodeBook(false))).resolves.toBe('declined');
+      expect(mockWaits).toHaveLength(0);
+      expect(entry()).toBeUndefined();
+      await expect(ask(episodeBook(true))).resolves.toBe('queued');
+      await settle();
+      expect(entry()).toMatchObject({ status: 'downloaded', origin: 'episodes' });
+    });
+
+    it('drops one whose server let the file go while it waited its turn', async () => {
+      mockFetchQuery.mockImplementation(async ({ queryKey }) =>
+        queryKey[0] === 'item' ? episodeBook(false) : chapters,
+      );
+      await useDownloads.getState().download('c1', 2, episodeBook(true), chapters, 'episodes');
+      await settle();
+      expect(entry()).toBeUndefined();
+      expect(mockEngine.downloadFile).not.toHaveBeenCalled();
+      expect(isDeclined('c1', 2, 'Show/Monday.mp3')).toBe(false);
+    });
+
+    it('prunes its own, files and all, without marking it declined', async () => {
+      hold(kept());
+      await expect(prune()).resolves.toBe(true);
+      expect(entry()).toBeUndefined();
+      expect(mockEngine.removeBook).toHaveBeenCalledWith('c1', 2, 'Show/Monday.mp3');
+      expect(isDeclined('c1', 2, 'Show/Monday.mp3')).toBe(false);
+    });
+
+    it.each<[string, Partial<DownloadEntry>]>([
+      ["the listener's", { origin: 'listener' }],
+      ['one saved before origins existed', { origin: undefined }],
+      ['one downloaded when it was started', { origin: 'auto' }],
+      ["a book's", { origin: 'keep-ahead' }],
+      ['one being transferred', { status: 'downloading' }],
+    ])('never prunes %s', async (_what, over) => {
+      hold(kept(over));
+      await expect(prune()).resolves.toBe(false);
+      expect(entry()).toBeDefined();
+      expect(mockEngine.removeBook).not.toHaveBeenCalled();
+    });
+
+    it('never prunes one another tab is running', async () => {
+      hold(kept({ status: 'queued' }));
+      useDownloads.setState({ elsewhere: { [key]: true } });
+      await expect(prune()).resolves.toBe(false);
+      expect(entry()).toBeDefined();
+      useDownloads.setState({ elsewhere: {} });
+    });
+
+    it("becomes the listener's once they ask for it, so it is never pruned", async () => {
+      hold(kept());
+      await expect(
+        useDownloads.getState().download('c1', 2, episodeBook(true), chapters),
+      ).resolves.toBe('exists');
+      expect(entry()?.origin).toBe('listener');
+      await expect(prune()).resolves.toBe(false);
+      // An automatic ask takes nothing over.
+      hold(kept());
+      await useDownloads.getState().download('c1', 2, episodeBook(true), chapters, 'auto');
+      expect(entry()?.origin).toBe('episodes');
+    });
+
+    it('is dropped by a launch that finds it cut short, never left to retry', () => {
+      const none: boolean[] = [false, false];
+      expect(reviveEntry(kept({ status: 'downloading' }), none)).toBeNull();
+      expect(reviveEntry(kept(), [true, false])).toBeNull();
+      expect(reviveEntry(kept(), [true, true])).not.toBeNull();
+    });
+
+    // An upgrade: a registry an older app saved has no download of this rule's.
+    it("keeps every download of an older app's registry, and prunes none of it", async () => {
+      const older = kept({ origin: undefined });
+      const started = kept({ origin: 'auto', path: 'Show/Tuesday.mp3' });
+      const startedKey = downloadKey('c1', 2, 'Show/Tuesday.mp3');
+      await AsyncStorage.setItem(KEY, JSON.stringify({ [key]: older, [startedKey]: started }));
+      useDownloads.setState({ entries: {}, hydrated: false });
+      await useDownloads.getState().hydrate();
+      expect(entry()).toMatchObject({ status: 'downloaded' });
+      expect(useDownloads.getState().entries[startedKey]).toMatchObject({ origin: 'auto' });
+      await expect(prune()).resolves.toBe(false);
+      await expect(useDownloads.getState().prune('c1', 2, 'Show/Tuesday.mp3')).resolves.toBe(false);
+      expect(mockEngine.removeBook).not.toHaveBeenCalled();
+    });
+  });
+
   it("looks an episode given without chapters up first (the row's list shape)", async () => {
     const full = episodeBook(true, { description: 'full' });
     mockFetchQuery.mockImplementation(async ({ queryKey }) =>
@@ -4829,28 +4930,31 @@ describe('download() keeps the reserve free for automatic downloads', () => {
     ).resolves.toBe('no-space');
   });
 
-  it("lets the book you start past keep-ahead's books still waiting, which step aside", async () => {
-    // 4 GB of room after the reserve. Keep-ahead queued a 3 GB next book first.
-    mockEngine.storageEstimate.mockResolvedValue({
-      scope: 'device',
-      capacity: 64 * GB,
-      free: 10.4 * GB,
-    });
-    const ahead = makeBook({ rel_path: 'K/Next', size: 3 * GB });
-    await expect(
-      useDownloads.getState().download('c1', 2, ahead, undefined, 'keep-ahead'),
-    ).resolves.toBe('queued');
-    // The book the listener starts (2 GB) only fits without it.
-    const started = makeBook({ rel_path: 'K/Started', size: 2 * GB });
-    await expect(
-      useDownloads.getState().download('c1', 2, started, undefined, 'auto'),
-    ).resolves.toBe('queued');
-    const entries = useDownloads.getState().entries;
-    expect(entries[downloadKey('c1', 2, 'K/Started')]?.origin).toBe('auto');
-    expect(entries[downloadKey('c1', 2, 'K/Next')]).toBeUndefined();
-    // Not declined: keep-ahead may plan it again around the book you started.
-    expect(isDeclined('c1', 2, 'K/Next')).toBe(false);
-  });
+  it.each(['keep-ahead', 'episodes'] as const)(
+    'lets the book you start past a waiting %s download, which steps aside',
+    async (origin) => {
+      // 4 GB of room after the reserve. Keep-ahead queued a 3 GB next book first.
+      mockEngine.storageEstimate.mockResolvedValue({
+        scope: 'device',
+        capacity: 64 * GB,
+        free: 10.4 * GB,
+      });
+      const ahead = makeBook({ rel_path: 'K/Next', size: 3 * GB });
+      await expect(
+        useDownloads.getState().download('c1', 2, ahead, undefined, origin),
+      ).resolves.toBe('queued');
+      // The book the listener starts (2 GB) only fits without it.
+      const started = makeBook({ rel_path: 'K/Started', size: 2 * GB });
+      await expect(
+        useDownloads.getState().download('c1', 2, started, undefined, 'auto'),
+      ).resolves.toBe('queued');
+      const entries = useDownloads.getState().entries;
+      expect(entries[downloadKey('c1', 2, 'K/Started')]?.origin).toBe('auto');
+      expect(entries[downloadKey('c1', 2, 'K/Next')]).toBeUndefined();
+      // Not declined: keep-ahead may plan it again around the book you started.
+      expect(isDeclined('c1', 2, 'K/Next')).toBe(false);
+    },
+  );
 
   it("does not push a listener's own download aside", async () => {
     mockEngine.storageEstimate.mockResolvedValue({

@@ -81,6 +81,7 @@ jest.mock('@/downloads/store', () => {
   return {
     downloadKey: key,
     useDownloads,
+    useDownloadsOffered: () => true,
     useDownloadEntry: (c: string, l: number, p: string) =>
       useDownloads((s: { entries: Record<string, unknown> }) => s.entries[key(c, l, p)]),
     useDownloadBytes: (c: string, l: number, p: string) =>
@@ -98,6 +99,8 @@ jest.mock('@/downloads/keep-ahead-controller', () => {
   const { create: make } = require('zustand');
   return { useKeepAhead: make(() => ({ status: 'idle', slots: [] })) };
 });
+
+jest.mock('@/downloads/latest-episodes-controller', () => ({ useLatestEpisodes: () => 'idle' }));
 
 /* eslint-disable import/first */
 import { useKeepAhead } from '@/downloads/keep-ahead-controller';
@@ -412,6 +415,8 @@ describe('DownloadsScreen', () => {
       episode: { show_path: 'Pods/Daily News' } as Book['episode'],
     };
     ep2.manifest.showTitle = 'The Daily News';
+    // The latest episodes' own download says so (fe#279): it goes when a newer one comes.
+    ep2.origin = 'episodes';
     setEntries(entry('Dune', 'downloaded', { totalBytes: 4096 }), [key, ep], [key2, ep2]);
     await mount();
     expect(screen.getByText('1 book · plays with no connection')).toBeTruthy();
@@ -419,7 +424,7 @@ describe('DownloadsScreen', () => {
     expect(within(section).getByText('Podcast episodes')).toBeTruthy();
     expect(within(section).getByText('2 episodes · play with no connection')).toBeTruthy();
     // The show's title kept with it, else its folder's name; never the book list.
-    expect(within(section).getByText('The Daily News')).toBeTruthy();
+    expect(within(section).getByText('The Daily News · Kept automatically')).toBeTruthy();
     expect(within(section).getByText('Daily News')).toBeTruthy();
     expect(within(section).queryByText('Dune')).toBeNull();
     // Played, opened and removed like any download.

@@ -21,6 +21,16 @@ export function toKeepAhead(value: unknown): KeepAhead {
   return KEEP_AHEAD_CHOICES.includes(value as KeepAhead) ? (value as KeepAhead) : 0;
 }
 
+/** How many of the newest episodes of each followed show to keep downloaded ("Keep the
+ * latest episodes", fe#279): 0 is off. Rules live in `src/downloads/latest-episodes.ts`. */
+export type KeepEpisodes = 0 | 1 | 3 | 5;
+export const KEEP_EPISODES_CHOICES: readonly KeepEpisodes[] = [0, 1, 3, 5];
+
+/** A stored value read back as a valid choice: anything that isn't one is off. */
+export function toKeepEpisodes(value: unknown): KeepEpisodes {
+  return KEEP_EPISODES_CHOICES.includes(value as KeepEpisodes) ? (value as KeepEpisodes) : 0;
+}
+
 /** What an auto-armed sleep timer does: stop at the end of the current chapter, or
  * after a fixed number of minutes. The numeric members are minutes; a string union
  * keeps the value trivially persistable and every `switch` over it exhaustive. */
@@ -80,6 +90,10 @@ export type PlaybackSettings = {
    * is loaded, under the `autoDownloadNext` network rule. Off by default: it downloads on
    * its own, so the listener opts in. */
   keepAhead: KeepAhead;
+  /** Keep this many of the newest episodes of each show the listener follows downloaded,
+   * under the `autoDownloadNext` network rule, and remove the older ones it downloaded. Off
+   * by default, like `keepAhead`. */
+  keepEpisodes: KeepEpisodes;
   /** Delete a downloaded book's local files once it is marked finished. */
   autoDeleteFinished: boolean;
   /** Automatically arm a sleep timer for playback started inside the nightly window. */
@@ -124,6 +138,7 @@ const DEFAULTS: PlaybackSettings = {
   autoDownloadNext: defaultAutoDownload(),
   autoDownloadEpisodes: false,
   keepAhead: 0,
+  keepEpisodes: 0,
   autoDeleteFinished: true,
   autoSleepTimer: false,
   autoSleepFrom: '22:00',
@@ -206,6 +221,7 @@ type SettingsState = PlaybackSettings & {
   setAutoDownloadNext: (mode: AutoDownloadMode) => void;
   setAutoDownloadEpisodes: (on: boolean) => void;
   setKeepAhead: (count: KeepAhead) => void;
+  setKeepEpisodes: (count: KeepEpisodes) => void;
   setAutoDeleteFinished: (on: boolean) => void;
   setAutoSleepTimer: (on: boolean) => void;
   setAutoSleepFrom: (hhmm: string) => void;
@@ -240,6 +256,7 @@ export const useSettings = create<SettingsState>()((set, get) => {
         set({
           ...doc,
           keepAhead: toKeepAhead(doc.keepAhead),
+          keepEpisodes: toKeepEpisodes(doc.keepEpisodes),
           shakeToExtend: doc.shakeToExtend !== false,
           shakeSensitivity: toShakeSensitivity(doc.shakeSensitivity),
           // Off unless the stored value says on (a document from before they existed has
@@ -260,6 +277,7 @@ export const useSettings = create<SettingsState>()((set, get) => {
     setAutoDownloadNext: (autoDownloadNext) => update({ autoDownloadNext }),
     setAutoDownloadEpisodes: (autoDownloadEpisodes) => update({ autoDownloadEpisodes }),
     setKeepAhead: (keepAhead) => update({ keepAhead }),
+    setKeepEpisodes: (keepEpisodes) => update({ keepEpisodes }),
     setAutoDeleteFinished: (autoDeleteFinished) => update({ autoDeleteFinished }),
     setAutoSleepTimer: (autoSleepTimer) => update({ autoSleepTimer }),
     setAutoSleepFrom: (autoSleepFrom) => update({ autoSleepFrom }),

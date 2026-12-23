@@ -1237,6 +1237,18 @@
         "declined": "Los próximos libros se quedan como están: los quitaste.",
         "unavailable": "Este navegador no puede guardar los próximos libros sin conexión."
       },
+      "keepEpisodes": {
+        "label": "Conservar los últimos episodios",
+        "hint": "Guarda en este dispositivo esta cantidad de los episodios más recientes de cada programa que sigues, cuando tu servidor los tiene. Quita los anteriores y los terminados que descargó. Desactivarlo no quita nada."
+      },
+      "keepEpisodesStatus": {
+        "idle": "Empieza cuando los programas que sigues tienen episodios en tu servidor.",
+        "working": "Preparando los últimos episodios.",
+        "ready": "Los últimos episodios están listos sin conexión.",
+        "failed": "Uno de los últimos episodios dejó de descargarse. Reinténtalo en Descargas.",
+        "declined": "Los últimos episodios se quedan como están: los quitaste.",
+        "unavailable": "Este navegador no puede guardar los últimos episodios sin conexión."
+      },
       "episodes": {
         "label": "Descargar episodios de pódcast cuando los empiezas",
         "hint": "Sigue la misma regla de red que los libros. Un episodio que aún no está en tu servidor se descarga allí primero."
@@ -1264,6 +1276,7 @@
       "waitingWifi": "Esperando al wifi",
       "noSpace": "Necesita más espacio libre",
       "keptAhead": "Preparado",
+      "keptEpisode": "Guardado automáticamente",
       "stoppedAt": "Detenida al {{percent}} %",
       "cancel": "Cancelar",
       "cancelLabel": "Cancelar la descarga de {{title}}",

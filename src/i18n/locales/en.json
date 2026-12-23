@@ -1237,6 +1237,18 @@
         "declined": "Leaving the next books alone: you removed them.",
         "unavailable": "This browser can't keep the next books offline."
       },
+      "keepEpisodes": {
+        "label": "Keep the latest episodes",
+        "hint": "Keeps this many of the newest episodes of each show you follow on this device, once your server has them. Older and finished ones it downloaded are removed. Turning this off removes nothing."
+      },
+      "keepEpisodesStatus": {
+        "idle": "Starts once the shows you follow have episodes on your server.",
+        "working": "Getting the latest episodes.",
+        "ready": "The latest episodes are ready offline.",
+        "failed": "One of the latest episodes stopped downloading. Retry it in Downloads.",
+        "declined": "Leaving the latest episodes alone: you removed them.",
+        "unavailable": "This browser can't keep the latest episodes offline."
+      },
       "episodes": {
         "label": "Download podcast episodes when you start them",
         "hint": "Uses the same network rule as books. An episode not on your server yet is fetched there first."
@@ -1264,6 +1276,7 @@
       "waitingWifi": "Waiting for Wi-Fi",
       "noSpace": "Needs more free space",
       "keptAhead": "Kept ahead",
+      "keptEpisode": "Kept automatically",
       "stoppedAt": "Stopped at {{percent}}%",
       "cancel": "Cancel",
       "cancelLabel": "Cancel downloading {{title}}",

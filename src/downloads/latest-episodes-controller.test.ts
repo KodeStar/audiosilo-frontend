@@ -1,0 +1,426 @@
+import { QueryClient } from '@tanstack/react-query';
+
+import type { Book, PodcastEpisode, PodcastShow, Progress } from '@/api/types';
+import type { DownloadEntry } from '@/downloads/types';
+
+// The controller's collaborators, faked: two servers whose clients answer from `servers`
+// below, the person listening, the player, and a downloads store that records what was
+// queued and pruned.
+jest.mock('@/api/provider', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { QueryClient: QC } = require('@tanstack/react-query');
+  // No clean-up timers of the cache's own: the tests count the controller's.
+  return {
+    queryClient: new QC({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } }),
+  };
+});
+jest.mock('@/api/connection-clients', () => ({ resolveClient: jest.fn() }));
+const mockNetworkListeners = new Set<() => void>();
+jest.mock('@/lib/network', () => ({
+  canAutoDownload: jest.fn(async () => true),
+  onNetworkChange: (fn: () => void) => {
+    mockNetworkListeners.add(fn);
+    return () => mockNetworkListeners.delete(fn);
+  },
+}));
+const mockAppListeners = new Set<(away: boolean) => void>();
+jest.mock('@/lib/app-activity', () => ({
+  ...jest.requireActual('@/lib/app-activity'),
+  onAppStateEdge: (_reading: unknown, fn: (away: boolean) => void) => {
+    mockAppListeners.add(fn);
+    return () => mockAppListeners.delete(fn);
+  },
+}));
+let mockLoaded: { connectionId: string; libraryId: number; path: string } | null = null;
+jest.mock('@/playback/store', () => ({
+  usePlayer: { getState: () => ({ nowPlaying: mockLoaded }) },
+}));
+let mockPeople = { hydrated: true, kids: false, ids: ['c1', 'c2'] };
+const mockPeopleListeners = new Set<() => void>();
+jest.mock('@/stores/profiles', () => ({
+  activeProfile: () => (mockPeople.kids ? { kids: { bedtime: '19:30' } } : {}),
+  profileConnectionIds: () => mockPeople.ids,
+  useProfiles: {
+    getState: () => ({ hydrated: mockPeople.hydrated }),
+    subscribe: (fn: () => void) => {
+      mockPeopleListeners.add(fn);
+      return () => mockPeopleListeners.delete(fn);
+    },
+  },
+}));
+jest.mock('@/stores/session', () => ({
+  useSession: { getState: () => ({ connections: [] }), subscribe: () => () => {} },
+  onConnectionRemoved: () => () => {},
+}));
+let mockMirror: Record<string, unknown> = {};
+jest.mock('@/playback/progress-sync', () => ({
+  readLocalPlaces: async () => mockMirror,
+  resumeLookupOf: (
+    server: { finished: boolean; position: number } | null,
+    local: Record<string, { finished: boolean; position: number }>,
+    cid: string,
+    lib: number,
+    path: string,
+  ) => {
+    const progress = local[`${cid}:${lib}:${path}`] ?? server;
+    return progress ? { kind: 'progress', progress } : { kind: 'empty' };
+  },
+}));
+jest.mock('@/downloads/engine', () => ({
+  engine: { storageEstimate: jest.fn(async () => null) },
+}));
+const mockDeclined = new Set<string>();
+jest.mock('@/downloads/store', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { create: make } = require('zustand');
+  return {
+    isDeclined: (_c: string, _l: number, path: string) => mockDeclined.has(path),
+    useDownloads: make(() => ({ entries: {}, supported: true, hydrated: true })),
+  };
+});
+
+/* eslint-disable import/first */
+import { resolveClient } from '@/api/connection-clients';
+import { qk } from '@/api/hooks';
+import { queryClient } from '@/api/provider';
+import { engine } from '@/downloads/engine';
+import {
+  runLatestEpisodes,
+  startLatestEpisodes,
+  useLatestEpisodes,
+} from '@/downloads/latest-episodes-controller';
+import { SETTLE_MS } from '@/downloads/plan-runner';
+import { useDownloads } from '@/downloads/store';
+import { canAutoDownload } from '@/lib/network';
+import { useSettings } from '@/stores/settings';
+/* eslint-enable import/first */
+
+const GB = 1024 ** 3;
+
+const ep = (n: number, over: Partial<PodcastEpisode> = {}) =>
+  ({
+    path: `Show/${n}.mp3`,
+    title: `Episode ${n}`,
+    published: `2026-12-0${n}T00:00:00Z`,
+    duration: 1800,
+    episode_type: 'full',
+    downloaded: true,
+    size: 1024 ** 2,
+    removed: false,
+    ...over,
+  }) as PodcastEpisode;
+
+const item = (path: string) =>
+  ({
+    library_id: 7,
+    rel_path: path,
+    title: path,
+    size: 1024 ** 2,
+    duration: 1800,
+    episode: { show_path: 'Show', published: null, downloaded: true },
+  }) as Book;
+
+type Server = {
+  podcasts: boolean;
+  shows: string[];
+  episodes: PodcastEpisode[];
+  progress: Partial<Progress>[];
+  down?: boolean;
+};
+let servers: Record<string, Server>;
+
+function clientOf(cid: string) {
+  const answer =
+    <T>(make: (s: Server) => T) =>
+    async () => {
+      if (servers[cid].down) throw new TypeError('Failed to fetch');
+      return make(servers[cid]);
+    };
+  return {
+    libraries: jest.fn(
+      answer((s) => [{ id: 7, name: 'Pods', kind: s.podcasts ? 'podcasts' : 'books' }]),
+    ),
+    myPodcasts: jest.fn(
+      answer((s) => ({
+        shows: s.shows.map((path) => ({ library_id: 7, path }) as PodcastShow),
+        requests: [],
+      })),
+    ),
+    podcastEpisodes: jest.fn(answer((s) => ({ episodes: s.episodes, next_cursor: null }))),
+    allProgress: jest.fn(answer((s) => s.progress)),
+    item: jest.fn(async (_lib: number, path: string) => item(path)),
+    chapters: jest.fn(async (_lib: number, path: string) => ({ path, chapters: [], files: [] })),
+  };
+}
+let clients: Record<string, ReturnType<typeof clientOf>>;
+const requests = () =>
+  Object.values(clients)
+    .flatMap((c) => Object.values(c))
+    .reduce((n, fn) => n + fn.mock.calls.length, 0);
+
+const entry = (cid: string, path: string, over: Partial<DownloadEntry> = {}) => ({
+  [`${cid}:7:${path}`]: {
+    connectionId: cid,
+    libraryId: 7,
+    path,
+    status: 'downloaded',
+    origin: 'episodes',
+    bytes: 1,
+    totalBytes: 1,
+    manifest: { book: { ...item(path) } },
+    ...over,
+  } as unknown as DownloadEntry,
+});
+const setEntries = (...list: Record<string, DownloadEntry>[]) =>
+  useDownloads.setState({ entries: Object.assign({}, ...list) });
+
+const download = jest.fn();
+const prune = jest.fn();
+const queued = () => download.mock.calls.map((c) => `${c[0]}:${c[2].rel_path}:${c[4]}`);
+const pruned = () => prune.mock.calls.map((c) => `${c[0]}:${c[2]}`);
+
+beforeEach(() => {
+  (queryClient as QueryClient).clear();
+  servers = {
+    c1: { podcasts: true, shows: ['Show'], episodes: [ep(3), ep(2), ep(1)], progress: [] },
+    c2: { podcasts: false, shows: [], episodes: [], progress: [] },
+  };
+  clients = { c1: clientOf('c1'), c2: clientOf('c2') };
+  (resolveClient as jest.Mock).mockImplementation((cid: string) => clients[cid] ?? null);
+  (canAutoDownload as jest.Mock).mockReset().mockResolvedValue(true);
+  (engine.storageEstimate as jest.Mock).mockResolvedValue({
+    scope: 'device',
+    capacity: 128 * GB,
+    free: 60 * GB,
+  });
+  // As the store does: an entry on its way, or one gone.
+  download.mockReset().mockImplementation(async (cid: string, _lib: number, book: Book, _c, o) => {
+    useDownloads.setState({
+      entries: {
+        ...useDownloads.getState().entries,
+        ...entry(cid, book.rel_path, { status: 'queued', origin: o }),
+      },
+    });
+    return 'queued';
+  });
+  prune.mockReset().mockImplementation(async (cid: string, _lib: number, path: string) => {
+    const next = { ...useDownloads.getState().entries };
+    delete next[`${cid}:7:${path}`];
+    useDownloads.setState({ entries: next });
+    return true;
+  });
+  useDownloads.setState({ entries: {}, supported: true, hydrated: true, download, prune });
+  mockLoaded = null;
+  mockMirror = {};
+  mockDeclined.clear();
+  mockPeople = { hydrated: true, kids: false, ids: ['c1', 'c2'] };
+  useSettings.setState({ keepEpisodes: 1, autoDownloadNext: 'wifi' });
+});
+
+describe('runLatestEpisodes', () => {
+  it('downloads the newest of each followed show, as its own', async () => {
+    useSettings.setState({ keepEpisodes: 3 });
+    servers.c1.episodes = [ep(4, { downloaded: false }), ep(3), ep(2), ep(1)];
+    await runLatestEpisodes();
+    expect(queued()).toEqual([
+      'c1:Show/3.mp3:episodes',
+      'c1:Show/2.mp3:episodes',
+      'c1:Show/1.mp3:episodes',
+    ]);
+    expect(useLatestEpisodes.getState().status).toBe('working');
+    // A server with no podcast library is asked for nothing of theirs.
+    expect(clients.c2.myPodcasts).not.toHaveBeenCalled();
+  });
+
+  it('asks nothing while it is off, while automatic downloads are, or in kids mode', async () => {
+    useSettings.setState({ keepEpisodes: 0 });
+    await runLatestEpisodes();
+    expect(useLatestEpisodes.getState().status).toBe('off');
+    useSettings.setState({ keepEpisodes: 3, autoDownloadNext: 'never' });
+    await runLatestEpisodes();
+    expect(useLatestEpisodes.getState().status).toBe('never');
+    useSettings.setState({ autoDownloadNext: 'wifi' });
+    mockPeople.kids = true;
+    await runLatestEpisodes();
+    mockPeople = { hydrated: false, kids: false, ids: ['c1'] };
+    await runLatestEpisodes();
+    mockPeople.hydrated = true;
+    useDownloads.setState({ supported: false });
+    await runLatestEpisodes();
+    expect(requests()).toBe(0);
+  });
+
+  it('waits for Wi-Fi with what it has kept', async () => {
+    (canAutoDownload as jest.Mock).mockResolvedValue(false);
+    setEntries(entry('c1', 'Show/2.mp3'));
+    await runLatestEpisodes();
+    expect(useLatestEpisodes.getState().status).toBe('waiting');
+    expect(queued()).toEqual([]);
+    expect(pruned()).toEqual([]);
+  });
+
+  it('removes the older one once the new one is on the device', async () => {
+    setEntries(entry('c1', 'Show/2.mp3'), entry('c1', 'Show/3.mp3'));
+    await runLatestEpisodes();
+    expect(pruned()).toEqual(['c1:Show/2.mp3']);
+    expect(useLatestEpisodes.getState().status).toBe('ready');
+  });
+
+  it('keeps one in progress here before its server hears of it, or loaded', async () => {
+    setEntries(
+      entry('c1', 'Show/1.mp3'),
+      entry('c1', 'Show/2.mp3'),
+      entry('c1', 'Show/3.mp3'),
+      entry('c1', 'Show/0.mp3'),
+    );
+    mockMirror = { 'c1:7:Show/1.mp3': { finished: false, position: 60 } };
+    mockLoaded = { connectionId: 'c1', libraryId: 7, path: 'Show/2.mp3' };
+    await runLatestEpisodes();
+    expect(pruned()).toEqual(['c1:Show/0.mp3']);
+  });
+
+  it('removes a finished one, and those of a show no longer followed', async () => {
+    servers.c1.progress = [{ library_id: 7, path: 'Show/3.mp3', finished: true, position: 1800 }];
+    setEntries(entry('c1', 'Show/3.mp3'));
+    await runLatestEpisodes();
+    expect(pruned()).toEqual(['c1:Show/3.mp3']);
+    expect(queued()).toEqual([]);
+
+    prune.mockClear();
+    servers.c1.shows = [];
+    servers.c1.progress = [];
+    (queryClient as QueryClient).clear();
+    setEntries(entry('c1', 'Show/3.mp3'));
+    await runLatestEpisodes();
+    expect(pruned()).toEqual(['c1:Show/3.mp3']);
+  });
+
+  it('keeps two servers with the same show apart', async () => {
+    servers.c2 = { podcasts: true, shows: ['Show'], episodes: [ep(2)], progress: [] };
+    setEntries(
+      entry('c1', 'Show/3.mp3'),
+      entry('c1', 'Show/2.mp3'),
+      entry('c2', 'Show/2.mp3'),
+      entry('c2', 'Show/1.mp3'),
+    );
+    await runLatestEpisodes();
+    expect(pruned().sort()).toEqual(['c1:Show/2.mp3', 'c2:Show/1.mp3']);
+  });
+
+  it('leaves alone a server it cannot reach, and another person’s downloads', async () => {
+    servers.c2 = { podcasts: true, shows: [], episodes: [], progress: [], down: true };
+    setEntries(entry('c1', 'Show/3.mp3'), entry('c2', 'Show/1.mp3'), entry('c9', 'Show/1.mp3'));
+    await runLatestEpisodes();
+    expect(pruned()).toEqual([]);
+    // The same server, reached: it follows nothing any more.
+    servers.c2.down = false;
+    await runLatestEpisodes();
+    expect(pruned()).toEqual(['c2:Show/1.mp3']);
+  });
+
+  it('starts and removes nothing once the setting changed while it read', async () => {
+    setEntries(entry('c1', 'Show/1.mp3'), entry('c1', 'Show/3.mp3'));
+    clients.c1.podcastEpisodes.mockImplementationOnce(async () => {
+      useSettings.setState({ keepEpisodes: 5 });
+      return { episodes: [ep(3)], next_cursor: null };
+    });
+    await runLatestEpisodes();
+    expect(queued()).toEqual([]);
+    expect(pruned()).toEqual([]);
+  });
+
+  // The app coming back in front marks every answer stale: a glance at the phone must not
+  // read every show again, but a list the show's page read since may know more.
+  it('reads a list again only once it is old, or a newer list of the show is there', async () => {
+    await runLatestEpisodes();
+    expect(clients.c1.podcastEpisodes).toHaveBeenCalledTimes(1);
+    await (queryClient as QueryClient).invalidateQueries();
+    await runLatestEpisodes();
+    expect(clients.c1.podcastEpisodes).toHaveBeenCalledTimes(1);
+    (queryClient as QueryClient).setQueryData(
+      qk.podcastEpisodes('c1', 7, 'Show', 'newest'),
+      { pages: [], pageParams: [] },
+      { updatedAt: Date.now() + 1000 },
+    );
+    await runLatestEpisodes();
+    expect(clients.c1.podcastEpisodes).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('startLatestEpisodes', () => {
+  let stop: () => void = () => undefined;
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => {
+    stop();
+    jest.useRealTimers();
+  });
+  const settle = async () => {
+    // A change its own plan makes (a download queued, an answer landing) plans once more.
+    for (let i = 0; i < 4; i++) await jest.advanceTimersByTimeAsync(SETTLE_MS);
+  };
+
+  it('costs nothing while off: no timer, no request, nothing watched but the setting', async () => {
+    useSettings.setState({ keepEpisodes: 0 });
+    stop = startLatestEpisodes();
+    expect(jest.getTimerCount()).toBe(0);
+    setEntries(entry('c1', 'Show/1.mp3'));
+    expect(mockAppListeners.size + mockNetworkListeners.size + mockPeopleListeners.size).toBe(0);
+    await settle();
+    expect(requests()).toBe(0);
+    // Another setting is not its business.
+    useSettings.setState({ skipForward: 45 });
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('starts when it is turned on, and stops watching when it is turned off', async () => {
+    useSettings.setState({ keepEpisodes: 0 });
+    stop = startLatestEpisodes();
+    useSettings.setState({ keepEpisodes: 1 });
+    await settle();
+    expect(queued()).toEqual(['c1:Show/3.mp3:episodes']);
+    setEntries(entry('c1', 'Show/3.mp3'), entry('c1', 'Show/2.mp3'));
+    useSettings.setState({ keepEpisodes: 0 });
+    expect(jest.getTimerCount()).toBe(0);
+    expect(mockAppListeners.size + mockNetworkListeners.size + mockPeopleListeners.size).toBe(0);
+    await settle();
+    // Turning it off removes nothing.
+    expect(pruned()).toEqual([]);
+    expect(useLatestEpisodes.getState().status).toBe('off');
+  });
+
+  it('comes to rest: with nothing changing it asks nothing more', async () => {
+    stop = startLatestEpisodes();
+    await settle();
+    setEntries(entry('c1', 'Show/3.mp3'));
+    await settle();
+    const before = requests();
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    expect(requests()).toBe(before);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('plans again on a new episode, a finish, Wi-Fi and the app in front', async () => {
+    stop = startLatestEpisodes();
+    await settle();
+    setEntries(entry('c1', 'Show/3.mp3'));
+    await settle();
+    const qc = queryClient as QueryClient;
+    const planned = async (change: () => void) => {
+      const estimate = engine.storageEstimate as jest.Mock;
+      estimate.mockClear();
+      change();
+      await jest.advanceTimersByTimeAsync(SETTLE_MS);
+      return estimate.mock.calls.length > 0;
+    };
+    expect(await planned(() => qc.setQueryData(qk.myPodcasts('c1'), (d: unknown) => d))).toBe(true);
+    // The progress list, read again as something plays, is no change; a finish is.
+    const row = { library_id: 7, path: 'Show/3.mp3', position: 60 };
+    const places = (finished: boolean) => () =>
+      void qc.setQueryData(qk.allProgress('c1'), [{ ...row, finished }]);
+    expect(await planned(places(false))).toBe(false);
+    expect(await planned(places(true))).toBe(true);
+    expect(await planned(() => mockNetworkListeners.forEach((fn) => fn()))).toBe(true);
+    expect(await planned(() => mockAppListeners.forEach((fn) => fn(true)))).toBe(false);
+    expect(await planned(() => mockAppListeners.forEach((fn) => fn(false)))).toBe(true);
+  });
+});

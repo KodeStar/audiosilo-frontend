@@ -2,8 +2,9 @@ import { fireEvent, render, screen } from '@testing-library/react-native';
 
 let mockDownloads = { hydrated: false, supported: true };
 jest.mock('@/downloads/store', () => ({
-  useDownloads: (sel: (s: typeof mockDownloads) => unknown) => sel(mockDownloads),
+  useDownloadsOffered: () => mockDownloads.hydrated && mockDownloads.supported,
 }));
+jest.mock('@/downloads/latest-episodes-controller', () => ({}));
 jest.mock('@/downloads/keep-ahead-controller', () => ({
   useKeepAhead: (sel: (s: { status: string }) => unknown) => sel({ status: 'ready' }),
 }));

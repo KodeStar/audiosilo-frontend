@@ -79,6 +79,7 @@ describe('settings store', () => {
         autoDownloadNext: 'wifi',
         autoDownloadEpisodes: false,
         keepAhead: 0,
+        keepEpisodes: 0,
         autoDeleteFinished: true,
         autoSleepTimer: false,
         autoSleepFrom: '22:00',
@@ -217,6 +218,24 @@ describe('settings store', () => {
     useSettings.getState().setAutoDownloadEpisodes(true);
     await restart();
     expect(useSettings.getState().autoDownloadEpisodes).toBe(true);
+  });
+
+  // fe#279: a document saved before the setting (an upgrade) keeps its own values and no episodes.
+  it('keeps the latest episodes off for an older document or an invalid count, and round-trips it', async () => {
+    await AsyncStorage.setItem(KEY, JSON.stringify({ skipForward: 45, keepAhead: 2, version: 1 }));
+    await useSettings.getState().hydrate();
+    expect(useSettings.getState()).toMatchObject({
+      skipForward: 45,
+      keepAhead: 2,
+      keepEpisodes: 0,
+    });
+    load();
+    await AsyncStorage.setItem(KEY, JSON.stringify({ keepEpisodes: 2 }));
+    await useSettings.getState().hydrate();
+    expect(useSettings.getState().keepEpisodes).toBe(0);
+    useSettings.getState().setKeepEpisodes(5);
+    await restart();
+    expect(useSettings.getState().keepEpisodes).toBe(5);
   });
 
   it('persists and round-trips Smart Speed and Voice Boost', async () => {

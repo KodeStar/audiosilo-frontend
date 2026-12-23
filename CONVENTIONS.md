@@ -1211,7 +1211,8 @@ library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
   `EpisodeFetchStrip`; the book playing meanwhile plays on (decision 6.4).
 - **What episodes never do**: open the end credits (`startBookEndWatch` leaves Up next and, with
   auto-play, starts Up next's head only, never the series or folder), cast (`castButtonModel`'s
-  `episode`), Send to watch (the tile menu leaves it out), or keep-ahead (it plans books only).
+  `episode`), Send to watch (the tile menu leaves it out), or keep-ahead (it plans books only;
+  "Keep the latest episodes" is the episodes' own planner, see the Downloads page below).
   Kids mode shows no podcast library (decision 6.2) and lists no downloaded episode
   (`kidsDownloads`).
 - **Episodes download (v2.7.0, fe#166)**: Download / Remove download on the episode page
@@ -6710,21 +6711,46 @@ are asked, at most 10,000 rows.
   (`keep-ahead.ts`) takes the next N books after the loaded one (Up next first, then the series),
   obeys the network rule (`autoDownloadNext`), starts them in order and stops before free space would
   drop under max(1 GB, 10%) (`reserveBytes`; one at a time when the room is unknowable). The
-  controller (`keep-ahead-controller.ts`, started once from the root layout) gathers the inputs and
-  waits a moment after the book changes, so the store's own download of the book you start always
+  controller (`keep-ahead-controller.ts`, started once from the root layout) gathers the inputs,
+  acts through `plan-runner.ts` (shared with the latest episodes, next entry) and waits a moment after the book changes, so the store's own download of the book you start always
   goes first; it never changes the playback store. Its reads can wait for the network (a held
   query), so it asks the network rule again right before each book starts (`startOne`): a plan
   made on Wi-Fi never starts on the mobile data that came back. After held reads, the
   controller checks the loaded book and settings before publishing slots or downloading.
   A book change schedules a plan for the new book.
+- **Keep the latest episodes** (`keepEpisodes`: Off / 1 / 3 / 5 per show, per device, default Off,
+  fe#279; the rules card and Settings, only under `useDownloadsOffered`). Each followed show's newest
+  N episodes that are ON their server are kept here; the app never asks a server to fetch one for it
+  (the store's `download` refuses an absent episode for the origin `episodes`, and `runOne` reads the
+  item again before the transfer, since streaming an absent file starts a fetch). The pure rules are
+  `latest-episodes.ts` (which episodes, `latestWindow`; what goes, `outdated`) around the books'
+  `planKeepAhead`; `latest-episodes-controller.ts` reads and acts through `plan-runner.ts`, so the
+  network rule, the reserve, the decline mark and "a failure is never retried" are the books' own.
+  - A finished, declined or failed episode keeps its place: no older one is pulled in for it. One
+    kept here goes on counting after its server let the file go.
+  - **Only origin `episodes` is ever pruned** (`useDownloads.prune`, which checks the entry again and
+    leaves no decline mark): one finished, beyond the latest N, or of a show no longer followed;
+    never one with a place in it (the server's row or this device's newer record), loaded in the
+    player, being transferred, or another tab's. While a newer one is still to come (Wi-Fi, its turn,
+    a failure) the newest older one stands in for it, so a phone away from Wi-Fi is not left with
+    nothing; for lack of room it goes first. The listener asking for one (Download, Retry) makes it
+    theirs (`origin: 'listener'`).
+  - Per connection: another server's episodes, one that could not be read, and another person's
+    (only the active profile's connections are planned, none in kids mode) are left alone. A show
+    whose list failed keeps what it has.
+  - Off asks nothing, arms no timer and watches only the setting, and turning it off removes
+    nothing; `autoDownloadNext: 'never'` rests it too (nothing starts, nothing goes). It never polls:
+    it plans on the setting, the registry, `/me/podcasts` or an episode list read again, a finish in
+    the progress list, the network and the app coming back in front (which marks the whole cache
+    stale: a show's list younger than five minutes is still taken as it is, `newestEpisodes`).
 - **The session decline mark**: cancelling or removing a download marks it declined until the app
   restarts (`isDeclined`, memory only); automatic downloads skip it, a listener's download lifts it.
 - **One choke point**: `useDownloads.download(..., origin)` applies the automatic rules itself for
-  the `auto` (the book you start) and `keep-ahead` origins: the decline mark and the reserve
-  (`roomLeft`). Callers just ask with their origin; the listener's own download is never held back.
-  It resolves what it did (`DownloadOutcome`). The book you start outranks keep-ahead's books still
-  waiting (they step aside, unmarked, and it goes next); keep-ahead plans again at once around a
-  book the store turned away (`unavailable`: web transcode; `tooBig`: no room until the registry
+  the `auto` (the book you start), `keep-ahead` and `episodes` origins: the decline mark and the
+  reserve (`roomLeft`). Callers just ask with their origin; the listener's own download is never
+  held back. It resolves what it did (`DownloadOutcome`). The book you start outranks what was
+  planned ahead (`isPlannedAhead`: keep-ahead, the latest episodes) and still waits (it steps aside,
+  unmarked, and the book goes next); a planner plans again at once around a book the store turned away (`unavailable`: web transcode; `tooBig`: no room until the registry
   changes).
 - **Kept files**: a failed download keeps the files that finished (classified cause in
   `failure.ts`, `failure.kept`), and a retry fetches only the rest. A download is cancelled (entry
@@ -6735,8 +6761,8 @@ are asked, at most 10,000 rows.
   with the listed files still on disk (an interrupted one says the app closed, or on web with
   every file saved that only the offline check was left, `unservable`). A downloaded book with
   some of its files gone is kept the same way, as a failure holding the rest (`missing`, fe#158),
-  so Retry fetches only the gone ones (one keep-ahead started is dropped with its folder instead:
-  keep-ahead never retries a failure, and plans a dropped book again). At launch a kept file is
+  so Retry fetches only the gone ones (one planned ahead, `isPlannedAhead`, is dropped with its
+  folder instead: a planner never retries a failure, and plans a dropped book again). At launch a kept file is
   found by the index its stored name says (`storedIndex`, else its place in the list:
   `relocateEntry`). A retry reads the book's item and chapters afresh first (`download`,
   `fetchFailFast` with `staleTime: 0`: the caller's come from the query cache or the failed
@@ -6750,8 +6776,8 @@ are asked, at most 10,000 rows.
   are one M4B) stays as a row to retry from the start, its folder emptied (by `runOne` as it
   fails, by the launch that finds it cut short; the app's launch empties a row already saved
   with no file again, since an older app left its partial file until its own next launch,
-  and the web's leaves it alone, fe#197), unless keep-ahead
-  started it (keep-ahead plans it again); a downloaded book with no file left is dropped with its
+  and the web's leaves it alone, fe#197), unless it was
+  planned ahead (it is planned again); a downloaded book with no file left is dropped with its
   folder. While an identity move is pending an entry is kept exactly as stored. No storage format
   change.
 - **Web**: the service worker now registers in the exported player even when the root layout loads

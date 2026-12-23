@@ -6,6 +6,8 @@ import {
   AutoDownloadHint,
   KeepAheadControl,
   KeepAheadStatusLine,
+  KeepEpisodesControl,
+  KeepEpisodesStatusLine,
   useAutoDownloadModes,
 } from '@/components/downloads/rules-card';
 import { EffectsSettings } from '@/components/player/effects-settings';
@@ -24,6 +26,7 @@ import { Stepper } from '@/components/ui/stepper';
 import { Text } from '@/components/ui/text';
 import { TimeStepper } from '@/components/ui/time-stepper';
 import { SegmentedControl, type SegmentedOption } from '@/components/ui/toggle-group';
+import { useDownloadsOffered } from '@/downloads/store';
 import { SUPPORTED_LANGUAGES } from '@/i18n';
 import { useLanguage, type LanguagePref } from '@/i18n/language-provider';
 import { formatSpeed } from '@/lib/format';
@@ -272,6 +275,7 @@ function DownloadsPane() {
   const setAutoDownloadNext = useSettings((s) => s.setAutoDownloadNext);
   const setAutoDeleteFinished = useSettings((s) => s.setAutoDeleteFinished);
   const downloadOptions = useAutoDownloadModes();
+  const downloadsOffered = useDownloadsOffered();
   return (
     <SettingsCard testID="settings-pane-downloads">
       <SettingRow
@@ -313,6 +317,19 @@ function DownloadsPane() {
           label={t('downloads.rules.episodes.label')}
         />
       </SettingRow>
+      {/* The followed shows' newest episodes kept here (fe#279), where this device can. */}
+      {downloadsOffered ? (
+        <SettingRow
+          control="wide"
+          label={t('downloads.rules.keepEpisodes.label')}
+          description={t('downloads.rules.keepEpisodes.hint')}
+        >
+          <View className="gap-1.5">
+            <KeepEpisodesControl grow />
+            <KeepEpisodesStatusLine />
+          </View>
+        </SettingRow>
+      ) : null}
       {/* The same setting as the Downloads page's "Automatic downloads" card. */}
       <SettingRow
         control="wide"
