@@ -782,8 +782,8 @@ export type PersonPortraitsResponse = { people: PersonPortrait[] };
 
 /** `GET /api/v1/people/profile?name=&role=` (capability `person_descriptions`): one name of
  * the caller's books in one role, as {@link PersonPortrait} (`portraits` absent when there
- * are none), with the community catalogue's `description`: plain English text, line breaks
- * possible, absent when it has none. */
+ * are none), with the community catalogue's `description`: one paragraph of plain English
+ * text, absent when it has none. */
 export type PersonProfile = Omit<PersonPortrait, 'portraits'> & {
   description?: string;
   portraits?: PersonPortrait['portraits'];
