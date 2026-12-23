@@ -406,8 +406,9 @@ export function startCastSync(
               }
               if (kind === 'resumed' && adoption === 'no answer') {
                 // A session the SDK resumed whose receiver never answers is one it did not
-                // really connect (fe#593): left, and the device joined again by the app.
-                leaveForRejoin('resume: the receiver gave no status, session left');
+                // really connect (fe#593): left, and the device joined again by the app. iOS
+                // keeps it (no rejoin there to join it again: its own resume may still answer).
+                if (records) leaveForRejoin('resume: the receiver gave no status, session left');
                 return;
               }
               const what = kind === 'rejoined' ? 'rejoin' : 'resume';

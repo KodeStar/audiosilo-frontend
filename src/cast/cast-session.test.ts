@@ -1250,6 +1250,34 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
     stop();
   });
 
+  it('keeps a resumed session whose receiver gives no answer where no rejoin runs (iOS)', async () => {
+    jest.useFakeTimers();
+    try {
+      routed(emittingEngine().engine);
+      const driver = rejoinDriver();
+      const rx = remote();
+      jest.mocked(rx.readStatus).mockResolvedValue(undefined);
+      jest.mocked(driver.current).mockResolvedValue({ remote: rx, deviceId: 'tv-1' });
+      const stop = startCastSync({
+        driver,
+        prepare: async () => ({ items: [] }),
+        rejoin: null,
+        now: () => NOW,
+        watchLan: () => () => {},
+      });
+      await flush();
+      await jest.advanceTimersByTimeAsync(30_000);
+      // Every read of the adoption asked, none answered: the session kept, no rejoin to follow.
+      expect(jest.mocked(rx.readStatus).mock.calls.length).toBeGreaterThanOrEqual(4);
+      expect(driver.endSession).not.toHaveBeenCalled();
+      expect(driver.rejoin).not.toHaveBeenCalled();
+      expect(useCast.getState().status).not.toBe('off');
+      stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it("marks every load this phone sends with this install's mark", async () => {
     const phone = emittingEngine();
     const router = routed(phone.engine);
