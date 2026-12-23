@@ -6100,9 +6100,11 @@ tokens, type and components; its section 17 maps them onto these files.
     `ToggleGroup` wrap their words (`ToggleGroup` stacks unless scrollable), stat grids
     halve their columns (`statsGrid(width, large)`), one-line labels wrap. Fixed heights
     become `min-h-*` (buttons, inputs, selects, tabs, chips, badges, the player's action
-    pills) so a second line fits. A label that wraps on the web wraps between words
-    (`WRAP_BETWEEN_WORDS`, `text-scale.ts`: react-native-web's Text otherwise breaks inside
-    a word). Below 1.3x nothing stacks, yet a 20 px browser font on a 320 px screen still
+    pills) so a second line fits. A wrapped word stays whole wherever it fits its column, and one wider than
+    its column breaks onto the next line with every letter shown, never clipped or ended in
+    "..." (fe#305; on the web react-native-web's `overflow-wrap: break-word`, which leaves a
+    flex item its longest word as its minimum width; nothing on `<Text>` or a call site
+    overrides it). Only a caller's `numberOfLines` cap ends its last line in "...". Below 1.3x nothing stacks, yet a 20 px browser font on a 320 px screen still
     squeezes words beside a rem-sized control: a row that puts text beside a control gives
     the text a rem min width and wraps (`flex-wrap`), so the control moves under it
     (`SettingRow`, `ListeningAsCard`); under large text a decorative sibling may go instead
@@ -6120,7 +6122,14 @@ tokens, type and components; its section 17 maps them onto these files.
     size. The full player measures its controls column. The dock reserves the scaled width of its
     transport and moves it, with the scrubber, to its own row below the book and actions whenever
     text above the default size leaves the row too little room (`dockLayout`, `SCRUBBER_MIN` plus
-    `SCRUBBER_LABELS`), never shrinking or hiding the scrubber instead. A px-sized label inside a fixed control
+    `SCRUBBER_LABELS`), never shrinking or hiding the scrubber instead (past the whole row its
+    times go under the track). It measures its actions column, both sets with the sleep pill at
+    its widest, in a hidden probe of plain views (`DockActionsProbe`: never a second focusable
+    control or Cast button); the px estimates serve only the first frame. Stacked, the actions
+    leave the book its cover, its padding and gap (px in `style`, never rem: a web rem grows
+    with the text) and a little title, are never narrower than the widest sleep pill (also
+    probed), and take their own line under the book only where even that pill would not fit
+    beside the cover (`dockActionsBounds`). A px-sized label inside a fixed control
     (the skip number) sets `allowFontScaling={false}` and sizes itself with `scaleCapped`
     so the scale is not applied twice; its box takes a min width, never a fixed one.
   - **Text that stops growing**: `display` and `display-xl` titles stop at 2x
@@ -6848,25 +6857,42 @@ scrubber with bookmark ticks (`usePlayingSegment`; the dock's one `usePlayingPin
 speed, sleep (`SleepTimerButton`, `useSleepPill`: `brand-soft` + countdown while running), bookmark
 (`addBookmarkHere`), output (`canRoutePick`), Up next and expand. The player controls share one chrome
 (`control-pill.tsx`: `pillClass` / `ControlPill`). What fits is decided by its MEASURED width
-(`dockLayout`: at default text size, all actions from 1144, the tablet set below, no scrubber below 800; everything hidden is
-in the full player). Each side column is sized for its actions with the sleep pill at its widest (a
-running "10:05:00" or "Keep going"): `SIDE_ALL` and `SIDE_TABLET` are px estimates at the default text
-size. The dock scales these estimates with text and reserves the transport's scaled width. When large
+(`dockLayout`: every action only where it leaves the scrubber row `CENTRE_COMFORT` (440) wide, at
+default text size from 1284 (fe#256; from 1144 at `CENTRE_MIN` before), the tablet set below, no scrubber
+below 800; everything hidden is in the full player). Each side column is sized for its actions with the
+sleep pill at its widest (a running "10:05:00" or "Keep going"): MEASURED from the second frame by
+`DockActionsProbe` (plain views copying each set's pills in a clipped, zero-size, screen-reader-hidden
+box; a place for Cast and Up next always; `dockSides`), with `SIDE_ALL` and `SIDE_TABLET` (px estimates
+at the default text size, scaled with text) for the first frame only. The dock reserves the
+transport's scaled width. When large
 text leaves too little space for equal sides, the transport sits below the book and actions and the
 row grows in height. From 800 the scrubber row never squeezes or hides its track: `SCRUBBER_MIN` (100)
 plus its labels (`SCRUBBER_LABELS`, about 200 at the default size, scaled with text, so the two fill
 `CENTRE_MIN` and the default layout is unchanged); where larger text leaves less between the side
-columns, the transport and scrubber take their own row, `CENTRE_MAX` wide (wider where the text needs it). At default text size (fe#244), the book and the actions are equal side columns (`flex-1 basis-0`, the same padding both
+columns, the transport and scrubber take their own row, `CENTRE_MAX` wide (wider where the text needs it),
+or the whole row with the scrubber's times under its track where even that is too narrow (`labelsBelow`,
+past about 4x on 800 to 1031). Stacked, the actions share their row with the book alone: every action
+where the book keeps `BOOK_MIN` (grown with the text) beside them. The row stacks with keyed children,
+so the middle column (and a drag on the scrubber) is the same element either way. The scrubber's arrow
+keys and screen-reader steps skip by the listener's skip lengths (`Slider`'s `onStep`). At default text size (fe#244), the book and the actions are equal side columns (`flex-1 basis-0`, the same padding both
 sides) and the middle column's width comes from `dockLayout` (`centre`), so the transport is centred on
 the bar whatever the title, actions or sleep countdown. The one exception is `dockLayout`'s `centred:
 false`, a bar of 640 to 731: with no scrubber row an equal side column, (width - 292) / 2, is narrower
 than `SIDE_TABLET` (a running sleep pill reached the next-chapter button there), so the actions column
-is content-sized and never shrinks (`shrink-0 basis-auto`), the book column takes the squeeze and the
-transport sits off the centre; from 732 the columns are equal again. Before its first layout the bar
+is content-sized and never shrinks (`shrink-0 basis-auto`), never narrower than the measured tablet
+set (`minWidth`, so the transport stays put as a timer starts, counts and pauses), the book column takes
+the squeeze and the transport sits off the centre; from 732 the columns are equal again. Stacked (the
+transport on its own row), the actions share their row with the book alone: `dockActionsBounds` caps
+them at the row less `BOOK_MIN` (`maxWidth`, `flex-wrap`: a 4.5x running sleep pill puts Up next and
+expand on a second line) and keeps the tablet floor only where it fits under that cap, so a 4.5x bar of
+640 to 800 never runs past its width and keeps the title in view while idle. Before its first layout the bar
 lays out for the window's width (`Dimensions`), never a guess by form factor: 1280 on a 1024 to 1143
-desktop drew every action for a frame and mounted the Cast button. The `UndoChip` floats above the bar,
-centred on the BAR (so over the transport wherever the side columns are equal; under 732 the transport
-is off the centre and the chip is not moved to follow it), and nothing in the bar lays out around it (it
+desktop drew every action for a frame and mounted the Cast button; a hidden bar forgets its width
+(and withdraws its edge), so it lays out for the window again when shown. The `UndoChip` floats above
+the bar, inside the bar's side insets, over the transport (off the centre it moves to the middle
+column's centre, a gap past the book column's measured end: the web's `onLayout` reports a size
+change, never a move, and the middle keeps its width as the book takes the squeeze), and nothing in
+the bar lays out around it (it
 used to take room from the scrubber, which moved under the pointer that made the jump); while it shows
 the dock's published edge includes its band, so toasts clear it. While the sleep grace card is open the
 chip gives way, as in the full player (no chip, no band), so the card never drops when the chip

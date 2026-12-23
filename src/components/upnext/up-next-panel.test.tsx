@@ -245,7 +245,7 @@ describe('UpNextPanel', () => {
   });
 
   // fe#267 PLAYER-04: under large text the Now playing card stacks, so the title takes the
-  // card's full width below the cover and play/pause, and wraps between words.
+  // card's full width below the cover and play/pause, and wraps.
   it('stacks the Now playing card under large text', async () => {
     usePlayer.setState({
       nowPlaying: {
@@ -264,8 +264,8 @@ describe('UpNextPanel', () => {
       await setFontScale(1.5);
       expect(row().queryByText(title)).toBeNull();
       expect(row().getByLabelText('Play')).toBeTruthy();
+      // No line cap: it wraps, a too-wide word breaking onto the next line (text.test.tsx).
       expect(screen.getByText(title).props.numberOfLines).toBeUndefined();
-      expect(screen.getByText(title)).toHaveStyle({ wordWrap: 'normal' });
     } finally {
       await setFontScale(1);
       usePlayer.setState({ nowPlaying: null } as never);

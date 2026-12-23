@@ -18,6 +18,10 @@ export type SliderProps = {
   max: number;
   /** Keyboard (web) and screen-reader increment/decrement step, in value units. */
   step: number;
+  /** Replaces the one-`step` move of the arrow keys and the screen-reader actions
+   * (`useSliderControl`'s `onStep`: the dock's scrubber skips by the listener's skip
+   * lengths). Page Up/Down still move ten `step`s. */
+  onStep?: (direction: 1 | -1) => void;
   /** Commits a value: a tap, the end of a drag, an arrow key, a screen-reader swipe. */
   onValueCommit: (value: number) => void;
   /** The value under the thumb while dragging, then `null` when the drag ends - lets a
@@ -48,6 +52,7 @@ export function Slider({
   min = 0,
   max,
   step,
+  onStep,
   onValueCommit,
   onPreview,
   accessibilityLabel,
@@ -62,6 +67,7 @@ export function Slider({
     min,
     max,
     step,
+    onStep,
     onValueCommit,
     onPreview,
     accessibilityLabel,

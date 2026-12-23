@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { Dimensions, Platform, type TextStyle } from 'react-native';
+import { Dimensions, Platform } from 'react-native';
 
 /**
  * The reader's text size, as one number every platform agrees on (fe#267), and the one
@@ -61,21 +61,11 @@ export function scaleCapped(base: number, scale: number, maxScale: number): numb
 }
 
 /** A one- or few-line cap that lifts under large text: the words wrap instead of ending in
- * "...". `undefined` is no cap (React Native's `numberOfLines`). */
+ * "..." (how a word too wide for its column wraps: `Text`). `undefined` is no cap (React
+ * Native's `numberOfLines`). */
 export function linesFor(lines: number, large: boolean): number | undefined {
   return large ? undefined : lines;
 }
-
-/** On the web, text that wraps between words only: react-native-web's Text breaks inside a
- * word ("Accue/il", "Franken/stein") where a word is wider than its box, so a word that
- * still does not fit ends in "..." on its line instead. Native Text already wraps between
- * words and ignores the web-only keys. Spread under large text, where a line cap lifts
- * (`linesFor`). */
-export const WRAP_BETWEEN_WORDS = {
-  wordWrap: 'normal',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-} as TextStyle;
 
 // The web's scale while anything listens under a probe, else null (a read measures). One
 // hidden probe, 1rem wide, under a ResizeObserver: a browser font size changed mid-session

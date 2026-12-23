@@ -9,7 +9,6 @@ import { Icon } from '@/components/ui/icon';
 import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
 import { useSliderControl } from '@/components/ui/use-slider-control';
 import { formatClock, formatDuration, formatWallClock } from '@/lib/format';
-import { quietly } from '@/lib/quietly';
 import { linesFor, scaleCapped, useFontScale, useLargeText } from '@/lib/text-scale';
 import { useNow } from '@/lib/use-now';
 import { cn } from '@/lib/utils';
@@ -22,7 +21,12 @@ import { useThemeColors } from '@/theme/use-theme-colors';
 import { headFraction, Playhead, ScrubTip, useWebHoverFraction } from './scrub-parts';
 import { barCountFor, barsPath, seekBars } from './seek-texture';
 import { CONTROL_MAX_SCALE } from './transport-controls';
-import { SEGMENT_LABEL, type SegmentKind, usePlayingSegment } from './use-playing-segment';
+import {
+  SEGMENT_LABEL,
+  type SegmentKind,
+  usePlayingSegment,
+  useSkipStep,
+} from './use-playing-segment';
 
 /** The bars' band at the default text size (`scale` grows it). */
 const BAR_H = 44;
@@ -395,9 +399,7 @@ export function PlayerSeekBar({
   const bookKey = usePlayer(selectBookKey);
   const trackIndex = usePlayer((s) => s.snapshot.trackIndex);
   const rate = usePlayer((s) => s.rate);
-  const skipSeconds = usePlayer((s) => s.skipSeconds);
-  const skipForward = useSettings((s) => s.skipForward);
-  const skipBackward = useSettings((s) => s.skipBackward);
+  const onStep = useSkipStep();
   const [scrub, setScrub] = useState<number | null>(null);
   const {
     segment,
@@ -422,7 +424,7 @@ export function PlayerSeekBar({
         textureKey={seekTextureKey(bookKey, segment.perTrack ? -1 - trackIndex : segment.start)}
         bookmarks={inSegment}
         bookOffset={segment.perTrack ? undefined : segment.start}
-        onStep={(dir) => quietly(skipSeconds(dir === 1 ? skipForward : -skipBackward))}
+        onStep={onStep}
         accessibilityLabel={t(SEGMENT_LABEL[kind])}
         bars={bars}
         scale={scale}

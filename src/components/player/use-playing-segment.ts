@@ -2,12 +2,23 @@ import { useCallback, useMemo, useState } from 'react';
 
 import { quietly } from '@/lib/quietly';
 import { selectBookPosition, selectCurrentChapter, usePlayer } from '@/playback/store';
+import { useSettings } from '@/stores/settings';
 
 import { currentSegment, scrubTarget, type Segment } from './transport';
 
 type PlayerSlice = ReturnType<typeof usePlayer.getState>;
 
 const NONE: readonly number[] = [];
+
+/** A segment scrubber's arrow keys and screen-reader swipes (`onStep`): they skip by the
+ * listener's skip lengths, as the skip buttons do (the full player's seek bar and the
+ * dock's scrubber). */
+export function useSkipStep(): (direction: 1 | -1) => void {
+  const skipSeconds = usePlayer((s) => s.skipSeconds);
+  const skipForward = useSettings((s) => s.skipForward);
+  const skipBackward = useSettings((s) => s.skipBackward);
+  return (dir) => quietly(skipSeconds(dir === 1 ? skipForward : -skipBackward));
+}
 
 /** The playing book's segment (the chapter, else the book, or the file without a
  * whole-book timeline) with the live place in it; null with nothing loaded. */

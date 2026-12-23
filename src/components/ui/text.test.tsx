@@ -1,6 +1,8 @@
 import { render, screen } from '@testing-library/react-native';
 import { Platform, StyleSheet } from 'react-native';
 
+import { hidesLetters } from '@/testing/text-wrap';
+
 import { DISPLAY_MAX_FONT_SCALE, headingLevelFor, Text, TextClassContext } from './text';
 
 function mount(ui: React.ReactElement) {
@@ -41,6 +43,47 @@ describe('Text', () => {
     const cls = String(screen.getByText('Remove').props.className);
     expect(cls).toContain('text-destructive');
     expect(cls).not.toContain('text-primary-foreground');
+  });
+});
+
+describe('a word too wide for its column breaks, never clipped (fe#305)', () => {
+  const style = (text: string) => StyleSheet.flatten(screen.getByText(text).props.style) ?? {};
+
+  it("leaves every role to react-native-web's overflow-wrap: break-word, on the web", async () => {
+    const os = jest.replaceProperty(Platform, 'OS', 'web');
+    try {
+      await render(
+        <>
+          <Text variant="label">Pneumonoultramicroscopicsilicovolcanoconiosis</Text>
+          <Text variant="title">Frankenstein</Text>
+          <Text variant="title" numberOfLines={2}>
+            Two lines
+          </Text>
+          <Text variant="caption">The Cartographer&apos;s Daughter</Text>
+          <Text variant="body">https://example.com/a-very-long-show-notes-link</Text>
+          <Text variant="stat">11h 6m</Text>
+          <Text variant="display">Settings</Text>
+        </>,
+      );
+      for (const text of [
+        'Pneumonoultramicroscopicsilicovolcanoconiosis',
+        'Frankenstein',
+        'Two lines',
+        "The Cartographer's Daughter",
+        'https://example.com/a-very-long-show-notes-link',
+        '11h 6m',
+        'Settings',
+      ]) {
+        expect(hidesLetters(screen.getByText(text))).toBe(false);
+      }
+      // A caller's line cap is kept: its last line alone ends in "...".
+      expect(screen.getByText('Two lines').props.numberOfLines).toBe(2);
+      // Each role keeps its own style (tabular figures, the display cap).
+      expect(style('11h 6m').fontVariant).toEqual(['tabular-nums']);
+      expect(style('Settings')['--display-px']).toBeDefined();
+    } finally {
+      os.restore();
+    }
   });
 });
 

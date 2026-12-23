@@ -9,6 +9,7 @@ jest.mock('@/lib/layout', () => ({
 
 /* eslint-disable import/first */
 import { setFontScale } from '@/testing/font-scale';
+import { hidesLetters } from '@/testing/text-wrap';
 
 import { Greeting } from './greeting';
 /* eslint-enable import/first */
@@ -45,6 +46,25 @@ describe('Greeting', () => {
       expect(pill()).toContain('min-h-[30px]');
       expect(pill()).not.toMatch(/(^|\s)h-\[30px\]/);
       expect(pill()).toContain('rounded-2xl');
+    } finally {
+      await setFontScale(1);
+    }
+  });
+
+  // fe#305: once their line cap lifts the pill and the date wrap, and a word too wide for
+  // the column breaks onto the next line: nothing clips it or ends it in "...".
+  it('lets the pill and date wrap whole once their line cap lifts, clipping nothing', async () => {
+    mockLayout = 'phone';
+    const at = new Date(NOW).toISOString();
+    await render(<Greeting name="Sam" sync={{ kind: 'synced', at }} servers={1} />);
+    expect(screen.getByText(/October/).props.numberOfLines).toBe(1);
+    try {
+      await setFontScale(3);
+      await render(<Greeting name="Sam" sync={{ kind: 'synced', at }} servers={1} />);
+      for (const match of [/October/, /[Ss]ynced/]) {
+        expect(screen.getByText(match).props.numberOfLines).toBeUndefined();
+        expect(hidesLetters(screen.getByText(match))).toBe(false);
+      }
     } finally {
       await setFontScale(1);
     }

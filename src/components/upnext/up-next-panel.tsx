@@ -31,7 +31,7 @@ import {
   usePlayer,
 } from '@/playback/store';
 import { useProfileConnections } from '@/stores/profiles';
-import { linesFor, useLargeText, WRAP_BETWEEN_WORDS } from '@/lib/text-scale';
+import { linesFor, useLargeText } from '@/lib/text-scale';
 import { useConnectionName } from '@/stores/session';
 import { useSettings } from '@/stores/settings';
 import { tabularNums } from '@/theme/tabular-nums';
@@ -209,7 +209,7 @@ function NowPlayingCard({ nowPlaying }: { nowPlaying: NowPlaying }) {
   const isPlaying = usePlayer(selectIsPlaying);
   const toggle = usePlayer((s) => s.toggle);
   const left = usePlayingTimeLeft();
-  // Under large text the lines wrap, between words, instead of ending in "..." (fe#267).
+  // Under large text the lines wrap instead of ending in "..." (fe#267).
   const large = useLargeText();
   const chapterName = chapter ? chapterLabel(chapter, t) : '';
   // The title sits right above: a chapter named the same (an episode's lone chapter, or
@@ -236,7 +236,6 @@ function NowPlayingCard({ nowPlaying }: { nowPlaying: NowPlaying }) {
         variant="label"
         className="text-[13.5px] web:text-[0.84375rem]"
         numberOfLines={linesFor(1, large)}
-        style={large ? WRAP_BETWEEN_WORDS : undefined}
       >
         {nowPlaying.title}
       </Text>

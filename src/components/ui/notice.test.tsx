@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react-native';
 
+import { setFontScale } from '@/testing/font-scale';
 import { colors } from '@/theme/tokens';
 
 import { Notice } from './notice';
@@ -37,5 +38,18 @@ describe('Notice', () => {
     expect(fills()).toEqual([argb(colors.light[tone])]);
     const tile = screen.getByTestId('n').children[0] as unknown as { props: { className: string } };
     expect(tile.props.className).toContain(`bg-${tone}-soft`);
+  });
+
+  it('puts its words under the tile under large text, at the card width', async () => {
+    await render(<Notice icon="circle-check" title="Direct play" body="B" testID="n" />);
+    expect(screen.getByTestId('n').props.className).toContain('flex-row');
+    expect(screen.getByTestId('n-words').props.className).toContain('flex-1');
+    try {
+      await setFontScale(2);
+      expect(screen.getByTestId('n').props.className).not.toContain('flex-row');
+      expect(screen.getByTestId('n-words').props.className).not.toContain('flex-1');
+    } finally {
+      await setFontScale(1);
+    }
   });
 });

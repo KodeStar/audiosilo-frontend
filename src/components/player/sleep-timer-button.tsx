@@ -51,23 +51,38 @@ const PILL_SLOP = slopTo44(2.25);
  * `usePlayerSheets`.
  */
 export function SleepTimerButton({ onPress }: { onPress: () => void }) {
-  const themed = useThemeColors();
   const { active, text, label } = useSleepPill();
   return (
     <ControlPill
       onPress={onPress}
       look={active ? 'active' : 'ghost'}
-      className={cn('h-9 flex-row gap-1.5', active ? 'px-3' : 'px-2')}
+      className={sleepPillClass(active)}
       hitSlop={PILL_SLOP}
       label={label}
     >
+      <SleepPillFace active={active} text={text} />
+    </ControlPill>
+  );
+}
+
+/** The sleep pill's size and padding (its look's fill comes from `pillClass`). */
+export function sleepPillClass(active: boolean): string {
+  return cn('h-9 flex-row gap-1.5', active ? 'px-3' : 'px-2');
+}
+
+/** What the sleep pill draws: the moon, and its text while a timer runs. Shared with the
+ * dock's measuring probe, which draws the pill at its widest. */
+export function SleepPillFace({ active, text }: { active: boolean; text: string | null }) {
+  const themed = useThemeColors();
+  return (
+    <>
       <Icon name="sleep" size={18} color={active ? themed.brandInk : themed.foreground} />
       {text ? (
         <Text variant="label" className="text-brand-ink" style={tabularNums}>
           {text}
         </Text>
       ) : null}
-    </ControlPill>
+    </>
   );
 }
 

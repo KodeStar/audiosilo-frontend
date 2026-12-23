@@ -20,6 +20,9 @@ export function badgeText(count: number): string {
   return count > 99 ? '99+' : formatCount(count);
 }
 
+/** The bar's and the dock's 38 square (the dock's measuring probe holds its place). */
+export const UP_NEXT_SQUARE = 'h-[38px] w-[38px]';
+
 /**
  * The Up next entry point (the `queue` glyph with the count): the top bar on tablet and
  * desktop (`variant="bar"`, 38 square), the phone header on tab roots (`variant="header"`,
@@ -50,7 +53,7 @@ export function UpNextButton({ variant }: { variant: 'bar' | 'header' | 'dock' }
       aria-pressed={desktop ? pressed : undefined}
       className={cn(
         'items-center justify-center border',
-        variant === 'header' ? 'h-11 w-11 rounded-full' : 'h-[38px] w-[38px] rounded-control',
+        variant === 'header' ? 'h-11 w-11 rounded-full' : cn(UP_NEXT_SQUARE, 'rounded-control'),
         pressed
           ? variant === 'dock'
             ? 'border-transparent bg-brand-soft'

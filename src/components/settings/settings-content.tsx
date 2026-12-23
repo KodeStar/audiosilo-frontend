@@ -172,7 +172,8 @@ function SectionNav({
   const { t } = useTranslation();
   const themed = useThemeColors();
   // Under large text a name wraps in the narrow column instead of ending in "..." (fe#267).
-  const lines = linesFor(1, useLargeText());
+  const large = useLargeText();
+  const lines = linesFor(1, large);
   return (
     <View
       accessibilityLabel={t('settings.sectionsLabel')}

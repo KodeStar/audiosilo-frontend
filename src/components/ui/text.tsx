@@ -123,7 +123,11 @@ function isHeading(props: TextProps): boolean {
  * Themed text on the Stacks type scale, and the app's only Text component. A caller's
  * class replaces the variant's class for the same property and variant (`cn`), so
  * `<Text variant="caption" className="text-brand-ink">` recolours the caption in both
- * themes (the colour is one themed token, not a light/dark pair).
+ * themes (the colour is one themed token, not a light/dark pair). Words wrap whole wherever
+ * they fit, and a word wider than its column breaks onto the next line rather than end in
+ * "..." or lose letters (fe#305; on the web react-native-web's `overflow-wrap: break-word`,
+ * which leaves a flex item its longest word as its minimum width). Only a caller's
+ * `numberOfLines` cap ends its last line in "...".
  */
 export function Text({ variant = 'body', className, style, level, ...props }: AppTextProps) {
   const contextClass = useContext(TextClassContext);

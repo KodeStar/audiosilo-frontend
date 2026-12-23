@@ -86,6 +86,22 @@ describe('Slider', () => {
     expect(p.onValueCommit).not.toHaveBeenCalled();
   });
 
+  it('hands the arrows and the screen-reader steps to onStep, keeping Page Up by value', async () => {
+    Platform.OS = 'web';
+    const onStep = jest.fn();
+    const p = props({ onStep });
+    await render(<Slider {...p} />);
+    const slider = screen.getByRole('adjustable');
+    const key = (k: string) => fireEvent(slider, 'keyDown', { key: k, preventDefault: jest.fn() });
+    await key('ArrowRight');
+    await key('ArrowLeft');
+    await fireEvent(slider, 'accessibilityAction', { nativeEvent: { actionName: 'increment' } });
+    expect(onStep.mock.calls).toEqual([[1], [-1], [1]]);
+    expect(p.onValueCommit).not.toHaveBeenCalled();
+    await key('PageUp');
+    expect(p.onValueCommit).toHaveBeenLastCalledWith(210);
+  });
+
   it('leaves a vertical touch to the page on the web (touch-action pan-y)', async () => {
     // Gesture-handler's default is `none`: a swipe that starts on it could never scroll.
     mockTouchActions.length = 0;

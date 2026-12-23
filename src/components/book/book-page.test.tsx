@@ -718,6 +718,19 @@ describe('book page primary action', () => {
     expect(screen.queryByText('Listen')).toBeNull();
   });
 
+  it('gives each listening figure a row of its own under large text', async () => {
+    mockProgress = progressAt(1500);
+    await mountAt('desktop');
+    expect(screen.getByTestId('book-listening-speed').props.className).toContain('w-1/2');
+    try {
+      await setFontScale(2);
+      expect(screen.getByTestId('book-listening-speed').props.className).toContain('w-full');
+      expect(screen.getByTestId('book-listening-speed').props.className).not.toContain('w-1/2');
+    } finally {
+      await setFontScale(1);
+    }
+  });
+
   it('highlights the playing file when the chapter offsets tie', async () => {
     const files = ['p1', 'p2'].map((rel_path, seq) => ({
       ...CHAPTERS.files[0],
