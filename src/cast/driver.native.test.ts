@@ -214,4 +214,85 @@ describe('the native Cast driver on a binary with it', () => {
       names.forEach((n, i) => (sm[n] = saved[i]));
     }
   });
+
+  it("reports the session's device id with its name, for a rejoin (fe#593)", async () => {
+    const session = jest
+      .spyOn(GoogleCast.getSessionManager(), 'getCurrentCastSession')
+      .mockResolvedValue({
+        getCastDevice: async () => ({ friendlyName: 'TV', deviceId: 'tv-1' }),
+      } as unknown as CastSession);
+    try {
+      await expect(castDriver.current()).resolves.toMatchObject({
+        deviceName: 'TV',
+        deviceId: 'tv-1',
+      });
+    } finally {
+      session.mockRestore();
+    }
+  });
+
+  describe('rejoin (fe#593)', () => {
+    const sm = () => GoogleCast.getSessionManager();
+    let spies: jest.SpyInstance[] = [];
+    beforeEach(() => {
+      jest.useFakeTimers();
+      Platform.OS = 'android';
+      spies = [jest.spyOn(GoogleCast.getDiscoveryManager(), 'startDiscovery').mockResolvedValue()];
+    });
+    afterEach(() => {
+      for (const s of spies) s.mockRestore();
+      jest.useRealTimers();
+    });
+
+    it("gives the SDK's own resume 3 s, then asks a session on the device once it is listed", async () => {
+      const start = jest
+        .spyOn(sm(), 'startSession')
+        .mockResolvedValueOnce(false) // not listed yet
+        .mockResolvedValue(true);
+      spies.push(start);
+      const asked = castDriver.rejoin!('tv-1', 15_000, () => false);
+      await jest.advanceTimersByTimeAsync(2_500);
+      expect(start).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(2_000);
+      await expect(asked).resolves.toBe(true);
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(start).toHaveBeenCalledWith('tv-1');
+    });
+
+    it('takes a late answer as asked: the route was selected however long the UI thread took', async () => {
+      const start = jest
+        .spyOn(sm(), 'startSession')
+        .mockImplementation(() => new Promise<boolean>((r) => setTimeout(() => r(true), 4_000)));
+      spies.push(start);
+      const asked = castDriver.rejoin!('tv-1', 15_000, () => false);
+      await jest.advanceTimersByTimeAsync(3_000 + 4_000);
+      await expect(asked).resolves.toBe(true);
+      expect(start).toHaveBeenCalledTimes(1);
+    });
+
+    // A session the SDK resumes itself is reported as `resumed`, which calls the rejoin off.
+    it('gives up when the device never shows, or when called off', async () => {
+      const start = jest.spyOn(sm(), 'startSession').mockResolvedValue(false);
+      spies.push(start);
+      const never = castDriver.rejoin!('tv-1', 15_000, () => false);
+      await jest.advanceTimersByTimeAsync(16_000);
+      await expect(never).resolves.toBe(false);
+      start.mockClear();
+      let off = false;
+      const cancelled = castDriver.rejoin!('tv-1', 15_000, () => off);
+      await jest.advanceTimersByTimeAsync(1_000);
+      off = true;
+      await jest.advanceTimersByTimeAsync(5_000);
+      await expect(cancelled).resolves.toBe(false);
+      expect(start).not.toHaveBeenCalled();
+    });
+
+    it('does nothing on iOS, whose SDK resumes its own sessions', async () => {
+      Platform.OS = 'ios';
+      const start = jest.spyOn(sm(), 'startSession').mockResolvedValue(true);
+      spies.push(start);
+      await expect(castDriver.rejoin!('tv-1', 15_000, () => false)).resolves.toBe(false);
+      expect(start).not.toHaveBeenCalled();
+    });
+  });
 });

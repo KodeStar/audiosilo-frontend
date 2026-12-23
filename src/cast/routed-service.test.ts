@@ -158,6 +158,59 @@ async function playingLocally(t: ReturnType<typeof setup>) {
 describe('RoutedPlaybackService', () => {
   afterEach(() => forgetRouter());
 
+  // fe#352 A4: after a Wi-Fi drop the phone holds the book paused at the hand-back's place,
+  // while the TV played on. Joined again, the receiver's book is adopted where it plays.
+  it('a rejoin takes the route without handing the phone book over, and unloads the phone', async () => {
+    const t = setup();
+    await t.router.load(TRACKS, 1, 100, [], BOOK);
+    await t.router.pause();
+    const cast = fakeCast();
+    await t.router.beginCast(cast as unknown as CastPlaybackService, { adopt: true });
+    expect(t.router.castRoute()).toBe(cast);
+    expect(cast.load).not.toHaveBeenCalled();
+    expect(cast.play).not.toHaveBeenCalled();
+    expect(t.local.reset).toHaveBeenCalled();
+    // A plain session hands the book over at the phone's place (the other side of the rule).
+    const u = setup();
+    await u.router.load(TRACKS, 1, 100, [], BOOK);
+    await u.router.pause();
+    const plain = fakeCast();
+    await u.router.beginCast(plain as unknown as CastPlaybackService);
+    expect(plain.load).toHaveBeenCalledWith(TRACKS, 1, 100, [], BOOK);
+  });
+
+  it('a rejoin gives way to a book the phone is loading: never the route, the load kept', async () => {
+    const landed = Promise.withResolvers<void>();
+    const t = setup({ load: jest.fn(() => landed.promise) });
+    const loading = t.router.load(TRACKS, 1, 100, [], BOOK); // the listener's start here
+    const cast = fakeCast();
+    const begin = t.router.beginCast(cast as unknown as CastPlaybackService, { adopt: true });
+    landed.resolve();
+    await loading;
+    await begin;
+    expect(t.router.castRoute()).toBeNull();
+    expect(t.router.isCasting()).toBe(false);
+    expect(t.local.reset).not.toHaveBeenCalled();
+    expect(cast.detach).toHaveBeenCalled();
+  });
+
+  it("a rejoin's receiver before its book is adopted is no place of the held book's", async () => {
+    const t = setup();
+    await t.router.load(TRACKS, 1, 100, [], BOOK);
+    await t.router.pause();
+    const cast = fakeCast();
+    await t.router.beginCast(cast as unknown as CastPlaybackService, { adopt: true });
+    const seen = t.seen.length;
+    // The receiver's status with no queue of ours known: file 0, the receiver's own time.
+    cast.emit({ state: 'playing', trackIndex: 0, position: 7 });
+    expect(t.seen.length).toBe(seen);
+    // Left with its book not adopted: the phone's book comes back at the phone's own place.
+    (t.local.load as jest.Mock).mockClear();
+    await t.router.endCast(cast as unknown as CastPlaybackService);
+    expect(t.local.load).toHaveBeenCalledWith(TRACKS, 1, 100, [], BOOK);
+    expect(t.seen.at(-1)).toMatchObject({ trackIndex: 1, position: 100, state: 'paused' });
+  });
+
   it('retries a buffering download interrupted by a Cast session even if hand-back already ended', async () => {
     const copy = Promise.withResolvers<'refused'>();
     const t = setup({ swapTo: () => copy.promise });

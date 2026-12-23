@@ -22,11 +22,15 @@ export async function canAutoDownload(mode: AutoDownloadMode): Promise<boolean> 
     const state = await Network.getNetworkStateAsync();
     const type = state.type;
     if (type === undefined || type === Network.NetworkStateType.UNKNOWN) return true;
-    return type === Network.NetworkStateType.WIFI || type === Network.NetworkStateType.ETHERNET;
+    return isLanType(type);
   } catch {
     return true; // fail open: a failed probe shouldn't strand a user on wifi
   }
 }
+
+/** Wi-Fi or Ethernet: an unmetered connection, on the local network. */
+const isLanType = (type: Network.NetworkStateType | undefined): boolean =>
+  type === Network.NetworkStateType.WIFI || type === Network.NetworkStateType.ETHERNET;
 
 /** Calls `listener` whenever the device's network changes (native: Wi-Fi coming back);
  * returns the unsubscribe. The web reports nothing, and a platform without network
@@ -38,5 +42,47 @@ export function onNetworkChange(listener: () => void): () => void {
     return () => sub.remove();
   } catch {
     return () => undefined;
+  }
+}
+
+/** Wi-Fi or Ethernet connected (a Cast device is on the local network). */
+const onLan = (s: Network.NetworkState | undefined): boolean =>
+  s?.isConnected === true && isLanType(s.type);
+
+/**
+ * Calls `fn` each time the device is back on a local network (Wi-Fi or Ethernet connected after
+ * it was not): the Cast rejoin (`cast-rejoin.ts`). Not `watchDeviceOnline`: a phone with mobile
+ * data stays online through a Wi-Fi drop, and only the Wi-Fi's return can reach the TV again.
+ * Returns the stop; the web reports nothing.
+ */
+export function watchLanBack(fn: () => void): () => void {
+  if (Platform.OS === 'web') return () => undefined;
+  let was: boolean | undefined;
+  try {
+    const sub = Network.addNetworkStateListener((s) => {
+      const now = onLan(s);
+      if (was === false && now) fn();
+      was = now;
+    });
+    void Promise.resolve(Network.getNetworkStateAsync()).then(
+      (s) => {
+        was ??= onLan(s);
+      },
+      () => undefined,
+    );
+    return () => sub.remove();
+  } catch {
+    return () => undefined;
+  }
+}
+
+/** Is the device on a local network now (Wi-Fi or Ethernet connected)? False when it can't
+ * tell, and on the web. */
+export async function isOnLan(): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
+  try {
+    return onLan(await Network.getNetworkStateAsync());
+  } catch {
+    return false;
   }
 }

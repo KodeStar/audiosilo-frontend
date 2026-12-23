@@ -50,6 +50,12 @@ export const CAR_SNAPSHOT_WRITTEN_KEY = 'audiosilo.carSnapshotWritten';
 /** The book a playback resumption is offered (`src/car/car-controller.ts`), kept across
  * launches: a book ref with its `connectionId` (read through the aliases) and a kids flag. */
 export const CAR_RESUMABLE_KEY = 'audiosilo.carResumable';
+/** Android: the Cast session to join again after a relaunch or a Wi-Fi drop
+ * (`src/cast/cast-rejoin.ts`): the device, the connection whose book it played, when. */
+export const CAST_REJOIN_KEY = 'audiosilo.castRejoin';
+/** This install's random mark on the media it casts (`customData.sender`), so a rejoin takes
+ * back only what this device sent (`src/cast/cast-rejoin.ts`). */
+export const CAST_SENDER_KEY = 'audiosilo.castSender';
 /** `{ selection: { connectionId, libraryId } }`. */
 export const LIBRARY_SELECTION_KEY = 'audiosilo.librarySelection';
 /** `{ lifetime, books }`, books keyed by `contentKey`. */

@@ -167,16 +167,18 @@ export type CastUrls = {
  * The receiver's queue for a book: one item per track, in the store's track order (so a
  * queue index IS a track index), each a stream URL built with the cast token, its MIME
  * type, its known duration and the book's display metadata, plus the book's cover (also
- * with the cast token: a local `file://` cover would be unreachable). `transcode` streams
- * every file through the server's transcoder.
+ * with the cast token: a local `file://` cover would be unreachable) unless `withCover` is
+ * false (the server has none: the receiver would ask for it again every second, fe#597).
+ * `transcode` streams every file through the server's transcoder.
  */
 export function buildCastItems(
   tracks: PlaybackTrack[],
   book: BookRef,
   urls: CastUrls,
   transcode: boolean,
+  withCover = true,
 ): CastItem[] {
-  const cover = urls.coverUrl(book.libraryId, book.path);
+  const cover = withCover ? urls.coverUrl(book.libraryId, book.path) : undefined;
   return tracks.map((t, index) => {
     const path = trackFilePath(t);
     return {
@@ -191,6 +193,34 @@ export function buildCastItems(
       transcoded: transcode,
     };
   });
+}
+
+/** A transcoded start this close (s) to its file's end never plays there: the Default Media
+ * Receiver keeps a stream that short BUFFERING for good (fe#594). Wider than the phone's own
+ * `TRANSCODE_TAIL_S` (`transcode.ts`), which only keeps a stream from being empty. */
+const CAST_TRANSCODE_TAIL_S = 2;
+/** In the book's last file such a start goes this far (s) before the file's end instead: a
+ * 5 s stream plays and ends. */
+const LAST_FILE_TAIL_START_S = 5;
+
+/**
+ * Where a queue starts on the receiver for a start asked at `(index, position)`: there,
+ * except a transcoded start within `CAST_TRANSCODE_TAIL_S` of its file's end, which starts the next
+ * file at 0, or in the book's last file `LAST_FILE_TAIL_START_S` before its end. A direct
+ * stream is the receiver's to seek, and is left as asked.
+ */
+export function castStartPlace(
+  items: Pick<CastItem, 'transcoded' | 'duration'>[],
+  index: number,
+  position: number,
+): { index: number; position: number } {
+  const item = items[index];
+  const duration = item?.duration;
+  if (!item?.transcoded || !duration || position < duration - CAST_TRANSCODE_TAIL_S) {
+    return { index, position };
+  }
+  if (index < items.length - 1) return { index: index + 1, position: 0 };
+  return { index, position: Math.max(0, duration - LAST_FILE_TAIL_START_S) };
 }
 
 /**

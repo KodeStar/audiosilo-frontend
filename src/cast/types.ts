@@ -39,6 +39,9 @@ export type CastQueueLoad = {
   book: BookRef;
   /** The book's title and cover for the queue's container metadata. */
   title: string;
+  /** This install's mark (`castSender`), carried in every item's `customData`: a rejoin takes
+   * back only media this device sent. */
+  sender?: string;
 };
 
 /** The receiver's player state (the Cast `MediaPlayerState`, lower-case). */
@@ -65,6 +68,8 @@ export type CastMediaStatus = {
   rate: number;
   /** The book named in the current item's `customData` (ours), else null. */
   book?: BookRef | null;
+  /** The mark of the install that sent the current item (`CastQueueLoad.sender`), else null. */
+  sender?: string | null;
 };
 
 /** A status read distinguishes a receiver with no media (null) from no answer (undefined). */
@@ -88,12 +93,20 @@ export interface CastRemote {
   onProgress(handler: () => void): () => void;
 }
 
+/** A connected session: its receiver, and the device it runs on. */
+export type ConnectedCast = {
+  remote: CastRemote;
+  deviceName?: string;
+  /** The Cast device's id (native only), for a rejoin (`cast-rejoin.ts`). */
+  deviceId?: string;
+};
+
 /** A Cast session's life, as the drivers report it. `resumed` is a session that was already
  * running: the app came back from the background (iOS suspends the sender there), or it was
  * relaunched while the TV kept playing. */
 export type CastSessionEvent =
   | { type: 'starting' }
-  | { type: 'started' | 'resumed'; remote: CastRemote; deviceName?: string }
+  | ({ type: 'started' | 'resumed' } & ConnectedCast)
   | { type: 'startFailed'; error?: string }
   | { type: 'suspended' }
   | { type: 'ending' }
@@ -112,9 +125,15 @@ export interface CastDriver {
   /** Session events. Returns the unsubscribe. */
   subscribe(handler: (event: CastSessionEvent) => void): () => void;
   /** The session already connected when the app started listening, if any. */
-  current(): Promise<{ remote: CastRemote; deviceName?: string } | null>;
+  current(): Promise<ConnectedCast | null>;
   /** Leave the session; `stopCasting` also stops the receiver's media. */
   endSession(stopCasting: boolean): Promise<void>;
+  /** Android: join the receiver running on device `deviceId` again (`cast-rejoin.ts`): look
+   * for the device for up to `waitMs` and ask the SDK to start a session on it, which joins the
+   * receiver app running there (its `started` follows, or `startFailed`). Resolves whether one
+   * was asked for: false when the device never showed, `cancelled` said so meanwhile, or a
+   * session came by itself (the SDK's own resume). */
+  rejoin?(deviceId: string, waitMs: number, cancelled: () => boolean): Promise<boolean>;
   /** Web only: open the browser's Cast chooser (native uses the SDK's own Cast button). */
   requestSession?(): Promise<void>;
 }

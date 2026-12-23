@@ -5603,8 +5603,12 @@ on first need). NOT device-verified (no Cast device yet).
   place, named (`handingBack`) for its report and while the phone loads it: when that is not
   the store's book (an adoption landed mid-handover) the store holds it as another book's and
   is told of no load of its own. The final receiver read ends only the session it belongs
-  to. A session that begins waits for the previous receiver's hand-back (one an earlier end
-  started included) and checks it still owns the route change before taking over.
+  to. A session that begins waits for the previous receiver's final read and hand-back (one an
+  earlier end started included) and checks it still owns the route change before taking over;
+  an `ending` whose `ended` never comes is dropped after `ENDING_STALE_MS`, or at the next
+  `starting` once its read is done, so it never takes a later session's end for its own; an
+  `ended` that still comes after that hands the dropped session back (`endingDropped`).
+  `endCastForCar` hands back only the session it read (`endCast(cast)`).
   `startCastSync` (the root's services, `root-services-impl.tsx`) follows the driver's session events; `endCastForCar` and
   `stopCasting` end a session from the app. A user's Stop casting stops the receiver's app (from
   the app, the Cast dialog or the notification), so the TV never plays on while the book comes
@@ -5618,14 +5622,80 @@ on first need). NOT device-verified (no Cast device yet).
   mediarouter's internal `android.R.id.button1`: re-check it when the cast-framework pin
   moves), and the
   notification's stop is `ACTION_STOP_CASTING`; `withCast.test.ts` fails if the patch is lost.
-  A stop from outside the app (the system output switcher, Google Home) is not covered and
-  likely leaves the TV playing (not device-checked).
+  A stop from outside the app: Google Home's Stop casting ends the session (`Cast controller
+  status code 2055`) and the book comes back paused at the TV's place; the system output
+  switcher offers no stop for the cast (TV run 2026-12-23, Pixel 6a).
+- **Android rejoin (fe#593, fe#352 A4, `cast-rejoin.ts`).** The SDK's resume of a session after
+  the app's process was ended mid-cast can stall for good (TV run 2026-12-23: `SessionImpl:
+  resuming session`, `getCurrentCastSession` returns it, it never connects, and
+  react-native-google-cast 4.9.1 drops `onSessionResumeFailed`), and the SDK ends a session a
+  Wi-Fi drop takes, while the TV plays on. At launch a session the SDK holds counts as running
+  only once its receiver answers a status read or it reports `resumed` (`awaitResume`, said
+  `connecting` meanwhile); with neither in `SDK_RESUME_WAIT_MS` (10 s) it is left with
+  `endSession(false)` (which also drops the SDK's saved session), the record kept, and the
+  launch's rejoin looks once its end came (or 3 s with none: `leaveForRejoin`; an end that comes
+  only after that look began, `leftUnended`, keeps the record too). An end of the resuming
+  session during the wait with an error that is no network end (Google Home's Stop casting,
+  2055) is for good, and a play on the phone during the wait leaves the session (never a
+  handover over the receiver's book). A resumed session with no book in the store whose
+  receiver never answers the adoption's reads (4, as `readJoined`) is left the same way on
+  Android (iOS keeps it: no rejoin there); one holding nothing of ours, or a book that could not
+  be adopted, is left and its record dropped: never "Casting" with no book. So the app keeps its
+  own record (`CAST_REJOIN_KEY`: the device id, the
+  connection of the book then, when), written once a session took the route (after a
+  resumed one's adoption), its person named again whenever the receiver's book is another
+  person's (`named`; a record that names no person had no book of this phone's on the receiver
+  and is never joined), and joins that device's running receiver again itself
+  (`CastDriver.rejoin`: discovery, 3 s for the SDK's own resume, then `startSession(deviceId)`
+  each second until the media router lists it, up to `REJOIN_WAIT_MS`, 15 s): at a launch with
+  no session, when the Wi-Fi (or Ethernet) is back (`watchLanBack`; not
+  `watchDeviceOnline`, which mobile data keeps true), and at a network end that comes once the
+  Wi-Fi is already back (`isOnLan`: the SDK ends the session after its own reconnect failed),
+  never on a mere return to the foreground. A look due while the app is in the background is
+  put off until it is in the foreground again (the patched `startDiscovery` asks the media
+  router only while the activity is resumed, so no device could be found), and not counted.
+  Each look is counted on the record (`searches`); after `REJOIN_MAX_SEARCHES` (3) looks that
+  found no device it is dropped. A session asked for stays the rejoin's until it reports
+  (re-armed while its `starting` is under way), also when the rejoin was called off as it was
+  asked (its start then finds no record and is left): never taken for a cast the listener
+  asked for. A session started from the Cast dialog replaces the record (cleared at its
+  `started`, written once it takes the route; none when its device id was not read). A record is
+  rejoined while younger than a cast token (`REJOIN_MAX_AGE_MS`, 24 h), and one the network
+  ended (`isNetworkEnd`: `NETWORK_ERROR`, `TIMEOUT`, ..., and the unnamed `Cast session status
+  code 2155` a Pixel gives for a Wi-Fi drop; Google Home's Stop casting, `Cast controller status
+  code 2055`, is an end for good) only within `DROP_REJOIN_MS` (30 min) of
+  the drop. Dropped: an end with no error (Stop casting from the app, the dialog or the
+  notification, the car's `endCastForCar`) or any other error, a failed start (which also calls
+  off a rejoin still looking), a removed connection's (`onConnectionRemoved`), and a play on
+  the phone's own engine since (two players of one book are worse than a missed rejoin). The
+  rejoined session's `started` (or the SDK's own `resumed` of that device while the rejoin
+  looks) is taken only when the receiver holds media this install sent, not idle, of the
+  record's person (`holdsOurCast`), and nothing plays here: every item a session loads carries
+  this install's random mark (`castSender`, `CAST_SENDER_KEY`, `customData.sender`), so a cast
+  the same person started from another of their devices meanwhile is left to that device, said
+  to nobody (an SDK resume adopts only marked media of this install too); checked again as it takes the route: it takes the
+  route without a handover (`beginCast(cast, { adopt: true })`: the book the phone took back at
+  a drop would reload the TV at that older place) and the store adopts the receiver's book
+  (`adoptReceiverBook`). Until that book is adopted (`loadedBook`) the router forwards none of
+  the receiver's reports (a status with no queue known reads as file 0 at the receiver's time,
+  which the store would save as its book's place), and a session left unadopted hands the
+  phone's book back at the phone's own place (`RoutedPlaybackService.adopting`); a receiver
+  queue the route could not rebuild (`adoptQueue` failed) is not adopted, so the session is
+  left, and a joined receiver that does not answer is asked up to 4 times first. A rejoin never
+  takes the route over a book the store is loading into the phone's engine (the listener's
+  start: `beginCast` gives way, the session is left), and one the phone sent to the receiver
+  while the adoption ran keeps the session as a cast. Anything else
+  is left with `endSession(false)` (never stopped: not ours to stop), its start failure said to
+  nobody. iOS (whose SDK resumes) and the web keep no record.
 - **The receiver never gets the session token**: `prepareCast` builds the queue with cast tokens
   (`POST /cast/token`, book-scoped, 24 h; `castTokens` caches one per book until an hour before it
   expires, drops expired ones and forgets a removed connection's), on the connection's address in
   use (`effectiveUrl`), and refuses with `CastBlockedError` (no `cast`, an address another device
   can't reach, a codec neither the receiver nor the server's transcoder handles). A downloaded book
-  casts from its server. The web's Remote Playback prompt is NOT used (it would hand over the
+  casts from its server. The cover goes to the receiver only when the server has one
+  (`castCovers`: one HEAD of the cast-token cover URL per book and `cover_version`; a 404 sends
+  no image, which the Default Media Receiver would ask again every second, fe#597; no answer
+  sends it and asks again next time). The web's Remote Playback prompt is NOT used (it would hand over the
   element's URL, token included). The server keeps the 20 most recently used cast tokens per device
   and 100 per person and ends the rest, which a receiver may still be playing with (fe#158), so a
   queue load the receiver refuses is sent once more with a newly minted token (`freshToken`,
@@ -5895,7 +5965,10 @@ on first need). NOT device-verified (no Cast device yet).
   On the web only the tab that started a session follows it (`sessionStorage`; other tabs leave
   the origin's session without stopping the receiver).
 - **Transcoded streams** can't seek on the receiver: a seek or a jump to another file reloads
-  the queue from there (`&t=`, the offset added back to every place read); an idle `finished`
+  the queue from there (`&t=`, the offset added back to every place read); a start within
+  `CAST_TRANSCODE_TAIL_S` (2 s) of a file's end starts the next file at 0 instead, in the book's last
+  file `LAST_FILE_TAIL_START_S` (5 s) before its end (`castStartPlace`: a stream that short
+  stays BUFFERING on the Default Media Receiver, fe#594), the snapshot following that place; an idle `finished`
   before the last file's end is a stream that died (`isEarlyTranscodeEnd`), reloaded at the
   place, never the book's end (unless the phone last saw it playing long enough before to have
   reached the end unseen, an iPhone suspended through it: then it is the book's end). A file's `finished` said at 0 keeps the snapshot's position

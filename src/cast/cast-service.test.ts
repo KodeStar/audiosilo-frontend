@@ -6652,6 +6652,54 @@ describe('CastPlaybackService', () => {
   });
 });
 
+// fe#594: a transcoded stream asked for in its file's last second sticks BUFFERING on the
+// Default Media Receiver. The start moves to the next file (in the book's last, 5 s before the
+// end), and the phone shows that place from the send.
+describe("a transcoded start in a file's last seconds", () => {
+  it('starts the next file at 0, and the snapshot follows that file', async () => {
+    const t = setup({ transcode: true });
+    await t.svc.load(TRACKS, 0, 599.5, [], BOOK);
+    const load = t.remote.loads.at(-1)!;
+    expect(load.startIndex).toBe(1);
+    expect(load.startTime).toBe(0);
+    expect(load.items[1].url).not.toContain('&t=');
+    expect(t.svc.getSnapshot()).toMatchObject({ state: 'ready', trackIndex: 1, position: 0 });
+    // Never the asked file's last second, at any step.
+    expect(t.snaps.some((s) => s.trackIndex === 0 && s.position > 598)).toBe(false);
+    // The receiver's landing there is the place asked, not a jump of its own.
+    t.status({ contentId: t.url(1), customIndex: 1, position: 1, playerState: 'paused' });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 1 });
+    expect(t.moves).toEqual([]);
+  });
+
+  it("starts the book's last file 5 s before its end", async () => {
+    const t = setup({ transcode: true });
+    await t.svc.load(TRACKS, 2, 599.5, [], BOOK);
+    const load = t.remote.loads.at(-1)!;
+    expect(load.startIndex).toBe(2);
+    expect(load.items[2].url).toContain('&t=595');
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 2, position: 595 });
+  });
+
+  it('a seek into the tail goes on to the next file too', async () => {
+    const t = setup({ transcode: true });
+    await t.svc.load(TRACKS, 0, 100, [], BOOK);
+    await t.svc.seekTo(599);
+    const load = t.remote.loads.at(-1)!;
+    expect(load.startIndex).toBe(1);
+    expect(load.items[1].url).not.toContain('&t=');
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 0 });
+  });
+
+  it('a direct stream starts where asked (the receiver seeks it)', async () => {
+    const t = setup();
+    await t.svc.load(TRACKS, 0, 599.5, [], BOOK);
+    const load = t.remote.loads.at(-1)!;
+    expect(load).toMatchObject({ startIndex: 0, startTime: 599.5 });
+    expect(t.svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 599.5 });
+  });
+});
+
 describe('November TV captures', () => {
   it('shows loading after 60 seconds of frozen PLAYING reports at the TV time', async () => {
     const t = setup();

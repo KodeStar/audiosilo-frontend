@@ -18,6 +18,7 @@ import {
   castTrackIndex,
   castUrlIndex,
   isUnaskedJump,
+  castStartPlace,
   itemStartingAt,
   type SeenPlace,
   streamIdentity,
@@ -803,12 +804,15 @@ export class CastPlaybackService implements PlaybackService {
       this.sending = null;
       this.restoredMeant = null;
       this.bookQueued = false;
+      // Where the queue starts: a transcoded start in a file's last seconds goes on to the next
+      // file's start (`castStartPlace`, as `sendQueueOnce` sends it).
+      const begin = castStartPlace(loaded.items, startIndex, positionInTrack);
       const ready = () => {
         this.update({
           state: 'ready',
-          trackIndex: startIndex,
-          position: positionInTrack,
-          duration: tracks[startIndex]?.duration ?? 0,
+          trackIndex: begin.index,
+          position: begin.position,
+          duration: tracks[begin.index]?.duration ?? 0,
         });
         // The place last seen is the book's before it: the queue landing late is no jump from there.
         this.see();
@@ -1058,10 +1062,12 @@ export class CastPlaybackService implements PlaybackService {
     if (!(await this.sendQueue(index, positionInTrack, this.playOn()))) return;
     // Landed before an answer that came late, or never: the receiver's word since stands (`load`).
     if (placed !== this.statusPlaces && this.intended?.landed) return;
+    // Where the queue started (a transcoded file's last seconds go on: `castStartPlace`).
+    const begin = castStartPlace(this.loaded.items, index, positionInTrack);
     this.update({
-      trackIndex: index,
-      position: positionInTrack,
-      duration: this.loaded.tracks[index]?.duration ?? 0,
+      trackIndex: begin.index,
+      position: begin.position,
+      duration: this.loaded.tracks[begin.index]?.duration ?? 0,
     });
     this.see();
   }
@@ -2246,14 +2252,20 @@ export class CastPlaybackService implements PlaybackService {
 
   private async sendQueueOnce(
     index: number,
-    position: number,
+    askedPosition: number,
     autoplay: boolean,
     fresh = false,
   ): Promise<boolean> {
     const loaded = this.loaded;
     if (!loaded) return false;
     this.foreignMedia = false;
-    const i = Math.max(0, Math.min(index, loaded.items.length - 1));
+    // A transcoded start in its file's last seconds starts the next file instead (fe#594): the
+    // place meant and the snapshot follow that file.
+    const { index: i, position } = castStartPlace(
+      loaded.items,
+      Math.max(0, Math.min(index, loaded.items.length - 1)),
+      askedPosition,
+    );
     const start = itemStartingAt(loaded.items[i], position);
     const items = loaded.items.map((it, n) => (n === i ? start.item : it));
     // The receiver plays what it had until it takes this queue: kept to restore should the

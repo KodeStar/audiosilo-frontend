@@ -13,6 +13,7 @@ const sessionManager = {
   onSessionEnded: () => ({ remove() {} }),
   getCurrentCastSession: async () => null,
   endCurrentSession: async () => {},
+  startSession: async (_deviceId: string) => false,
 };
 
 const discoveryManager = {

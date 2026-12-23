@@ -109,7 +109,7 @@ function mediaInfo(g: CastGlobals, item: CastItem, load: CastQueueLoad): Json {
   info.contentUrl = item.url;
   info.streamType = 'BUFFERED';
   if (item.duration) info.duration = item.duration;
-  info.customData = itemCustomData(item, load.book);
+  info.customData = itemCustomData(item, load.book, load.sender);
   const meta = new g.chrome.cast.media.MusicTrackMediaMetadata();
   meta.title = item.title;
   if (item.artist) meta.artist = item.artist;
@@ -124,7 +124,7 @@ function loadRequest(g: CastGlobals, load: CastQueueLoad): Json {
     const q = new g.chrome.cast.media.QueueItem(mediaInfo(g, item, load));
     q.autoplay = true;
     q.preloadTime = 10;
-    q.customData = itemCustomData(item, load.book);
+    q.customData = itemCustomData(item, load.book, load.sender);
     return q;
   });
   const queue = new g.chrome.cast.media.QueueData();

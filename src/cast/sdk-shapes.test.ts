@@ -56,6 +56,12 @@ describe('nativeLoadRequest', () => {
     expect(req.queueData.type).toBe('audioBook');
     expect(req.queueData.items).toHaveLength(2);
     expect(req.queueData.items[1].customData).toEqual({ index: 1, ...BOOK });
+    // This install's mark, on every item and its media, when the load carries one.
+    const marked = nativeLoadRequest({ ...load, sender: 'me' }) as typeof req;
+    for (const it of marked.queueData.items) {
+      expect(it.customData).toMatchObject({ sender: 'me' });
+      expect(it.mediaInfo.customData).toMatchObject({ sender: 'me' });
+    }
     expect(req.queueData.containerMetadata).toEqual({
       containerType: 'audioBook',
       title: 'Series',
@@ -91,7 +97,7 @@ describe('fromSdkStatus', () => {
       playbackRate: 1.5,
       streamPosition: 12.5,
       queueItems: [{ itemId: 6, mediaInfo: { contentId: 'u0' } }, { itemId: 7 }],
-      mediaInfo: { contentId: 'u1', customData: { index: 1, ...BOOK } },
+      mediaInfo: { contentId: 'u1', customData: { index: 1, ...BOOK, sender: 'me' } },
     });
     expect(s).toEqual({
       playerState: 'playing',
@@ -104,7 +110,12 @@ describe('fromSdkStatus', () => {
       position: 12.5,
       rate: 1.5,
       book: BOOK,
+      sender: 'me',
     });
+    // Media an older build (or another app) sent carries no mark.
+    expect(fromSdkStatus({ playerState: 'paused', mediaInfo: { customData: BOOK } })?.sender).toBe(
+      null,
+    );
   });
 
   it('reads the web shape (upper case) and tolerates what is missing', () => {
