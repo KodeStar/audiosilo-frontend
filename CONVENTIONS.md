@@ -6739,8 +6739,8 @@ are asked, at most 10,000 rows.
   - Per connection: another server's episodes, one that could not be read, and another person's
     (only the active profile's connections are planned, none in kids mode) are left alone. A show
     whose list failed loses only its finished ones.
-  - Off asks nothing, arms no timer and watches only the setting, and turning it off removes
-    nothing; `autoDownloadNext: 'never'` rests it too (nothing starts, nothing goes). It never polls: it plans on the settings, the person listening,
+  - Off, or with `autoDownloadNext: 'never'`, it asks nothing, arms no timer, watches only the
+    settings and removes nothing. It never polls: it plans on the settings, the person listening,
     the registry, `/me/podcasts` or an episode list read again, a finish in the progress list, the
     network and the app coming back in front (which marks the whole cache stale: a show's list
     younger than five minutes is still taken as it is, `newestEpisodes`).

@@ -399,25 +399,25 @@ describe('startLatestEpisodes', () => {
     expect(requests()).toBe(0);
   });
 
-  it.each([['it is', { keepEpisodes: 0 }]] as const)(
-    'starts when it is turned on, and rests once %s turned off',
-    async (_what, off) => {
-      useSettings.setState(off);
-      stop = startLatestEpisodes();
-      expect(jest.getTimerCount()).toBe(0);
-      useSettings.setState({ keepEpisodes: 1, autoDownloadNext: 'wifi' });
-      await settle();
-      expect(queued()).toEqual(['c1:Show/3.mp3:episodes']);
-      setEntries(entry('c1', 'Show/3.mp3'), entry('c1', 'Show/2.mp3'));
-      useSettings.setState(off);
-      expect(jest.getTimerCount()).toBe(0);
-      expect(mockAppListeners.size + mockNetworkListeners.size + mockPeopleListeners.size).toBe(0);
-      await settle();
-      // Turning it off removes nothing.
-      expect(pruned()).toEqual([]);
-      expect(useLatestEpisodes.getState().status).toBe('off');
-    },
-  );
+  it.each([
+    ['it is', { keepEpisodes: 0 }],
+    ['automatic downloads are', { autoDownloadNext: 'never' }],
+  ] as const)('starts when it is turned on, and rests once %s turned off', async (_what, off) => {
+    useSettings.setState(off);
+    stop = startLatestEpisodes();
+    expect(jest.getTimerCount()).toBe(0);
+    useSettings.setState({ keepEpisodes: 1, autoDownloadNext: 'wifi' });
+    await settle();
+    expect(queued()).toEqual(['c1:Show/3.mp3:episodes']);
+    setEntries(entry('c1', 'Show/3.mp3'), entry('c1', 'Show/2.mp3'));
+    useSettings.setState(off);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(mockAppListeners.size + mockNetworkListeners.size + mockPeopleListeners.size).toBe(0);
+    await settle();
+    // Turning it off removes nothing.
+    expect(pruned()).toEqual([]);
+    expect(useLatestEpisodes.getState().status).toBe('off');
+  });
 
   it('comes to rest: with nothing changing it asks nothing more', async () => {
     stop = startLatestEpisodes();

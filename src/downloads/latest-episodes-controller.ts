@@ -56,9 +56,9 @@ import { useDownloads } from './store';
  * planned (`profileConnectionIds`), none in kids mode (it shows no podcasts); another
  * person's kept episodes stay until they listen again.
  *
- * With the setting off (the default) it asks nothing, watches nothing but the setting and
- * arms no timer; with automatic downloads on Never it rests too. It polls nothing: it plans
- * when something it reads changed, and when the app comes back in front.
+ * With the setting off (the default), or automatic downloads on Never, it asks nothing,
+ * watches nothing but the settings and arms no timer. It polls nothing: it plans when
+ * something it reads changed, and when the app comes back in front.
  */
 export const useLatestEpisodes = create<{ status: KeepAheadStatus }>()(() => ({ status: 'off' }));
 
@@ -225,14 +225,17 @@ const finishedCount = (rows: unknown): number =>
  * Plan whenever an input changes: the two settings, the person listening, the downloads
  * registry, the followed shows or an episode list read again, an item finished, the network
  * (native: Wi-Fi coming back), and the app coming back in front. All but the settings are
- * watched only while it is on. Returns a teardown. Not started by the car's
+ * watched only while the settings let it work. Returns a teardown. Not started by the car's
  * stack: a car session starts what it needs to play.
  */
 export const startLatestEpisodes = sharedStart(runLatestEpisodesController);
 
 function runLatestEpisodesController(): () => void {
   const { schedule, watch, cancel, stop } = planLoop(runLatestEpisodes);
-  const on = () => useSettings.getState().keepEpisodes > 0;
+  const on = () => {
+    const s = useSettings.getState();
+    return s.keepEpisodes > 0 && s.autoDownloadNext !== 'never';
+  };
 
   let inputs: (() => void)[] = [];
   const watchInputs = () => {
