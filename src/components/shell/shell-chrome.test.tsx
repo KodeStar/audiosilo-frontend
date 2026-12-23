@@ -109,6 +109,7 @@ jest.mock('@/components/upnext/up-next-button', () => {
 /* eslint-disable import/first */
 import { switchLanguage } from '@/i18n';
 import { setFontScale } from '@/testing/font-scale';
+import { hidesLetters } from '@/testing/text-wrap';
 import { useSleepTimer } from '@/playback/sleep-timer';
 import { usePlayer } from '@/playback/store';
 import { useSearchStore } from '@/stores/search';
@@ -168,7 +169,7 @@ describe('PhoneTabBar', () => {
       expect(screen.getByText('Downloads').props.numberOfLines).toBeUndefined();
       // It wraps, and a word wider than its tab breaks onto the next line with every letter
       // shown: nothing clips it or ends it in "...".
-      expect(screen.getByText('Downloads').props.style).toBeUndefined();
+      expect(hidesLetters(screen.getByText('Downloads'))).toBe(false);
       expect(screen.getByLabelText('Downloads').props.className).toContain('basis-auto');
     } finally {
       await setFontScale(1);

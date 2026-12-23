@@ -61,10 +61,8 @@ export function scaleCapped(base: number, scale: number, maxScale: number): numb
 }
 
 /** A one- or few-line cap that lifts under large text: the words wrap instead of ending in
- * "...". `undefined` is no cap (React Native's `numberOfLines`). On the web a word wraps
- * whole wherever it fits its column and breaks onto the next line only where it does not
- * (react-native-web's `overflow-wrap: break-word`, which still sizes a flex item to its
- * longest word), so every letter shows (`Text`). */
+ * "..." (how a word too wide for its column wraps: `Text`). `undefined` is no cap (React
+ * Native's `numberOfLines`). */
 export function linesFor(lines: number, large: boolean): number | undefined {
   return large ? undefined : lines;
 }

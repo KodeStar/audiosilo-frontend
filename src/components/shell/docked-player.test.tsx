@@ -370,9 +370,9 @@ describe('dockActionsBounds', () => {
     });
     // 4.5x (the measured 769 set) from 640 to 800: the floor would push the row past the bar.
     for (const width of [640, 700, 731, 800]) {
-      const bounds = dockActionsBounds(width, 769, { centred: false, stacked: true });
-      expect(bounds).toEqual({ maxWidth: width - 32 - 128 });
-      expect(bounds!.maxWidth! + 128).toBeLessThanOrEqual(width - 32);
+      expect(dockActionsBounds(width, 769, { centred: false, stacked: true })).toEqual({
+        maxWidth: width - 32 - 128,
+      });
     }
   });
 });

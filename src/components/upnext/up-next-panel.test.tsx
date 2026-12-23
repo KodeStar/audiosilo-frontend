@@ -245,7 +245,7 @@ describe('UpNextPanel', () => {
   });
 
   // fe#267 PLAYER-04: under large text the Now playing card stacks, so the title takes the
-  // card's full width below the cover and play/pause, and wraps between words.
+  // card's full width below the cover and play/pause, and wraps.
   it('stacks the Now playing card under large text', async () => {
     usePlayer.setState({
       nowPlaying: {

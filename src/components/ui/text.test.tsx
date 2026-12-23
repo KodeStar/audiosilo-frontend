@@ -1,6 +1,8 @@
 import { render, screen } from '@testing-library/react-native';
 import { Platform, StyleSheet } from 'react-native';
 
+import { hidesLetters } from '@/testing/text-wrap';
+
 import { DISPLAY_MAX_FONT_SCALE, headingLevelFor, Text, TextClassContext } from './text';
 
 function mount(ui: React.ReactElement) {
@@ -46,13 +48,6 @@ describe('Text', () => {
 
 describe('a word too wide for its column breaks, never clipped (fe#305)', () => {
   const style = (text: string) => StyleSheet.flatten(screen.getByText(text).props.style) ?? {};
-  // What would hide letters: a clip across, an ellipsis, or a word kept on one line.
-  const hides = (text: string) => {
-    const s = style(text) as Record<string, unknown>;
-    return [s.overflow, s.overflowX, s.textOverflow, s.wordWrap, s.whiteSpace].some(
-      (v) => v !== undefined,
-    );
-  };
 
   it("leaves every role to react-native-web's overflow-wrap: break-word, on the web", async () => {
     const os = jest.replaceProperty(Platform, 'OS', 'web');
@@ -61,6 +56,9 @@ describe('a word too wide for its column breaks, never clipped (fe#305)', () => 
         <>
           <Text variant="label">Pneumonoultramicroscopicsilicovolcanoconiosis</Text>
           <Text variant="title">Frankenstein</Text>
+          <Text variant="title" numberOfLines={2}>
+            Two lines
+          </Text>
           <Text variant="caption">The Cartographer&apos;s Daughter</Text>
           <Text variant="body">https://example.com/a-very-long-show-notes-link</Text>
           <Text variant="stat">11h 6m</Text>
@@ -70,31 +68,19 @@ describe('a word too wide for its column breaks, never clipped (fe#305)', () => 
       for (const text of [
         'Pneumonoultramicroscopicsilicovolcanoconiosis',
         'Frankenstein',
+        'Two lines',
         "The Cartographer's Daughter",
         'https://example.com/a-very-long-show-notes-link',
         '11h 6m',
         'Settings',
       ]) {
-        expect(hides(text)).toBe(false);
+        expect(hidesLetters(screen.getByText(text))).toBe(false);
       }
+      // A caller's line cap is kept: its last line alone ends in "...".
+      expect(screen.getByText('Two lines').props.numberOfLines).toBe(2);
       // Each role keeps its own style (tabular figures, the display cap).
       expect(style('11h 6m').fontVariant).toEqual(['tabular-nums']);
       expect(style('Settings')['--display-px']).toBeDefined();
-    } finally {
-      os.restore();
-    }
-  });
-
-  it("keeps a caller's line cap, whose last line alone ends in ...", async () => {
-    const os = jest.replaceProperty(Platform, 'OS', 'web');
-    try {
-      await render(
-        <Text variant="title" numberOfLines={2}>
-          Two lines
-        </Text>,
-      );
-      expect(screen.getByText('Two lines').props.numberOfLines).toBe(2);
-      expect(hides('Two lines')).toBe(false);
     } finally {
       os.restore();
     }

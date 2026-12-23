@@ -8,9 +8,8 @@ jest.mock('@/lib/layout', () => ({
 }));
 
 /* eslint-disable import/first */
-import { StyleSheet } from 'react-native';
-
 import { setFontScale } from '@/testing/font-scale';
+import { hidesLetters } from '@/testing/text-wrap';
 
 import { Greeting } from './greeting';
 /* eslint-enable import/first */
@@ -57,19 +56,14 @@ describe('Greeting', () => {
   it('lets the pill and date wrap whole once their line cap lifts, clipping nothing', async () => {
     mockLayout = 'phone';
     const at = new Date(NOW).toISOString();
-    const text = (match: RegExp) => screen.getByText(match);
-    const clipped = (match: RegExp) => {
-      const s = (StyleSheet.flatten(text(match).props.style) ?? {}) as Record<string, unknown>;
-      return [s.overflow, s.overflowX, s.textOverflow, s.wordWrap].some((v) => v !== undefined);
-    };
     await render(<Greeting name="Sam" sync={{ kind: 'synced', at }} servers={1} />);
-    expect(text(/October/).props.numberOfLines).toBe(1);
+    expect(screen.getByText(/October/).props.numberOfLines).toBe(1);
     try {
       await setFontScale(3);
       await render(<Greeting name="Sam" sync={{ kind: 'synced', at }} servers={1} />);
       for (const match of [/October/, /[Ss]ynced/]) {
-        expect(text(match).props.numberOfLines).toBeUndefined();
-        expect(clipped(match)).toBe(false);
+        expect(screen.getByText(match).props.numberOfLines).toBeUndefined();
+        expect(hidesLetters(screen.getByText(match))).toBe(false);
       }
     } finally {
       await setFontScale(1);
