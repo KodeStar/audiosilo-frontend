@@ -72,6 +72,7 @@ const ENVELOPES: Record<string, string> = {
   'member-reader-tokens': 'T.MemberReaderTokensResponse',
   'podcast-shows': 'T.PodcastShowsResponse',
   'people-portraits': 'T.PersonPortraitsResponse',
+  'people-profile': 'T.PersonProfile',
   'admin-modules': 'T.AdminModules',
   // The admin-only Generate dialog's estimate (server#638): with the series list, and with
   // the community unreachable (`has.community_unknown`).
