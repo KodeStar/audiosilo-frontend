@@ -256,7 +256,6 @@ import {
   LONG_PAUSE_MS,
   localMoveCount,
   onOtherBookReported,
-  pendingBookConfirmation,
   onPickedUpAgain,
   saveLoadedPlace,
   selectBookLength,
@@ -981,12 +980,8 @@ describe('with listening_sync', () => {
       duration: 1400,
     });
 
-    /** The car sync's listener, as a binary with the car functions always has one. */
-    let offCarSync = () => {};
-
     beforeEach(() => {
       Platform.OS = 'android';
-      offCarSync = onOtherBookReported(() => {});
       const entry = downloadedEntry();
       const third = { rel_path: `${folder}/3.mp3`, seq: 2, duration: 300, format: 'mp3', size: 1 };
       entry.manifest = {
@@ -998,20 +993,18 @@ describe('with listening_sync', () => {
       useDownloads.setState({ entries: { [`c1:2:${folder}`]: entry } });
     });
     afterEach(() => {
-      offCarSync();
       Platform.OS = os;
     });
 
     it.each([
-      { state: 'paused', stood: 188.003, jumped: 2977.41, move: true, phoneNamed: true },
-      { state: 'paused', stood: 268.936, jumped: 3085.62, move: false, phoneNamed: true },
-      { state: 'playing', stood: 350.134, jumped: 2919.09, move: true, phoneNamed: true },
-      { state: 'playing', stood: 350.134, jumped: 2919.09, move: true, phoneNamed: false },
+      { state: 'paused', stood: 188.003, jumped: 2977.41, move: true },
+      { state: 'paused', stood: 268.936, jumped: 3085.62, move: false },
+      { state: 'playing', stood: 350.134, jumped: 2919.09, move: true },
     ] as const)(
-      'keeps the $state book at $stood through adoption (phone reports named $phoneNamed)',
-      async ({ state, stood, jumped, move, phoneNamed }) => {
+      'keeps the $state book at $stood through adoption',
+      async ({ state, stood, jumped, move }) => {
         await usePlayer.getState().playBook('c1', 2, phoneBook, phoneChapters, stood);
-        engineBook = phoneNamed ? own : null;
+        engineBook = own;
         pushSnapshot(phoneTick('playing', stood));
         pushSnapshot(phoneTick(state, stood));
         await settle();
@@ -1023,7 +1016,7 @@ describe('with listening_sync', () => {
           if (s.nowPlaying?.path === own.path) shown.add(selectBookPosition(s));
         });
         try {
-          engineBook = null;
+          engineBook = car;
           if (state === 'paused' && move) playAsked();
           // Media3 can report the new queue's position before the car asks to play.
           const position = jumped - 2800; // file 3 on the phone book's timeline
@@ -1086,104 +1079,27 @@ describe('with listening_sync', () => {
       );
     });
 
-    it('counts a seek on the queue that lost its name once the read confirms the book', async () => {
-      await usePlayer.getState().playBook('c1', 2, phoneBook, phoneChapters, 300);
-      engineBook = own;
-      pushSnapshot(phoneTick('playing', 300));
-      await settle();
-      // The engine holds the phone book again in a queue that names none, and is moved back.
-      engineBook = null;
-      const moves = localMoveCount();
-      remoteMove(0, 100);
-      pushSnapshot(phoneTick('playing', 100));
-      expect(usePlayer.getState().snapshot.position).toBe(300);
-      pendingBookConfirmation()?.({ ...own, trackIndex: 0, position: 101, rate: 1, playing: true });
-      await settle();
-      expect(localMoveCount()).toBe(moves + 1);
-      expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', position: 101 });
-    });
-
-    it('takes an unnamed outside play of the paused book while no car sync listens', async () => {
-      offCarSync();
+    // Every Android queue names its book, so a report that names none is of an emptied engine
+    // (the car sync stopping another person's book the service started): the place it carries
+    // is that book's last one, and the next play press loads the phone's book again.
+    it("keeps the phone book's place when the engine is emptied under it", async () => {
       await usePlayer.getState().playBook('c1', 2, phoneBook, phoneChapters, 188.003);
-      engineBook = null;
+      engineBook = own;
       pushSnapshot(phoneTick('playing', 188.003));
       pushSnapshot(phoneTick('paused', 188.003));
-      await settle();
-      // A headset play on a binary without the car functions: nothing could identify it.
-      playAsked();
-      pushSnapshot(phoneTick('playing', 189));
-      await settle();
-      expect(pendingBookConfirmation()).toBeNull();
-      expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', position: 189 });
-    });
-
-    it('counts an unnamed seek once the engine confirms the paused book owns it', async () => {
-      await usePlayer
-        .getState()
-        .adoptLoaded({ ...car, trackIndex: 0, position: 30, rate: 1, playing: false });
-      playAsked();
-      pushSnapshot(snap('loading', 0, 30));
-      const beforeSeek = pendingBookConfirmation();
-      const moves = localMoveCount();
-      remoteMove(0, 15);
-      pushSnapshot(snap('playing', 0, 15));
-      const afterSeek = pendingBookConfirmation();
-      const confirmed = { ...car, trackIndex: 0, position: 16, rate: 1, playing: true };
-      beforeSeek?.({ ...confirmed, position: 30 });
-      expect(localMoveCount()).toBe(moves);
-      expect(usePlayer.getState().snapshot.position).toBe(30);
-      afterSeek?.(confirmed);
-      await settle();
-      expect(localMoveCount()).toBe(moves + 1);
-      expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', position: 16 });
-      expect(mockAppended).toContainEqual(expect.objectContaining({ path: car.path, to_pos: 16 }));
-    });
-
-    it('keeps a seek in the app made while the engine was identifying the book', async () => {
-      const loaded = { ...car, trackIndex: 0, position: 30, rate: 1, playing: false };
-      await usePlayer.getState().adoptLoaded(loaded);
-      playAsked();
-      pushSnapshot(snap('loading', 0, 30));
-      const confirm = pendingBookConfirmation();
-      const moves = localMoveCount();
-      await usePlayer.getState().seekBook(12);
-      expect(mockSvc.skipToTrack).not.toHaveBeenCalled();
-      confirm?.(loaded);
-      await settle();
-      expect(mockSvc.skipToTrack).toHaveBeenCalledWith(0, 12);
-      expect(localMoveCount()).toBe(moves + 1);
-      expect(usePlayer.getState().snapshot.position).toBe(12);
-    });
-
-    it('keeps the book ended when the read confirms an engine that played it out', async () => {
-      const loaded = { ...car, trackIndex: 0, position: 30, rate: 1, playing: false };
-      await usePlayer.getState().adoptLoaded(loaded);
-      playAsked();
-      pushSnapshot(snap('loading', 0, 30));
-      const end = { ...snap('ended', 2, 300), duration: 300 };
-      pushSnapshot(end);
-      const confirm = pendingBookConfirmation();
-      (mockSvc.getSnapshot as jest.Mock).mockImplementation(() => ({ ...end }));
-      try {
-        confirm?.({ ...loaded, trackIndex: 2, position: 300 });
-        await settle();
-        expect(usePlayer.getState().snapshot).toMatchObject({ state: 'ended', trackIndex: 2 });
-      } finally {
-        (mockSvc.getSnapshot as jest.Mock).mockImplementation(() => ({ ...INITIAL }));
-      }
-    });
-
-    it('requires adoption before taking a confirmed place in a different file order', async () => {
-      const loaded = { ...car, trackIndex: 0, position: 30, rate: 1, playing: false };
-      await usePlayer.getState().adoptLoaded(loaded);
-      playAsked();
+      engineBook = car;
       pushSnapshot(snap('playing', 2, 45));
-      const confirm = pendingBookConfirmation();
-      expect(
-        confirm?.({ ...loaded, trackIndex: 2, position: 45, files: [`${folder}/3.mp3`, ...order] }),
-      ).toBe('adopt');
-      expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 0, position: 30 });
+      engineBook = null;
+      pushSnapshot(snap('idle', 2, 45));
+      await settle();
+      expect(usePlayer.getState()).toMatchObject({
+        nowPlaying: { path: own.path },
+        snapshot: { state: 'paused', trackIndex: 0, position: 188.003 },
+      });
+      (mockSvc.load as jest.Mock).mockClear();
+      await usePlayer.getState().toggle();
+      await settle();
+      expect((mockSvc.load as jest.Mock).mock.calls[0].slice(1, 3)).toEqual([0, 188.003]);
     });
   });
 

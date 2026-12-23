@@ -2019,24 +2019,11 @@ describe('a play asked from outside of another book after playback stopped', () 
     rate: 1,
     playing: true,
   };
+  const refS: BookRef = { connectionId: 'c1', libraryId: 2, path: 'S' };
+  const refB: BookRef = { connectionId: 'c1', libraryId: 2, path: 'B' };
 
-  /** B adopted paused (at `at`, else its second file, 30 s), then stopped (`error`); the
-   * engine asked to play S, still loading; S's adoption under way, its book still being read.
-   * Returns the read's answer. `reread`: the car sync's read of the engine as it lands.
-   * `heard`: the place of the engine's unnamed `loading` report before the adoption began
-   * (B's own unless a test says S's). */
-  async function askedForS(
-    at: { trackIndex: number; position: number } = { trackIndex: 1, position: 30 },
-    reread?: () => Promise<ReturnType<typeof loadedB> | null>,
-    heard: { trackIndex: number; position: number } = at,
-  ): Promise<() => Promise<boolean>> {
-    useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
-    await usePlayer.getState().adoptLoaded(loadedB({ playing: false, ...at }));
-    const { snapshot } = usePlayer.getState();
-    usePlayer.setState({ snapshot: { ...snapshot, state: 'error' } });
-    jest.clearAllMocks();
-    playAsked?.();
-    pushSnapshot(snap('loading', heard.trackIndex, heard.position));
+  /** The item and chapter fetches wait: each answers when its function in the list is called. */
+  function heldFetches(): (() => void)[] {
     const answers: (() => void)[] = [];
     mockFetchQuery.mockImplementation(
       (opts: unknown) =>
@@ -2045,6 +2032,28 @@ describe('a play asked from outside of another book after playback stopped', () 
           answers.push(() => resolve(key[0] === 'item' ? book : chapters));
         }),
     );
+    return answers;
+  }
+
+  /** B adopted paused (at `at`, else its second file, 30 s), then stopped (`error`); the
+   * engine asked to play from outside, B loading for it, then S in its place, still loading (its
+   * reports name S from there); S's adoption under way, its book still being read. Returns the
+   * read's answer. `reread`: the car sync's read of the engine as it lands. */
+  async function askedForS(
+    at: { trackIndex: number; position: number } = { trackIndex: 1, position: 30 },
+    reread?: () => Promise<ReturnType<typeof loadedB> | null>,
+  ): Promise<() => Promise<boolean>> {
+    useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
+    await usePlayer.getState().adoptLoaded(loadedB({ playing: false, ...at }));
+    const { snapshot } = usePlayer.getState();
+    usePlayer.setState({ snapshot: { ...snapshot, state: 'error' } });
+    jest.clearAllMocks();
+    playAsked?.();
+    engineBook = refB;
+    pushSnapshot(snap('loading', at.trackIndex, at.position));
+    engineBook = refS;
+    pushSnapshot(snap('loading', 0, 5));
+    const answers = heldFetches();
     (mockSvc.getSnapshot as jest.Mock).mockReturnValueOnce(snap('loading', 0, 5));
     const adopting = usePlayer.getState().adoptLoaded(loadedS, reread);
     await flushMicrotasks();
@@ -2059,11 +2068,10 @@ describe('a play asked from outside of another book after playback stopped', () 
     mockFetchQuery.mockImplementation(async () => ({}));
   });
 
-  // FE-ANDROID-4 (c): an older binary names no book. The app's Pause during the adoption ended
-  // the followed play, and S's paused report was then taken, and saved, as B's place.
-  it("never takes an unnamed report as the store's book's after a Pause during the adoption", async () => {
+  // The app's Pause during the adoption ends the followed play: S's paused report is still
+  // none of B's place.
+  it("never takes a report as the store's book's after a Pause during the adoption", async () => {
     const read = await askedForS();
-    expect(engineBook).toBeNull();
     await usePlayer.getState().toggle();
     await flushMicrotasks();
     expect(mockSvc.pause).toHaveBeenCalledTimes(1);
@@ -2084,10 +2092,12 @@ describe('a play asked from outside of another book after playback stopped', () 
     expect(savedPaths()).not.toContain('B');
   });
 
-  // An unnamed move and speed of the engine after that Pause are S's too, as its reports are:
-  // never B's move or speed, and a move of B's is never asked of the engine (it would move S).
-  it("holds an unnamed move and speed of the engine as the adopted book's after a Pause", async () => {
+  // A Cast receiver's queue has no name until the route rebuilt it, after the adoption: its
+  // move and speed are S's too, never B's, and a move of B's is never asked of it (it would
+  // move S).
+  it("holds a receiver's unnamed move and speed as the adopted book's after a Pause", async () => {
     const read = await askedForS();
+    engineBook = null;
     await usePlayer.getState().toggle();
     await flushMicrotasks();
     remoteMove?.(0, 60);
@@ -2108,10 +2118,9 @@ describe('a play asked from outside of another book after playback stopped', () 
     expect(usePlayer.getState().nowPlaying?.path).toBe('S');
   });
 
-  // A play press after that Pause reloads B, as with a report naming S: never a resume of
-  // the engine's S as B's press, and B's reports, naming none, are its own from that load on
+  // A play press after that Pause reloads B, never a resume of the engine's S as B's press
   // (S's adoption gives up), so its play is heard and the watchdog leaves it.
-  it("reloads the store's book on a play press after a Pause, its unnamed reports its own", async () => {
+  it("reloads the store's book on a play press after a Pause", async () => {
     const read = await askedForS(undefined, async () => loadedB({}));
     await usePlayer.getState().toggle();
     await flushMicrotasks();
@@ -2120,6 +2129,7 @@ describe('a play asked from outside of another book after playback stopped', () 
     await flushMicrotasks();
     expect(mockSvc.load).toHaveBeenCalledTimes(1);
     expect(mockSvc.play).toHaveBeenCalledTimes(1);
+    engineBook = refB;
     pushSnapshot(snap('playing', 1, 31));
     await flushMicrotasks();
     expect(usePlayer.getState()).toMatchObject({
@@ -2155,7 +2165,7 @@ describe('a play asked from outside of another book after playback stopped', () 
   });
 
   // An adoption that gives up once another landed meanwhile leaves no hold on the book that
-  // one adopted: the engine holds that book, and its unnamed reports are its own.
+  // one adopted: the engine holds that book, and its reports are its own.
   it('holds nothing of a book adopted while an earlier adoption was under way', async () => {
     const answers: (() => void)[] = [];
     mockFetchQuery.mockImplementation(
@@ -2177,8 +2187,7 @@ describe('a play asked from outside of another book after playback stopped', () 
   });
 
   // The car sync's read of the engine can answer before that reload lands in it, still naming
-  // S: the adoption gives up all the same, as the engine holds B once the load lands (taken, S
-  // would be the store's book with B's unnamed reports saved as its place).
+  // S: the adoption gives up all the same, as the engine holds B once the load lands.
   it("gives up once the store's book is reloaded, though its read still named the engine's", async () => {
     const read = await askedForS(undefined, async () => loadedS);
     await usePlayer.getState().toggle();
@@ -2187,6 +2196,7 @@ describe('a play asked from outside of another book after playback stopped', () 
     await flushMicrotasks();
     expect(mockSvc.load).toHaveBeenCalledTimes(1);
     expect(await read()).toBe(false);
+    engineBook = refB;
     pushSnapshot(snap('playing', 1, 31));
     await flushMicrotasks();
     expect(usePlayer.getState()).toMatchObject({
@@ -2195,10 +2205,9 @@ describe('a play asked from outside of another book after playback stopped', () 
     });
   });
 
-  // FE-ANDROID-5: the adoption gave up (the engine read again holds nothing it names) with the
-  // play still followed, and the app's Pause in the watchdog's grace ended that play: the
-  // engine's unnamed reports, still S's, were then taken, and saved, as B's place.
-  it("holds an unnamed other book's reports after its adoption gave up and a Pause", async () => {
+  // FE-ANDROID-5: the adoption gave up with the play still followed, and the app's Pause in the
+  // watchdog's grace ended that play: the engine's reports, still S's, are none of B's.
+  it("holds the other book's reports after its adoption gave up and a Pause", async () => {
     const read = await askedForS(undefined, async () => null);
     expect(await read()).toBe(false);
     expect(usePlayer.getState().nowPlaying?.path).toBe('B');
@@ -2223,9 +2232,6 @@ describe('a play asked from outside of another book after playback stopped', () 
       trackIndex: 1,
       position: 30,
     });
-    // A stop saves nothing of S as B's either.
-    await usePlayer.getState().stop();
-    expectNothingSaved();
   });
 
   // The listener's own move of B during that hold is B's, saved; never asked of the engine,
@@ -2242,165 +2248,27 @@ describe('a play asked from outside of another book after playback stopped', () 
     expect(savedPaths()).toEqual(['B']);
   });
 
-  // That hold ends once a report names a book again (the store's own here): its reports are
-  // B's from there, saved as such.
+  // That hold ends once a report names the store's book.
   it('takes the reports again once one names the store’s book after that hold', async () => {
     const read = await askedForS(undefined, async () => null);
     expect(await read()).toBe(false);
     await usePlayer.getState().toggle();
     await flushMicrotasks();
-    engineBook = { connectionId: 'c1', libraryId: 2, path: 'B' };
+    engineBook = refB;
     pushSnapshot(snap('paused', 1, 40));
     expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 1, position: 40 });
-    engineBook = null;
-    pushSnapshot(snap('paused', 1, 41));
-    expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 1, position: 41 });
-  });
-
-  // Also when that report names the other book: a later one that names none (a queue loaded
-  // without a book, a Cast receiver) is not held for it again.
-  it('holds no unnamed report again after one named the other book during that hold', async () => {
-    const read = await askedForS(undefined, async () => null);
-    expect(await read()).toBe(false);
-    await usePlayer.getState().toggle();
-    await flushMicrotasks();
-    engineBook = { connectionId: 'c1', libraryId: 2, path: 'S' };
-    pushSnapshot(snap('playing', 1, 80));
-    expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 1, position: 30 });
-    engineBook = null;
-    pushSnapshot(snap('paused', 1, 41));
-    expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 1, position: 41 });
-  });
-
-  // And once the store loads its own book (a play press reloads it): its unnamed reports are
-  // its own, its play heard.
-  it("takes the store's book's unnamed reports once a play press reloaded it after that hold", async () => {
-    const read = await askedForS(undefined, async () => null);
-    expect(await read()).toBe(false);
-    await usePlayer.getState().toggle();
-    await flushMicrotasks();
-    jest.clearAllMocks();
-    await usePlayer.getState().toggle();
-    await flushMicrotasks();
-    expect(mockSvc.load).toHaveBeenCalledTimes(1);
-    pushSnapshot(snap('playing', 1, 31));
-    await flushMicrotasks();
-    expect(usePlayer.getState()).toMatchObject({
-      nowPlaying: { path: 'B' },
-      snapshot: { state: 'playing', trackIndex: 1, position: 31 },
-    });
-  });
-
-  // The engine's unnamed `loading` report of S, heard before S's adoption began, was taken as
-  // B's place. B stands where it was when the play was asked from the moment the adoption
-  // begins: the listener's speed change, which lifts the hold on B's saves, saved S's place
-  // as B's, during the adoption and after a Pause in the watchdog's grace alike (a place past
-  // B's own: one well before it the resume floor refused, the speed going unsaved).
-  it("saves the store's book where it stood on a speed change after a Pause, never the other book's place", async () => {
-    const read = await askedForS(undefined, async () => null, { trackIndex: 1, position: 80 });
-    expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 1, position: 30 });
-    expect(await read()).toBe(false);
-    await usePlayer.getState().toggle();
-    await flushMicrotasks();
-    expect(usePlayer.getState().snapshot).toMatchObject({
-      state: 'paused',
-      trackIndex: 1,
-      position: 30,
-    });
-    expectNothingSaved();
-    await usePlayer.getState().setRate(2);
-    await flushMicrotasks();
-    expect(savedPaths()).toEqual(['B']);
-    expect(mockSaveProgress.mock.calls[0][1]).toMatchObject({ path: 'B', position: 130 });
-  });
-
-  it("saves the store's book where it stood on a speed change during the adoption", async () => {
-    const read = await askedForS(undefined, undefined, { trackIndex: 1, position: 80 });
-    await usePlayer.getState().setRate(2);
-    await flushMicrotasks();
-    expect(savedPaths()).toEqual(['B']);
-    expect(mockSaveProgress.mock.calls[0][1]).toMatchObject({ path: 'B', position: 130 });
-    expect(await read()).toBe(true);
-  });
-
-  // A play press after that Pause reloads B where it stood, never at S's place.
-  it("reloads the store's book where it stood on a play press after a Pause", async () => {
-    const read = await askedForS(undefined, async () => null, { trackIndex: 1, position: 80 });
-    expect(await read()).toBe(false);
-    await usePlayer.getState().toggle();
-    await flushMicrotasks();
-    jest.clearAllMocks();
-    await usePlayer.getState().toggle();
-    await flushMicrotasks();
-    expect(mockSvc.load).toHaveBeenCalledTimes(1);
-    expect((mockSvc.load as jest.Mock).mock.calls[0].slice(1, 3)).toEqual([1, 30]);
-  });
-
-  // The sleep timer stops whatever plays (FE-ANDROID-4): the other book's play is known from
-  // its held reports though they name none, so the timer counts down on it (`onOtherBookPlays`)
-  // and the store's `pause` reaches the engine while the store's book shows paused.
-  it("knows an unnamed other book plays during that hold, and the store's pause stops it", async () => {
-    const read = await askedForS(undefined, async () => null);
-    expect(await read()).toBe(false);
-    await usePlayer.getState().toggle();
-    await flushMicrotasks();
-    pushSnapshot(snap('paused', 0, 80));
-    expect(engineOtherBookPlays()).toBe(false);
-    const told = jest.fn();
-    const off = onOtherBookPlays(told);
-    try {
-      jest.clearAllMocks();
-      // The car plays S on.
-      pushSnapshot(snap('playing', 0, 81));
-      expect(engineOtherBookPlays()).toBe(true);
-      expect(told).toHaveBeenCalledTimes(1);
-      // A buffer of a book heard playing is still its play.
-      pushSnapshot(snap('loading', 0, 82));
-      expect(engineOtherBookPlays()).toBe(true);
-      expect(told).toHaveBeenCalledTimes(1);
-      expect(usePlayer.getState().snapshot).toMatchObject({ state: 'paused', position: 30 });
-      await usePlayer.getState().pause();
-      expect(mockSvc.pause).toHaveBeenCalledTimes(1);
-      pushSnapshot(snap('paused', 0, 82));
-      expect(engineOtherBookPlays()).toBe(false);
-      expect(told).toHaveBeenCalledTimes(2);
-      // The shake in the timer's grace plays that book again, never a reload of B.
-      expect(await resumeOtherBook()).toBe(true);
-      expect(mockSvc.play).toHaveBeenCalledTimes(1);
-      expect(mockSvc.load).not.toHaveBeenCalled();
-      expectNothingSaved();
-    } finally {
-      off();
-    }
-  });
-
-  // Nothing of it once the hold is over (a play press reloaded B): B's own unnamed play is
-  // the store's book's, not another's.
-  it("reads no other book's play once the store's book was reloaded after that hold", async () => {
-    const read = await askedForS(undefined, async () => null);
-    expect(await read()).toBe(false);
-    await usePlayer.getState().toggle();
-    await flushMicrotasks();
-    pushSnapshot(snap('playing', 0, 81));
-    expect(engineOtherBookPlays()).toBe(true);
-    await usePlayer.getState().toggle();
-    await flushMicrotasks();
-    expect(engineOtherBookPlays()).toBe(false);
-    pushSnapshot(snap('playing', 1, 31));
-    expect(engineOtherBookPlays()).toBe(false);
-    expect(await resumeOtherBook()).toBe(false);
   });
 
   // The route switch loads B back into the phone's engine by itself (the book could not be
-  // cast, a session ended): the engine is B's from that load, and its reports, naming none,
-  // were held as S's for good, B's place never saved again.
-  it("takes the store's book's unnamed reports once the route switch loaded it during that hold", async () => {
+  // cast, a session ended): the engine is B's from that load.
+  it("takes the store's book's reports once the route switch loaded it during that hold", async () => {
     const read = await askedForS(undefined, async () => null);
     expect(await read()).toBe(false);
     await usePlayer.getState().toggle();
     await flushMicrotasks();
     ownLoad?.(1, 30, Promise.resolve(), usePlayer.getState().nowPlaying!);
     await flushMicrotasks();
+    engineBook = refB;
     pushSnapshot(snap('paused', 1, 30));
     pushSnapshot(snap('playing', 1, 31));
     await flushMicrotasks();
@@ -2433,97 +2301,39 @@ describe('a play asked from outside of another book after playback stopped', () 
     expect(loadedPlace?.()).toBeNull();
   });
 
-  /** The item and chapter fetches wait: each answers when its function in the list is called. */
-  function heldFetches(): (() => void)[] {
-    const answers: (() => void)[] = [];
-    mockFetchQuery.mockImplementation(
-      (opts: unknown) =>
-        new Promise((resolve) => {
-          const key = (opts as { queryKey: unknown[] }).queryKey;
-          answers.push(() => resolve(key[0] === 'item' ? book : chapters));
-        }),
-    );
-    return answers;
-  }
-
-  /** B adopted paused at (1, 30); the engine asked to play from outside (no error, so no play
-   * followed) and its unnamed report at `heard` taken; S's adoption then begins and
-   * gives up (the engine read again names nothing). Returns once it gave up. */
-  async function askedForSWhilePaused(heard: {
-    trackIndex: number;
-    position: number;
-    state?: PlaybackState;
-  }) {
-    useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
-    await usePlayer.getState().adoptLoaded(loadedB({ playing: false }));
-    jest.clearAllMocks();
-    playAsked?.();
-    pushSnapshot(snap(heard.state ?? 'loading', heard.trackIndex, heard.position));
-    const answers = heldFetches();
-    const adopting = usePlayer.getState().adoptLoaded(loadedS, async () => null);
-    await flushMicrotasks();
-    // From the moment the adoption begins, B stands where it was.
-    const during = usePlayer.getState().snapshot;
-    for (const answer of answers) answer();
-    expect(await adopting).toBe(false);
-    return during;
-  }
-
-  // FE-ANDROID-5: B stood paused (not stopped in error), so the play asked from outside was not
-  // followed and left no place to stand B at: S's unnamed report, taken as B's before its
-  // adoption began, stayed B's place, and a speed change saved it as B's.
-  it("stands a paused store's book where it was when another book's adoption begins", async () => {
-    const during = await askedForSWhilePaused({ trackIndex: 1, position: 80 });
-    expect(during).toMatchObject({ trackIndex: 1, position: 30 });
-    expect(usePlayer.getState()).toMatchObject({
-      nowPlaying: { path: 'B' },
-      snapshot: { trackIndex: 1, position: 30 },
-    });
-    await usePlayer.getState().setRate(2);
-    await flushMicrotasks();
-    expect(savedPaths()).toEqual(['B']);
-    expect(mockSaveProgress.mock.calls[0][1]).toMatchObject({ path: 'B', position: 130 });
-  });
-
-  it.each(['ready', 'playing'] as const)(
-    'restores the paused book when the car reports %s without naming its book before adoption',
-    async (state) => {
-      const during = await askedForSWhilePaused({ trackIndex: 1, position: 80, state });
-      expect(during).toMatchObject({ state: 'paused', trackIndex: 1, position: 30 });
-      expect(usePlayer.getState().snapshot).toMatchObject({
-        state: 'paused',
-        trackIndex: 1,
-        position: 30,
-      });
+  // fe#458: a play asked from outside while B stood paused kept where B stood until a report
+  // naming B said it played. B heard in reports that named none (the engine's queue carries no
+  // load tag either: the service's own) left that mark standing, and a later adoption of
+  // another book put B back at the old place.
+  it.each([
+    ['named', refB],
+    ['unnamed', null],
+  ])(
+    "keeps the place a paused store's book played to before another book's adoption (%s reports)",
+    async (_, named) => {
+      useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
+      await usePlayer.getState().adoptLoaded(loadedB({ playing: false }));
+      engineBook = named;
+      playAsked?.();
+      pushSnapshot(snap('loading', 1, 30));
+      pushSnapshot(snap('playing', 1, 31));
+      pushSnapshot(snap('playing', 1, 60));
+      pushSnapshot(snap('paused', 1, 60));
+      await flushMicrotasks();
+      const answers = heldFetches();
+      const adopting = usePlayer.getState().adoptLoaded(loadedS, async () => null);
+      await flushMicrotasks();
+      expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 1, position: 60 });
+      for (const answer of answers) answer();
+      expect(await adopting).toBe(false);
+      expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 1, position: 60 });
     },
   );
 
-  // Not once the store's book played from that ask (the lock screen's play of B itself): its
-  // place is its own from there, and a later adoption of another book leaves it.
-  it("keeps the place a paused store's book played to before another book's adoption", async () => {
-    useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
-    await usePlayer.getState().adoptLoaded(loadedB({ playing: false }));
-    playAsked?.();
-    pushSnapshot(snap('loading', 1, 30));
-    pushSnapshot(snap('playing', 1, 31));
-    engineBook = { connectionId: 'c1', libraryId: 2, path: 'B' };
-    pushSnapshot(snap('playing', 1, 60));
-    engineBook = null;
-    pushSnapshot(snap('paused', 1, 60));
-    await flushMicrotasks();
-    expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 1, position: 60 });
-    const answers = heldFetches();
-    const adopting = usePlayer.getState().adoptLoaded(loadedS, async () => null);
-    await flushMicrotasks();
-    expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 1, position: 60 });
-    for (const answer of answers) answer();
-    expect(await adopting).toBe(false);
-  });
-
   // FE-ANDROID-5: the store's book had faulted (its engine ran off the asked file) when the car
-  // played S, whose reports name none. The fault's check ran before the hold, so S's play was
-  // paused again and B reloaded over it. The hold wins, during the adoption and once it gave up.
-  it("neither pauses nor reloads over an unnamed other book while the store's book is faulted", async () => {
+  // played S. The fault's check never runs for S's reports, which would pause S again and reload
+  // B over it: the hold wins, during the adoption and once it gave up.
+  it("neither pauses nor reloads over another book while the store's book is faulted", async () => {
     useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
     await usePlayer.getState().playBook('c1', 2, twoFileBook, twoFileChapters, 50);
     await flushMicrotasks();
@@ -2537,6 +2347,7 @@ describe('a play asked from outside of another book after playback stopped', () 
     await flushMicrotasks();
     jest.clearAllMocks();
     // The car plays S; its adoption is under way.
+    engineBook = refS;
     const answers = heldFetches();
     playAsked?.();
     const adopting = usePlayer.getState().adoptLoaded(loadedS, async () => null);
@@ -2559,8 +2370,8 @@ describe('a play asked from outside of another book after playback stopped', () 
   });
 
   // An adoption that began after the store's own start asked for its load (so not marked
-  // `ownLoad`) gives up, and the engine is the start's book from that load: its unnamed
-  // reports are that book's, never held as the other book's.
+  // `ownLoad`) gives up, and the engine is the start's book from that load: its reports are
+  // that book's.
   it("holds nothing after an adoption that gave up while the store's own load was out", async () => {
     useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
     let land!: () => void;
@@ -2695,12 +2506,16 @@ describe('a play asked from outside of another book after playback stopped', () 
       usePlayer.setState({ snapshot: { ...snapshot, state: 'error' } });
       jest.clearAllMocks();
       playAsked?.();
-      // The engine holds S by now, at a place further on than B's (file 2, 30 s).
+      // B rewound as it was asked to play, then S in its place, further on than B's.
+      engineBook = refB;
+      pushSnapshot(snap('loading', 1, 25));
+      engineBook = refS;
       pushSnapshot(snap('loading', 1, 80));
       // S is read, and the engine holds yet another book by then: nothing is adopted.
       const other = async () => ({ ...loadedS, path: 'Other' });
       expect(await usePlayer.getState().adoptLoaded(loadedS, other)).toBe(false);
       // That book plays: it is not the store's book's play.
+      engineBook = { ...refS, path: 'Other' };
       pushSnapshot(snap('playing', 1, 81));
       await flushMicrotasks();
       expect(usePlayer.getState().snapshot.state).toBe('loading');
@@ -2854,7 +2669,7 @@ describe("a report of another book than the store's", () => {
     }
   });
 
-  it('is taken as before once a report names no book (an older binary)', async () => {
+  it('ends with a report that names no book off Android (a Cast receiver, the web)', async () => {
     useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
     await usePlayer.getState().adoptLoaded(loadedB({ playing: false }));
     engineBook = refS;

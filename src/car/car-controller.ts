@@ -80,7 +80,6 @@ import {
   engineOtherBook,
   followsOutsidePlay,
   onOtherBookReported,
-  pendingBookConfirmation,
   selectBookKey,
   selectBookPosition,
   selectIsPlaying,
@@ -1442,7 +1441,6 @@ function checkLoadedBook(gaveWay?: BookRef): Promise<void> {
       await bootstrapPlayback();
       const asked = usePlayer.getState();
       if (asked.loadingBook) return;
-      const confirm = pendingBookConfirmation();
       const loaded = await carNative.getLoadedBook();
       if (!loaded) return;
       // Another person's book (a play spec of an older snapshot that native started with no
@@ -1458,12 +1456,8 @@ function checkLoadedBook(gaveWay?: BookRef): Promise<void> {
         return;
       }
       const named = !!player.nowPlaying && contentKeyOf(player.nowPlaying) === contentKeyOf(loaded);
-      if (named && (!gaveWay || contentKeyOf(gaveWay) === contentKeyOf(loaded))) {
-        // The store's own book: a hold of its unnamed reports that waits for this read takes
-        // the read's place (`pendingBookConfirmation`), unless the engine plays the book in
-        // another file order, adopted below.
-        if (confirm?.(loaded) !== 'adopt') return;
-      }
+      // The store's own book: nothing to adopt.
+      if (named && (!gaveWay || contentKeyOf(gaveWay) === contentKeyOf(loaded))) return;
       // Read again once the book's source is read (the engine plays on meanwhile).
       if (await player.adoptLoaded(loaded, () => carNative.getLoadedBook())) {
         request(true);
@@ -1522,10 +1516,10 @@ type PlayerState = ReturnType<typeof usePlayer.getState>;
  * watchdog when it takes longer than its grace to start. The store's own changes ask nothing:
  * its book switch (a new `nowPlaying`), its load (`loadingBook` set, or just cleared), its
  * stop or finish (no book), a pause or a stall, its own Retry or play after playback stopped
- * (the same `error` to `loading` turn, with no play followed from outside). An engine whose
- * reports name their book (`reportedBook`) tells of another book's changes apart, the store
- * holding none of them (`onOtherBookReported`); the changes here are then its own book's
- * (another queue of it), or any book's from an older binary, whose reports name none.
+ * (the same `error` to `loading` turn, with no play followed from outside). Another book's
+ * changes are told apart, by the name its reports carry (`reportedBook`), the store holding
+ * none of them (`onOtherBookReported`); the changes here are its own book's (another queue
+ * of it).
  */
 function mayBeServiceChange(s: PlayerState, prev: PlayerState): boolean {
   if (Platform.OS !== 'android' || !s.nowPlaying || s.nowPlaying !== prev.nowPlaying) return false;
