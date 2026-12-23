@@ -131,12 +131,44 @@ class AudiobookPlayerTest {
   @Test fun anIdleResumptionNeedsNoStopAndAnAbsorbedSetDoesNothing() {
     val engine = Engine()
     val player = AudiobookPlayer(engine.player, Hooks)
-    player.absorbIdenticalSet = true
+    player.absorbedQueue = engine.queue
     player.setMediaItems(engine.queue.toMutableList(), 0, 0L)
     assertTrue(engine.calls.isEmpty())
     engine.items = 0
     engine.state = Player.STATE_IDLE
+    player.absorbedQueue = null
     player.setMediaItems(engine.queue.toMutableList(), 0, 0L)
     assertEquals(listOf("set"), engine.calls)
+  }
+
+  // fe#458: Media3 sets the queue a car play was answered with a moment later. The app's load of
+  // another book can come first: it goes in, and the older set never puts the old book back.
+  @Test fun aLoadBeforeTheAbsorbedSetStands() {
+    val engine = Engine()
+    val player = AudiobookPlayer(engine.player, Hooks)
+    val answered = engine.queue
+    player.absorbedQueue = answered
+    val next = mutableListOf(MediaItem.Builder().setMediaId("next").build())
+    player.setMediaItems(next, 0, 7000L)
+    assertEquals(next, engine.queue)
+    player.setMediaItems(answered.toMutableList(), 0, 0L)
+    assertEquals(next, engine.queue)
+  }
+
+  // The same book loaded again has the same ids under a new tag. Skipped, the engine would keep
+  // the old tag, and JS would drop every report of it as a superseded load's.
+  @Test fun theAppsReloadOfTheSameBookIsNeverAbsorbed() {
+    val engine = Engine()
+    val reloaded = MediaItem.Builder().setMediaId("old").build()
+    val tags = java.util.IdentityHashMap<MediaItem, Double>()
+    tags[engine.queue[0]] = 1.0
+    tags[reloaded] = 2.0
+    val player = AudiobookPlayer(engine.player, Hooks) { tags[it] }
+    val answered = engine.queue
+    player.absorbedQueue = answered
+    player.setMediaItems(mutableListOf(reloaded), 0, 7000L)
+    assertSame(reloaded, engine.queue[0])
+    player.setMediaItems(answered.toMutableList(), 0, 0L)
+    assertSame(reloaded, engine.queue[0])
   }
 }

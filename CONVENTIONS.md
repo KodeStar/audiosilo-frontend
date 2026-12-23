@@ -2994,9 +2994,9 @@ media GETs only.
   at the seek discontinuity its own call reported (`MoveLandings`); a seek the controller
   never reported within a second rejects, as a refused one does, and so does one that threw
   (logged, never rethrown on the main thread) or one made while the controller is not
-  connected (`ERR_NO_CONTROLLER`), so a press that fires a move
-  and forgets it (`void seekBook(...)`) wraps it in `quietly` (`src/lib/quietly.ts`) instead,
-  leaving no unhandled rejection. No old-binary fallback: the
+  connected (`ERR_NO_CONTROLLER`; a `load` then too, `connectedOrRefuse`), so a press that
+  fires a move and forgets it (`void seekBook(...)`) wraps it in `quietly`
+  (`src/lib/quietly.ts`) instead, leaving no unhandled rejection. No old-binary fallback: the
   app has no `expo-updates`, so a JS bundle only ever runs on the binary it shipped with, and a
   native change to how a call settles needs no feature marker), and a call that
   rejects withdraws it, a fault it called off standing again (`calledOff`: one record for the
@@ -4222,7 +4222,11 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
   spec **only when no JS runtime exists** (with JS running, JS may hold another book as
   `nowPlaying`, and swapping the engine under it would save one book's place as another's);
   anything else emits `onCarPlayRequest` and completes with the module's next `load` (10 s, then
-  `labels.unavailable`). Voice ("play X on AudioSilo") goes through `playFromSearch`; there is
+  `labels.unavailable`). A play answered with the queue the player already holds makes Media3 set
+  that queue again: that one set is skipped (`AudiobookPlayer.absorbedQueue`), told by the queue
+  the answer held (its item ids and load tag), never by what the player holds by then, so a
+  `load` that comes first (another book, or the same one under a new tag) goes in and stays
+  (fe#458). Voice ("play X on AudioSilo") goes through `playFromSearch`; there is
   no search button. `ResumptionReceiver` refuses to start the foreground service when nothing
   is resumable (one that doesn't reach `startForeground` within seconds crashes the app,
   `ForegroundServiceDidNotStartInTimeException`); a media button start that does go ahead goes

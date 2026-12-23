@@ -54,7 +54,12 @@ interface AudiobookPlayerHooks {
  *    does. The service tells the app (`PlayerEventSink.playerFailed`) and the car (a
  *    non-fatal session error, in the listener's language) itself.
  */
-class AudiobookPlayer(player: Player, private val hooks: AudiobookPlayerHooks) : ForwardingPlayer(player) {
+class AudiobookPlayer(
+  player: Player,
+  private val hooks: AudiobookPlayerHooks,
+  /** An item's load tag ([MediaItems.loadOf]); the JVM tests, whose Bundles are stubs, give their own. */
+  private val loadOf: (MediaItem) -> Double? = MediaItems::loadOf,
+) : ForwardingPlayer(player) {
   private var pausedAt: Long = 0L
 
   /** Nesting depth of seek calls (seekForward calls seekTo): only the outermost reports. */
@@ -68,11 +73,14 @@ class AudiobookPlayer(player: Player, private val hooks: AudiobookPlayerHooks) :
   private var forcedRemote: Boolean? = null
 
   /**
-   * Set by the service just before it completes a car play request with the queue the app's
-   * JS already loaded: Media3 then sets that same queue again, which would rebuild the
-   * playlist and rebuffer from scratch. The next identical set is skipped instead.
+   * The queue the service is about to answer a car play (or a resumption) with: the one the
+   * player holds. Media3 then sets that same queue again, which would rebuild the playlist and
+   * rebuffer from scratch, so a set of it is skipped while this stands. Told by this queue,
+   * never by what the player holds when the set comes: a load of the app's in between (another
+   * book, or this one again, which carries a new load tag) goes in, and Media3's older set never
+   * replaces it.
    */
-  var absorbIdenticalSet = false
+  var absorbedQueue: List<MediaItem>? = null
 
   /** The engine failed: idle with an error and a queue still loaded. Shown to controllers as
    * stopped, ready to play again (see the class doc). */
@@ -168,20 +176,15 @@ class AudiobookPlayer(player: Player, private val hooks: AudiobookPlayerHooks) :
   }
 
   override fun setMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long) {
-    if (absorbIdenticalSet) {
-      absorbIdenticalSet = false
-      if (sameQueue(mediaItems)) return
-    }
+    if (absorbedQueue?.let { sameQueue(it, mediaItems) } == true) return
     replaceQueue(mediaItems) { super.setMediaItems(mediaItems, startIndex, startPositionMs) }
   }
 
   override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) {
-    absorbIdenticalSet = false
     replaceQueue(mediaItems) { super.setMediaItems(mediaItems, resetPosition) }
   }
 
   override fun setMediaItems(mediaItems: MutableList<MediaItem>) {
-    absorbIdenticalSet = false
     replaceQueue(mediaItems) { super.setMediaItems(mediaItems) }
   }
 
@@ -238,11 +241,10 @@ class AudiobookPlayer(player: Player, private val hooks: AudiobookPlayerHooks) :
     if (remote) hooks.onRemoteMove()
   }
 
-  private fun sameQueue(items: List<MediaItem>): Boolean {
-    if (items.size != mediaItemCount) return false
-    for (i in items.indices) if (items[i].mediaId != getMediaItemAt(i).mediaId) return false
-    return true
-  }
+  /** The same items of the same load: a book loaded again has the same ids, under a new tag. */
+  private fun sameQueue(a: List<MediaItem>, b: List<MediaItem>): Boolean =
+    a.size == b.size &&
+      a.indices.all { a[it].mediaId == b[it].mediaId && loadOf(a[it]) == loadOf(b[it]) }
 
   /** The playlist (queue) title the car shows above the chapter list: the book's title. */
   private fun updatePlaylistTitle() {
