@@ -6,9 +6,9 @@ import { CAST_REJOIN_KEY, CAST_SENDER_KEY, isRecord } from '@/lib/storage-keys';
 import type { CastMediaStatus } from './types';
 
 /**
- * Android's Cast rejoin (fe#593, fe#352 A4): the SDK neither resumes a session after the app's
- * process was ended mid-cast nor keeps one through a Wi-Fi drop (it ends it), while the TV plays
- * on. So the app keeps its own record of the session it casts to (the device, the person, when)
+ * Android's Cast rejoin (fe#593, fe#352 A4): the SDK's resume of a session after the app's
+ * process was ended mid-cast can stall for good (it says it resumes, and never connects), and it
+ * keeps no session through a Wi-Fi drop (it ends it), while the TV plays on. So the app keeps its own record of the session it casts to (the device, the person, when)
  * and joins that device's running receiver again by itself (`startCastSync`): at a cold start
  * while the record is younger than a cast token's life, and after a Wi-Fi drop once the Wi-Fi is
  * back (or at once, when the network ends the session after the Wi-Fi came back), within
@@ -73,10 +73,15 @@ export function rejoinDue(record: RejoinRecord, now: number): boolean {
  * Did the network end the session (an `ended` event's error, the Android SDK's status code
  * name: `CastStatusCodes.getStatusCodeString`)? Only then is the record kept for a rejoin. No
  * error is an end the app or the listener asked for (`CASTING_STOPPED`, which the library
- * reports as none); any other error ends the session for good.
+ * reports as none); any other error ends the session for good. A Wi-Fi drop on the Pixel came
+ * as an unnamed code, "Cast session status code 2155" (TV run 2026-12-23), and Google Home's
+ * Stop casting as "Cast controller status code 2055", an end for good.
  */
 export function isNetworkEnd(error: string | undefined): boolean {
-  return !!error && /NETWORK_ERROR|TIMEOUT|DISCONNECTED|INTERRUPTED/i.test(error);
+  return (
+    !!error &&
+    /NETWORK_ERROR|TIMEOUT|DISCONNECTED|INTERRUPTED|\bsession status code 2155\b/i.test(error)
+  );
 }
 
 /**

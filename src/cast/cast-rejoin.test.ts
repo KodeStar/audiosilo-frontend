@@ -65,6 +65,16 @@ describe('the Cast rejoin record', () => {
     expect(isNetworkEnd('CANCELED')).toBe(false);
   });
 
+  it("takes the Pixel's Wi-Fi drop code as a network end, Google Home's stop as for good", () => {
+    // The strings the TV run logged (2026-12-23): `svc wifi disable`, then Google Home's Stop.
+    expect(isNetworkEnd('Cast session status code 2155')).toBe(true);
+    expect(isNetworkEnd('Cast controller status code 2055')).toBe(false);
+    // Only that code: a neighbour, or the same number in another range, is not one.
+    expect(isNetworkEnd('Cast session status code 21550')).toBe(false);
+    expect(isNetworkEnd('Cast session status code 2156')).toBe(false);
+    expect(isNetworkEnd('Cast controller status code 2155')).toBe(false);
+  });
+
   it('takes back only media this install sent, of the same person, that is not idle', () => {
     const book = { connectionId: 'srv.1', libraryId: 2, path: 'A' };
     const playing = { playerState: 'playing' as const, position: 1, rate: 1, book, sender: 'me' };
