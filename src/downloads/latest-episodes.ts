@@ -37,10 +37,9 @@ export type FollowedEpisodes = {
 export type EpisodePlace = 'new' | 'started' | 'finished';
 
 /** One show's episodes to keep, newest first, finished ones among them. */
-export type ShowLatest = { show: FollowedEpisodes; latest: AheadBook[] };
+type ShowLatest = { show: FollowedEpisodes; latest: AheadBook[] };
 
-/** A show's newest `count` episodes. `kept`: the content keys of this rule's downloads that
- * are on the device. */
+/** A show's newest `count` episodes. `kept`: the content keys of `latestByShow`. */
 function latestOf(show: FollowedEpisodes, count: number, kept: ReadonlySet<string>): AheadBook[] {
   const { connectionId, libraryId } = show;
   const out: AheadBook[] = [];
@@ -62,11 +61,16 @@ function latestOf(show: FollowedEpisodes, count: number, kept: ReadonlySet<strin
   return out;
 }
 
+/** Each show's newest `count` episodes, given the device's downloads (`entries`): this rule's
+ * own that are here go on counting. */
 export function latestByShow(
   shows: readonly FollowedEpisodes[],
   count: number,
-  kept: ReadonlySet<string>,
+  entries: readonly DownloadEntry[],
 ): ShowLatest[] {
+  const kept = new Set(
+    entries.filter((e) => e.origin === 'episodes' && e.status === 'downloaded').map(contentKeyOf),
+  );
   return shows.map((show) => ({ show, latest: latestOf(show, count, kept) }));
 }
 

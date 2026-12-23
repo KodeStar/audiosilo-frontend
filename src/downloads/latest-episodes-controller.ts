@@ -6,6 +6,7 @@ import {
   allProgressQuery,
   fetchFailFast,
   isAllProgressKey,
+  isFollowedShowsKey,
   latestEpisodesQuery,
   librariesQuery,
   myPodcastsQuery,
@@ -18,14 +19,15 @@ import { contentKey, contentKeyOf } from '@/lib/content-key';
 import { isPodcastLibrary } from '@/lib/library-kind';
 import { mapLimit } from '@/lib/map-limit';
 import { onNetworkChange } from '@/lib/network';
+import { isInProgress } from '@/lib/progress-view';
 import { sharedStart } from '@/lib/shared-start';
 import { readLocalPlaces, resumeLookupOf } from '@/playback/progress-sync';
-import { usePlayer } from '@/playback/store';
+import { selectBookKey, usePlayer } from '@/playback/store';
 import { activeProfile, profileConnectionIds, useProfiles } from '@/stores/profiles';
 import { useSession } from '@/stores/session';
 import { useSettings } from '@/stores/settings';
 
-import type { KeepAheadSlot, KeepAheadStatus } from './keep-ahead';
+import type { KeepAheadStatus } from './keep-ahead';
 import {
   type EpisodePlace,
   type FollowedEpisodes,
@@ -39,7 +41,6 @@ import {
   networkGate,
   onRegistryChange,
   planLoop,
-  type PlanView,
   registrySignature,
 } from './plan-runner';
 import { useDownloads } from './store';
@@ -59,7 +60,7 @@ import { useDownloads } from './store';
  * arms no timer; with automatic downloads on Never it rests too. It polls nothing: it plans
  * when something it reads changed, and when the app comes back in front.
  */
-export const useLatestEpisodes = create<PlanView>()(() => ({ status: 'off', slots: [] }));
+export const useLatestEpisodes = create<{ status: KeepAheadStatus }>()(() => ({ status: 'off' }));
 
 /** How many shows' lists are read at once from one server. */
 const LISTS_AT_ONCE = 3;
@@ -130,8 +131,8 @@ async function placesIn(read: readonly Followed[]): Promise<(key: string) => Epi
     if (known.has(key)) return;
     const place = resumeLookupOf(rows.get(key) ?? null, local, cid, libraryId, path);
     if (place.kind !== 'progress') return;
-    const { finished, position } = place.progress;
-    known.set(key, finished ? 'finished' : position > 0 ? 'started' : 'new');
+    const { progress } = place;
+    known.set(key, progress.finished ? 'finished' : isInProgress(progress) ? 'started' : 'new');
   };
   for (const { connectionId, shows } of read) {
     for (const show of shows)
@@ -145,15 +146,13 @@ async function placesIn(read: readonly Followed[]): Promise<(key: string) => Epi
 
 /** Whether the player holds this episode (it may have started since the places were read). */
 function isLoaded(key: string): boolean {
-  const np = usePlayer.getState().nowPlaying;
-  return !!np && contentKeyOf(np) === key;
+  return selectBookKey(usePlayer.getState()) === key;
 }
 
 /** Plan once and act on it. Never throws: what can't be read is left as it is. */
 export async function runLatestEpisodes(active = () => true): Promise<void> {
   const count = useSettings.getState().keepEpisodes;
-  const publish = (status: KeepAheadStatus, slots: KeepAheadSlot[] = []) =>
-    useLatestEpisodes.setState({ status, slots });
+  const publish = (status: KeepAheadStatus) => useLatestEpisodes.setState({ status });
 
   if (count === 0) return publish('off');
   const { supported, hydrated } = useDownloads.getState();
@@ -174,16 +173,10 @@ export async function runLatestEpisodes(active = () => true): Promise<void> {
     );
     const read = answers.filter((a): a is Followed => a !== null);
     const placeOf = await placesIn(read);
-    if (!current()) return;
-    const kept = new Set(
-      Object.entries(useDownloads.getState().entries)
-        .filter(([, e]) => e.origin === 'episodes' && e.status === 'downloaded')
-        .map(([key]) => key),
-    );
     const shows = latestByShow(
       read.flatMap((r) => r.shows),
       count,
-      kept,
+      Object.values(useDownloads.getState().entries),
     );
     const plan = await carryOutPlan({
       count,
@@ -232,8 +225,8 @@ const finishedCount = (rows: unknown): number =>
  * Plan whenever an input changes: the two settings, the person listening, the downloads
  * registry, the followed shows or an episode list read again, an item finished, the network
  * (native: Wi-Fi coming back), and the app coming back in front. All but the settings are
- * watched only while it is on. Returns a teardown. Not started by the car's stack: a car
- * session starts what it needs to play.
+ * watched only while it is on. Returns a teardown. Not started by the car's
+ * stack: a car session starts what it needs to play.
  */
 export const startLatestEpisodes = sharedStart(runLatestEpisodesController);
 
@@ -257,7 +250,7 @@ function runLatestEpisodesController(): () => void {
       queryClient.getQueryCache().subscribe((event) => {
         if (event.type !== 'updated' || event.action.type !== 'success') return;
         const key = event.query.queryKey;
-        if (key[0] === 'myPodcasts' || key[0] === 'podcastEpisodes') schedule();
+        if (isFollowedShowsKey(key)) schedule();
         else if (isAllProgressKey(key)) {
           const n = finishedCount(event.query.state.data);
           const before = finished.get(event.query.queryHash);
@@ -274,18 +267,17 @@ function runLatestEpisodesController(): () => void {
 
   /** The settings changed (or were read): watch and plan, or rest. */
   const follow = () => {
+    watchInputs();
     if (on()) schedule();
     else {
       cancel();
-      useLatestEpisodes.setState({ status: 'off', slots: [] });
+      useLatestEpisodes.setState({ status: 'off' });
     }
   };
-  watchInputs();
   let last = settingsSignature();
-  const unsubscribe = useSettings.subscribe((s, prev) => {
+  const unsubscribe = useSettings.subscribe(() => {
     if (settingsSignature() === last) return;
     last = settingsSignature();
-    if (s.keepEpisodes > 0 !== prev.keepEpisodes > 0) watchInputs();
     follow();
   });
   follow();

@@ -27,7 +27,7 @@ export type KeepEpisodes = 0 | 1 | 3 | 5;
 export const KEEP_EPISODES_CHOICES: readonly KeepEpisodes[] = [0, 1, 3, 5];
 
 /** A stored value read back as a valid choice: anything that isn't one is off. */
-export function toKeepEpisodes(value: unknown): KeepEpisodes {
+function toKeepEpisodes(value: unknown): KeepEpisodes {
   return KEEP_EPISODES_CHOICES.includes(value as KeepEpisodes) ? (value as KeepEpisodes) : 0;
 }
 

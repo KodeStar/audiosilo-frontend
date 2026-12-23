@@ -204,6 +204,11 @@ export {
 /** Whether a query key is a connection's Up next queue (`qk.queue`). */
 export const isQueueKey = (key: readonly unknown[]): boolean => key[0] === 'queue';
 
+/** Whether a query key is what a connection's listener follows (`qk.myPodcasts`), or a list
+ * of a show's episodes (`qk.podcastEpisodes`, `qk.latestEpisodes`). */
+export const isFollowedShowsKey = (key: readonly unknown[]): boolean =>
+  key[0] === 'myPodcasts' || key[0] === 'podcastEpisodes';
+
 /** Whether a query key is a connection's whole progress list (`qk.allProgress`). */
 export const isAllProgressKey = (key: readonly unknown[]): boolean =>
   key[0] === 'progress' && key[1] === 'all';

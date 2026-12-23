@@ -31,7 +31,6 @@ import {
   networkGate,
   onRegistryChange,
   planLoop,
-  type PlanView,
   registrySignature,
 } from './plan-runner';
 import { useDownloads } from './store';
@@ -58,7 +57,12 @@ import { useDownloads } from './store';
  */
 
 /** What the Downloads page shows about keeping books ready. */
-export const useKeepAhead = create<PlanView>()(() => ({ status: 'off', slots: [] }));
+type KeepAheadView = {
+  status: KeepAheadStatus;
+  slots: KeepAheadSlot[];
+};
+
+export const useKeepAhead = create<KeepAheadView>()(() => ({ status: 'off', slots: [] }));
 
 type Current = { connectionId: string; libraryId: number; path: string };
 

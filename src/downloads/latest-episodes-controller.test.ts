@@ -1,7 +1,8 @@
 import { QueryClient } from '@tanstack/react-query';
 
-import type { Book, PodcastEpisode, PodcastShow, Progress } from '@/api/types';
+import type { Book, PodcastEpisode, Progress } from '@/api/types';
 import type { DownloadEntry } from '@/downloads/types';
+import { episodeBook, podcastEpisode, podcastShow } from '@/testing/podcast-fixtures';
 
 // The controller's collaborators, faked: two servers whose clients answer from `servers`
 // below, the person listening, the player, and a downloads store that records what was
@@ -33,7 +34,9 @@ jest.mock('@/lib/app-activity', () => ({
 }));
 let mockLoaded: { connectionId: string; libraryId: number; path: string } | null = null;
 jest.mock('@/playback/store', () => ({
-  usePlayer: { getState: () => ({ nowPlaying: mockLoaded }) },
+  usePlayer: { getState: () => ({}) },
+  selectBookKey: () =>
+    mockLoaded && `${mockLoaded.connectionId}:${mockLoaded.libraryId}:${mockLoaded.path}`,
 }));
 let mockPeople = { hydrated: true, kids: false, ids: ['c1', 'c2'] };
 const mockPeopleListeners = new Set<() => void>();
@@ -98,27 +101,19 @@ import { useSettings } from '@/stores/settings';
 const GB = 1024 ** 3;
 
 const ep = (n: number, over: Partial<PodcastEpisode> = {}) =>
-  ({
+  podcastEpisode({
     path: `Show/${n}.mp3`,
     title: `Episode ${n}`,
     published: `2026-12-0${n}T00:00:00Z`,
-    duration: 1800,
-    episode_type: 'full',
-    downloaded: true,
     size: 1024 ** 2,
-    removed: false,
     ...over,
-  }) as PodcastEpisode;
+  });
 
 const item = (path: string) =>
-  ({
-    library_id: 7,
-    rel_path: path,
-    title: path,
-    size: 1024 ** 2,
-    duration: 1800,
-    episode: { show_path: 'Show', published: null, downloaded: true },
-  }) as Book;
+  episodeBook(
+    { library_id: 7, rel_path: path, title: path, size: 1024 ** 2 },
+    { show_path: 'Show', published: null, downloaded: true },
+  );
 
 type Server = {
   podcasts: boolean;
@@ -142,7 +137,7 @@ function clientOf(cid: string) {
     ),
     myPodcasts: jest.fn(
       answer((s) => ({
-        shows: s.shows.map((path) => ({ library_id: 7, path }) as PodcastShow),
+        shows: s.shows.map((path) => podcastShow({ library_id: 7, path })),
         requests: [],
       })),
     ),
@@ -167,7 +162,7 @@ const entry = (cid: string, path: string, over: Partial<DownloadEntry> = {}) => 
     origin: 'episodes',
     bytes: 1,
     totalBytes: 1,
-    manifest: { book: { ...item(path) } },
+    manifest: { book: item(path) },
     ...over,
   } as unknown as DownloadEntry,
 });
@@ -247,6 +242,8 @@ describe('runLatestEpisodes', () => {
     mockPeople.hydrated = true;
     useDownloads.setState({ supported: false });
     await runLatestEpisodes();
+    useDownloads.setState({ supported: true, hydrated: false });
+    await runLatestEpisodes();
     expect(requests()).toBe(0);
   });
 
@@ -277,6 +274,30 @@ describe('runLatestEpisodes', () => {
     mockLoaded = { connectionId: 'c1', libraryId: 7, path: 'Show/2.mp3' };
     await runLatestEpisodes();
     expect(pruned()).toEqual(['c1:Show/0.mp3']);
+  });
+
+  // Removing one takes a while: what changed meanwhile counts for the next.
+  it('asks again before each one it removes', async () => {
+    const held = () =>
+      setEntries(
+        entry('c1', 'Show/3.mp3'),
+        entry('c1', 'Show/2.mp3'),
+        entry('c1', 'Show/1.mp3'),
+        entry('c1', 'Show/0.mp3'),
+      );
+    held();
+    prune.mockImplementationOnce(async () => {
+      mockLoaded = { connectionId: 'c1', libraryId: 7, path: 'Show/1.mp3' };
+    });
+    await runLatestEpisodes();
+    expect(pruned()).toEqual(['c1:Show/2.mp3', 'c1:Show/0.mp3']);
+
+    prune.mockClear();
+    mockLoaded = null;
+    held();
+    prune.mockImplementationOnce(async () => useSettings.setState({ keepEpisodes: 5 }));
+    await runLatestEpisodes();
+    expect(pruned()).toEqual(['c1:Show/2.mp3']);
   });
 
   it('removes a finished one, and those of a show no longer followed', async () => {
@@ -331,19 +352,28 @@ describe('runLatestEpisodes', () => {
 
   // The app coming back in front marks every answer stale: a glance at the phone must not
   // read every show again, but a list the show's page read since may know more.
-  it('reads a list again only once it is old, or a newer list of the show is there', async () => {
-    await runLatestEpisodes();
-    expect(clients.c1.podcastEpisodes).toHaveBeenCalledTimes(1);
-    await (queryClient as QueryClient).invalidateQueries();
-    await runLatestEpisodes();
-    expect(clients.c1.podcastEpisodes).toHaveBeenCalledTimes(1);
-    (queryClient as QueryClient).setQueryData(
-      qk.podcastEpisodes('c1', 7, 'Show', 'newest'),
-      { pages: [], pageParams: [] },
-      { updatedAt: Date.now() + 1000 },
-    );
-    await runLatestEpisodes();
-    expect(clients.c1.podcastEpisodes).toHaveBeenCalledTimes(2);
+  it('reads a list again only once it is old, or a newer one of the show is there', async () => {
+    const qc = queryClient as QueryClient;
+    const start = Date.now();
+    const now = jest.spyOn(Date, 'now');
+    /** How often the list was read by a plan made `minutes` after the start. */
+    const readsAt = async (minutes: number) => {
+      now.mockReturnValue(start + minutes * 60_000);
+      await runLatestEpisodes();
+      return clients.c1.podcastEpisodes.mock.calls.length;
+    };
+    const home = (...episodes: PodcastEpisode[]) =>
+      qc.setQueryData(qk.latestEpisodes('c1', 7, 'Show', 5), { episodes, next_cursor: null });
+    try {
+      expect(await readsAt(0)).toBe(1);
+      await qc.invalidateQueries();
+      expect(await readsAt(1)).toBe(1);
+      home(ep(4), ep(3));
+      expect(await readsAt(2)).toBe(2);
+      expect(await readsAt(2 + 5)).toBe(3);
+    } finally {
+      now.mockRestore();
+    }
   });
 });
 
@@ -367,26 +397,27 @@ describe('startLatestEpisodes', () => {
     expect(mockAppListeners.size + mockNetworkListeners.size + mockPeopleListeners.size).toBe(0);
     await settle();
     expect(requests()).toBe(0);
-    // Another setting is not its business.
-    useSettings.setState({ skipForward: 45 });
-    expect(jest.getTimerCount()).toBe(0);
   });
 
-  it('starts when it is turned on, and stops watching when it is turned off', async () => {
-    useSettings.setState({ keepEpisodes: 0 });
-    stop = startLatestEpisodes();
-    useSettings.setState({ keepEpisodes: 1 });
-    await settle();
-    expect(queued()).toEqual(['c1:Show/3.mp3:episodes']);
-    setEntries(entry('c1', 'Show/3.mp3'), entry('c1', 'Show/2.mp3'));
-    useSettings.setState({ keepEpisodes: 0 });
-    expect(jest.getTimerCount()).toBe(0);
-    expect(mockAppListeners.size + mockNetworkListeners.size + mockPeopleListeners.size).toBe(0);
-    await settle();
-    // Turning it off removes nothing.
-    expect(pruned()).toEqual([]);
-    expect(useLatestEpisodes.getState().status).toBe('off');
-  });
+  it.each([['it is', { keepEpisodes: 0 }]] as const)(
+    'starts when it is turned on, and rests once %s turned off',
+    async (_what, off) => {
+      useSettings.setState(off);
+      stop = startLatestEpisodes();
+      expect(jest.getTimerCount()).toBe(0);
+      useSettings.setState({ keepEpisodes: 1, autoDownloadNext: 'wifi' });
+      await settle();
+      expect(queued()).toEqual(['c1:Show/3.mp3:episodes']);
+      setEntries(entry('c1', 'Show/3.mp3'), entry('c1', 'Show/2.mp3'));
+      useSettings.setState(off);
+      expect(jest.getTimerCount()).toBe(0);
+      expect(mockAppListeners.size + mockNetworkListeners.size + mockPeopleListeners.size).toBe(0);
+      await settle();
+      // Turning it off removes nothing.
+      expect(pruned()).toEqual([]);
+      expect(useLatestEpisodes.getState().status).toBe('off');
+    },
+  );
 
   it('comes to rest: with nothing changing it asks nothing more', async () => {
     stop = startLatestEpisodes();
@@ -397,9 +428,12 @@ describe('startLatestEpisodes', () => {
     await jest.advanceTimersByTimeAsync(10 * 60_000);
     expect(requests()).toBe(before);
     expect(jest.getTimerCount()).toBe(0);
+    // Another setting is not its business.
+    useSettings.setState({ skipForward: 45 });
+    expect(jest.getTimerCount()).toBe(0);
   });
 
-  it('plans again on a new episode, a finish, Wi-Fi and the app in front', async () => {
+  it('plans again when something it reads changes, and with the app in front', async () => {
     stop = startLatestEpisodes();
     await settle();
     setEntries(entry('c1', 'Show/3.mp3'));
@@ -413,6 +447,8 @@ describe('startLatestEpisodes', () => {
       return estimate.mock.calls.length > 0;
     };
     expect(await planned(() => qc.setQueryData(qk.myPodcasts('c1'), (d: unknown) => d))).toBe(true);
+    const list = qk.latestEpisodes('c1', 7, 'Show', 20);
+    expect(await planned(() => qc.setQueryData(list, (d: unknown) => d))).toBe(true);
     // The progress list, read again as something plays, is no change; a finish is.
     const row = { library_id: 7, path: 'Show/3.mp3', position: 60 };
     const places = (finished: boolean) => () =>
@@ -422,5 +458,12 @@ describe('startLatestEpisodes', () => {
     expect(await planned(() => mockNetworkListeners.forEach((fn) => fn()))).toBe(true);
     expect(await planned(() => mockAppListeners.forEach((fn) => fn(true)))).toBe(false);
     expect(await planned(() => mockAppListeners.forEach((fn) => fn(false)))).toBe(true);
+    const listening = (ids: string[]) => () => {
+      mockPeople = { ...mockPeople, ids };
+      mockPeopleListeners.forEach((fn) => fn());
+    };
+    expect(await planned(listening(['c1', 'c2']))).toBe(false);
+    expect(await planned(listening(['c1']))).toBe(true);
+    expect(await planned(() => setEntries(entry('c1', 'Show/3.mp3')))).toBe(true);
   });
 });

@@ -27,12 +27,6 @@ import type { DownloadOrigin, DownloadOutcome, DownloadStatus } from './types';
  * reserve, a download the store turned away) live here once.
  */
 
-/** What a planner is doing right now, for its status line. */
-export type PlanView = {
-  status: KeepAheadStatus;
-  slots: KeepAheadSlot[];
-};
-
 /** Wait this long after anything changes before planning: skimming through books or
  * tapping the setting several times plans once, and the book just started is queued
  * first. */

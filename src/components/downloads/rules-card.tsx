@@ -15,8 +15,6 @@ import {
   KEEP_EPISODES_CHOICES,
   useSettings,
   type AutoDownloadMode,
-  type KeepAhead,
-  type KeepEpisodes,
 } from '@/stores/settings';
 
 /** A setting of how many to keep downloaded, Off first, as one segmented control. */
@@ -61,7 +59,7 @@ export function KeepAheadControl({ grow, className }: { grow?: boolean; classNam
   const keepAhead = useSettings((s) => s.keepAhead);
   const setKeepAhead = useSettings((s) => s.setKeepAhead);
   return (
-    <CountControl<KeepAhead>
+    <CountControl
       choices={KEEP_AHEAD_CHOICES}
       value={keepAhead}
       onChange={setKeepAhead}
@@ -79,7 +77,7 @@ export function KeepEpisodesControl({ grow }: { grow?: boolean }) {
   const keepEpisodes = useSettings((s) => s.keepEpisodes);
   const setKeepEpisodes = useSettings((s) => s.setKeepEpisodes);
   return (
-    <CountControl<KeepEpisodes>
+    <CountControl
       choices={KEEP_EPISODES_CHOICES}
       value={keepEpisodes}
       onChange={setKeepEpisodes}
@@ -129,15 +127,12 @@ const STATUS_KEY = {
   unavailable: 'downloads.rules.keepAheadStatus.unavailable',
 } as const satisfies Record<KeepAheadStatus, string | null>;
 
-/** The same for the latest episodes (the rule's own lines are the books'). */
+/** The same for the latest episodes. The lines not listed read the same as the books'. */
 const EPISODES_STATUS_KEY = {
-  off: null,
+  ...STATUS_KEY,
   idle: 'downloads.rules.keepEpisodesStatus.idle',
-  never: STATUS_KEY.never,
   working: 'downloads.rules.keepEpisodesStatus.working',
   ready: 'downloads.rules.keepEpisodesStatus.ready',
-  waiting: STATUS_KEY.waiting,
-  'no-space': STATUS_KEY['no-space'],
   failed: 'downloads.rules.keepEpisodesStatus.failed',
   declined: 'downloads.rules.keepEpisodesStatus.declined',
   unavailable: 'downloads.rules.keepEpisodesStatus.unavailable',

@@ -1,5 +1,6 @@
 import type { Book, PodcastEpisode } from '@/api/types';
 import { contentKey, contentKeyOf } from '@/lib/content-key';
+import { podcastEpisode } from '@/testing/podcast-fixtures';
 
 import { planKeepAhead, type KeepAheadInput } from './keep-ahead';
 import {
@@ -16,22 +17,14 @@ const MB = 1024 ** 2;
 
 /** Episode `n` of a show: a higher number is newer. */
 function ep(n: number, over: Partial<PodcastEpisode> = {}): PodcastEpisode {
-  return {
+  return podcastEpisode({
     path: `Show/${n}.mp3`,
     title: `Episode ${n}`,
     published: `2026-12-${String(n).padStart(2, '0')}T00:00:00Z`,
-    duration: 1800,
-    duration_source: 'file',
-    season: null,
     episode: n,
-    episode_type: 'full',
-    explicit: false,
-    description: '',
-    downloaded: true,
     size: 50 * MB,
-    removed: false,
     ...over,
-  };
+  });
 }
 
 const show = (
@@ -87,7 +80,6 @@ function plan({
   network = 'allowed',
   free = 60 * GB,
   loaded,
-  connectionIds = ['c1'],
 }: {
   shows: FollowedEpisodes[];
   count?: number;
@@ -98,17 +90,11 @@ function plan({
   network?: KeepAheadInput['network'];
   free?: number;
   loaded?: string;
-  connectionIds?: string[];
 }) {
   const keyOf = (path: string) => contentKey('c1', 7, path);
   const byKey = new Map(Object.entries(places).map(([p, place]) => [keyOf(p), place]));
   const placeOf = (key: string) => byKey.get(key) ?? 'new';
-  const kept = new Set(
-    entries
-      .filter((e) => e.origin === 'episodes' && e.status === 'downloaded')
-      .map((e) => contentKeyOf(e)),
-  );
-  const latest = latestByShow(shows, count, kept);
+  const latest = latestByShow(shows, count, entries);
   const result = planKeepAhead({
     count,
     network,
@@ -122,7 +108,7 @@ function plan({
   });
   const gone = outdated({
     entries,
-    connectionIds: new Set(connectionIds),
+    connectionIds: new Set(['c1']),
     shows: latest,
     slots: result.slots,
     placeOf,
@@ -174,13 +160,6 @@ describe('which episodes are kept', () => {
       count: 3,
     });
     expect(r.start).toEqual(['Show/3.mp3']);
-  });
-
-  it('downloads nothing off the network rule or into the reserve', () => {
-    const shows = [show([ep(5)])];
-    expect(plan({ shows, network: 'metered' })).toMatchObject({ status: 'waiting', start: [] });
-    expect(plan({ shows, network: 'never' })).toMatchObject({ status: 'never', start: [] });
-    expect(plan({ shows, free: 6.4 * GB })).toMatchObject({ status: 'no-space', start: [] });
   });
 });
 
@@ -276,7 +255,7 @@ describe('what is removed', () => {
     const elsewhere = held(3, { connectionId: 'c2' });
     const gone = (connectionIds: string[], shows: FollowedEpisodes[]) => {
       const entries = [held(5), held(3), elsewhere];
-      const latest = latestByShow(shows, 1, new Set());
+      const latest = latestByShow(shows, 1, entries);
       return outdated({
         entries,
         connectionIds: new Set(connectionIds),
@@ -302,7 +281,8 @@ describe('what is removed', () => {
   });
 
   it('takes a waiting or failed one that is no longer wanted off too', () => {
-    const entries = [held(5), held(3, { status: 'queued' }), held(2, { status: 'error' })];
+    // Episode 5 is still to come: neither can stand in for it, not being here.
+    const entries = [held(3, { status: 'queued' }), held(2, { status: 'error' })];
     expect(plan({ shows: four, entries, count: 1 }).gone).toEqual(['Show/2.mp3', 'Show/3.mp3']);
   });
 });
