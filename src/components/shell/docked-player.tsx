@@ -93,16 +93,20 @@ const BOOK_MIN = 640 - 2 * DOCK_PAD - 2 * DOCK_GAP - scaledTransportWidth('sm') 
 /** The book column's cover: the tablet's, and the desktop's. */
 const COVER = 48;
 const COVER_DESKTOP = 56;
-/** The book column's row, and the actions' (with the same side padding: a flex basis of 0
- * still counts padding, so unequal padding would make unequal side columns). Their padding
- * and gap are px, not rem: on the web a rem grows with the text, and at 4.5x the book's
- * chrome alone took 158 of a 608 row, leaving its title nothing beside a running sleep
- * pill (fe#305). An iPad's rem (14) never grew. */
-const BOOK_ROW = 'flex-row items-center gap-[12px] p-[6px]';
-const ACTIONS_ROW = 'flex-row items-center gap-1 px-[6px]';
-/** The book column's fixed part past its cover: `BOOK_ROW`'s padding and gap, and the
- * cover frame's hairline a side. */
-const BOOK_CHROME = 2 * 6 + 12 + 2;
+/** The book column's padding and gap, and the actions' side padding (the same: a flex
+ * basis of 0 still counts padding, so unequal padding would make unequal side columns).
+ * px in `style`, not rem classes: on the web a rem grows with the text, and at 4.5x the
+ * book's chrome alone took 158 of a 608 row, leaving its title nothing beside a running
+ * sleep pill (fe#305). An iPad's rem (14) never grew. One number each feeds both the
+ * layout and `BOOK_CHROME`. */
+const BOOK_PAD = 6;
+const BOOK_GAP = 12;
+const BOOK_ROW_STYLE = { padding: BOOK_PAD, gap: BOOK_GAP };
+const ACTIONS_PAD_STYLE = { paddingHorizontal: BOOK_PAD };
+const ACTIONS_ROW = 'flex-row items-center gap-1';
+/** The book column's fixed part past its cover: its padding and gap, and the cover
+ * frame's hairline a side (`CoverFrame`'s `border`). */
+const BOOK_CHROME = 2 * BOOK_PAD + BOOK_GAP + 2;
 /** What the book column keeps for its title beside a stacked dock's actions where it can:
  * `BOOK_MIN`'s share for it at the default size (54). */
 const BOOK_TITLE_MIN = BOOK_MIN - COVER - BOOK_CHROME;
@@ -439,6 +443,7 @@ function DockActionsProbe({
     <View
       testID={`dock-probe-${set}`}
       onLayout={(e) => onMeasure(set, e.nativeEvent.layout.width)}
+      style={ACTIONS_PAD_STYLE}
       className={cn(ACTIONS_ROW, 'self-start')}
     >
       {pills}
@@ -601,12 +606,12 @@ export function DockedPlayer() {
       onPress={openPlayer}
       accessibilityRole="button"
       accessibilityLabel={t('shell.openPlayer', { title })}
+      style={BOOK_ROW_STYLE}
       className={cn(
         // A side column: as wide as the actions' while they are equal (both flex
         // from nothing), and what the actions leave on a bar too narrow for that.
         SIDE_EQUAL,
-        BOOK_ROW,
-        'rounded-menu active:bg-accent',
+        'flex-row items-center rounded-menu active:bg-accent',
         Platform.select({ web: `cursor-pointer hover:bg-accent ${FOCUS_RING_CLASS}` }),
       )}
     >
@@ -647,7 +652,7 @@ export function DockedPlayer() {
       testID="dock-actions"
       // The other side column, its actions against the bar's end: equal to the book's,
       // or content-sized where an equal one would be too narrow (`centred`). Its side
-      // padding is the book's (`ACTIONS_ROW`). Content-sized, its width is bounded
+      // padding is the book's (`ACTIONS_PAD_STYLE`). Content-sized, its width is bounded
       // (`dockActionsBounds`): a steady transport beside it, and a row that never runs
       // past the bar or over the book once stacked.
       className={cn(
@@ -656,7 +661,10 @@ export function DockedPlayer() {
         stacked && 'flex-wrap',
         'justify-end',
       )}
-      style={dockActionsBounds(barWidth, sideWidths, { centred, stacked }, cover)}
+      style={{
+        ...ACTIONS_PAD_STYLE,
+        ...dockActionsBounds(barWidth, sideWidths, { centred, stacked }, cover),
+      }}
     >
       {allActions ? <SpeedPill /> : null}
       <View testID="dock-sleep">

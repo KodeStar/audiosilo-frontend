@@ -128,6 +128,14 @@ async function renderAt(width: number) {
   });
 }
 
+/** The actions column's bounds (`dockActionsBounds`): its style less the side padding it
+ * always has. */
+function actionsBounds() {
+  const { paddingHorizontal, ...bounds } = screen.getByTestId('dock-actions').props.style;
+  expect(paddingHorizontal).toBe(6);
+  return bounds;
+}
+
 /** Lay out the hidden probe's three rows: the actions column measured (`DockActionsProbe`),
  * at its narrowest the widest sleep pill alone (`pill`). */
 async function measureSides(all: number, tablet: number, pill = 140) {
@@ -355,13 +363,14 @@ describe('dockLayout with the measured actions column (fe#256)', () => {
   });
 });
 
+/** Measured on the web at 4.5x (a 72 px root): the tablet set and the widest sleep pill
+ * ("Keep going", 479.5) with the row's 6 a side. */
+const WEB_45 = { tablet: 727.5, pill: 491.5 };
+
 describe('dockActionsBounds', () => {
   // The bar's row is the width less its 16 padding a side. Stacked, the book keeps its
   // cover (48), its padding, gap and frame (26) and 54 for its title where it can.
   const stacked = { centred: false, stacked: true };
-  /** Measured on the web at 4.5x (a 72 px root): the tablet set and the widest sleep pill
-   * ("Keep going", 479.5) with the row's 6 a side. */
-  const WEB_45 = { tablet: 727.5, pill: 491.5 };
 
   it('keeps the tablet floor beside the transport and none on equal columns', () => {
     const sides = { tablet: 236, pill: 140 };
@@ -452,7 +461,7 @@ describe('DockedPlayer', () => {
     ] as const) {
       await act(async () => useSleepTimer.setState(state as never));
       expect(screen.getByTestId('dock-actions').props.className).toContain('shrink-0 basis-auto');
-      floors.push(screen.getByTestId('dock-actions').props.style);
+      floors.push(actionsBounds());
     }
     expect(floors).toEqual([{ minWidth: 236 }, { minWidth: 236 }, { minWidth: 236 }]);
   });
@@ -548,24 +557,22 @@ describe('DockedPlayer', () => {
     mockLayout = 'tablet';
     try {
       await setFontScale(4.5);
-      // Measured on the web at 4.5x: the tablet set's 727.5, the widest pill's 491.5.
       for (const [width, bounds] of [
         [640, { maxWidth: 491.5 }],
         [731, { maxWidth: 571 }],
         [800, { maxWidth: 640 }],
       ] as const) {
         await renderAt(width);
-        await measureSides(1400, 727.5, 491.5);
+        await measureSides(1400, WEB_45.tablet, WEB_45.pill);
         for (const state of [
           { phase: 'idle', remaining: null, label: null },
           { phase: 'running', remaining: 36_300, label: null },
         ] as const) {
           await act(async () => useSleepTimer.setState(state as never));
           expect(screen.getByTestId('dock-row').props.className).not.toContain('flex-row');
-          const actions = screen.getByTestId('dock-actions');
           // The same whether a timer runs or not: from the widest pill, not the one showing.
-          expect(actions.props.style).toEqual(bounds);
-          expect(actions.props.className).toContain('flex-wrap');
+          expect(actionsBounds()).toEqual(bounds);
+          expect(screen.getByTestId('dock-actions').props.className).toContain('flex-wrap');
         }
         await act(async () =>
           useSleepTimer.setState({ phase: 'idle', remaining: null, label: null }),
@@ -573,15 +580,14 @@ describe('DockedPlayer', () => {
       }
       // A pill wider than the cover leaves: the actions take the whole row, which wraps.
       await renderAt(640);
-      await measureSides(1400, 727.5, 560);
-      const actions = screen.getByTestId('dock-actions');
-      expect(actions.props.style).toEqual({ width: '100%' });
-      expect(actions.parent?.props.className).toContain('flex-wrap');
+      await measureSides(1400, WEB_45.tablet, 560);
+      expect(actionsBounds()).toEqual({ width: '100%' });
+      expect(screen.getByTestId('dock-actions').parent?.props.className).toContain('flex-wrap');
       // At 2x the tablet floor still fits beside the book: kept, a steady book column.
       await setFontScale(2);
       await renderAt(640);
       await measureSides(900, 374, 280);
-      expect(screen.getByTestId('dock-actions').props.style).toEqual({
+      expect(actionsBounds()).toEqual({
         minWidth: 374,
         maxWidth: 480,
       });
@@ -829,14 +835,14 @@ describe('DockedPlayer', () => {
       expect(screen.getByTestId(id).props.className).toContain('min-w-0');
     }
     // A basis of 0 still counts padding: the book's 6 a side is matched by the actions'.
-    expect(screen.getByTestId('dock-book').props.className).toContain('p-[6px]');
-    expect(screen.getByTestId('dock-actions').props.className).toContain('px-[6px]');
+    expect(screen.getByTestId('dock-book')).toHaveStyle({ padding: 6, gap: 12 });
+    expect(screen.getByTestId('dock-actions')).toHaveStyle({ paddingHorizontal: 6 });
     expect(screen.getByTestId('dock-row').props.style).toMatchObject({ paddingHorizontal: 16 });
     expect(screen.getByTestId('dock-row').props.style.paddingVertical).toBeUndefined();
     expect(screen.getByTestId('dock-centre').props.style).toMatchObject({ width: 456 });
     expect(screen.getByTestId('dock-centre').props.className).toContain('shrink-0');
     // Equal columns need no floor under the actions.
-    expect(screen.getByTestId('dock-actions').props.style).toBeUndefined();
+    expect(actionsBounds()).toEqual({});
   });
 
   it.each([640, 680, 711])(
