@@ -658,6 +658,13 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
     return Object.assign(driver, { rejoin });
   }
 
+  /** The store takes the receiver's book (`adoptLoaded`). */
+  const adoptsBook = () =>
+    mockAdopt.mockImplementation(async () => {
+      mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
+      return true;
+    });
+
   beforeEach(() => {
     forgetRouter();
     useCast.setState({ supported: null, status: 'off', deviceName: null });
@@ -670,10 +677,7 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
   it('joins the recorded device at launch and adopts the book the TV plays on', async () => {
     const { records, value } = memoryRecords(RECORD);
     const driver = rejoinDriver();
-    mockAdopt.mockImplementation(async () => {
-      mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
-      return true;
-    });
+    adoptsBook();
     const stop = startCastSync({
       driver,
       prepare: async () => ({ items: [] }),
@@ -989,10 +993,7 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
     try {
       const { records } = memoryRecords(RECORD);
       const driver = rejoinDriver();
-      mockAdopt.mockImplementation(async () => {
-        mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
-        return true;
-      });
+      adoptsBook();
       const stop = startCastSync({
         driver,
         prepare: async () => ({ items: [] }),
@@ -1052,10 +1053,7 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
     try {
       const { records, value } = memoryRecords(RECORD);
       const driver = rejoinDriver();
-      mockAdopt.mockImplementation(async () => {
-        mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
-        return true;
-      });
+      adoptsBook();
       const stop = startCastSync({
         driver,
         prepare: async () => ({ items: [] }),
@@ -1083,10 +1081,7 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
   it('leaves a rejoined session whose receiver queue could not be rebuilt', async () => {
     const { records, value } = memoryRecords(RECORD);
     const driver = rejoinDriver();
-    mockAdopt.mockImplementation(async () => {
-      mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
-      return true;
-    });
+    adoptsBook();
     const stop = startCastSync({
       driver,
       // No cast token (the server out of reach): the route never learns the receiver's queue.
@@ -1352,12 +1347,6 @@ describe('Android rejoin (fe#593, fe#352 A4)', () => {
         },
       };
     }
-
-    const adoptsBook = () =>
-      mockAdopt.mockImplementation(async () => {
-        mockPlayer.nowPlaying = { ...BOOK, queue: { tracks: [], chapterClips: [] } };
-        return true;
-      });
 
     it('leaves a resume that never connects and rejoins the device, the record kept', async () => {
       const rx = remote();

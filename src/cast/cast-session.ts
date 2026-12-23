@@ -99,8 +99,8 @@ async function adoptReceiverBook(
 ): Promise<Adoption> {
   const status = await readJoined(remote, wanted);
   if (status === undefined) return 'no answer';
-  const book = status?.book;
-  if (!status || !book || !holdsOurCast(status, { sender })) return 'not ours';
+  if (!status?.book || !holdsOurCast(status, { sender })) return 'not ours';
+  const book = status.book;
   if (router.castRoute() !== cast) return 'not adopted';
   const contentId = receiverContentId(status);
   const currentFile = castFilePath(contentId);
@@ -162,12 +162,12 @@ function markedRemote(remote: CastRemote, sender: string): CastRemote {
 const JOINED_READS = 4;
 const JOINED_READ_GAP_MS = 750;
 
-/** A status read of a receiver just joined, asked again while it gives no answer and the
- * session is still `wanted`. */
-async function readJoined(remote: CastRemote, wanted: () => boolean) {
+/** A status read of a receiver just joined, asked again (up to `reads` times) while it gives no
+ * answer and the session is still `wanted`. */
+async function readJoined(remote: CastRemote, wanted: () => boolean, reads = JOINED_READS) {
   for (let n = 1; ; n++) {
     const status = await remote.readStatus();
-    if (status !== undefined || n >= JOINED_READS || !wanted()) return status;
+    if (status !== undefined || n >= reads || !wanted()) return status;
     await new Promise<void>((resolve) => setTimeout(resolve, JOINED_READ_GAP_MS));
   }
 }
@@ -229,11 +229,11 @@ export function startCastSync(
   /** A rejoin's look put off while the app was in the background (why it was tried): looked
    * once the app is in the foreground again. */
   let deferredRejoin: string | null = null;
-  /** The SDK's session at launch, while the app waits for it to connect (`awaitResume`). */
-  let resuming: object | null = null;
-  /** A session left so the rejoin can join its device again (`leaveForRejoin`): its end keeps
-   * the record, and the rejoin looks once it came. */
-  let leftForRejoin: { timer?: ReturnType<typeof setTimeout> } | null = null;
+  /** The app waits for the SDK's session at launch to connect (`awaitResume`). */
+  let resuming = false;
+  /** A session was left so the rejoin can join its device again (`leaveForRejoin`): its end
+   * keeps the record, and the rejoin looks once it came, or when this timer fires first. */
+  let leftTimer: ReturnType<typeof setTimeout> | undefined;
   /** The timers of the latest `ending` (`ENDING_STALE_MS`) and rejoin asked for. */
   let endingTimer: ReturnType<typeof setTimeout> | undefined;
   let rejoinTimer: ReturnType<typeof setTimeout> | undefined;
@@ -241,7 +241,7 @@ export function startCastSync(
     () => {
       clearTimeout(endingTimer);
       clearTimeout(rejoinTimer);
-      clearTimeout(leftForRejoin?.timer);
+      clearTimeout(leftTimer);
     },
   ];
 
@@ -284,18 +284,20 @@ export function startCastSync(
    * which every later launch would try to resume again. */
   const leaveForRejoin = (line: string) => {
     castTrailLine(line);
-    clearTimeout(leftForRejoin?.timer);
-    const left: { timer?: ReturnType<typeof setTimeout> } = {};
-    left.timer = setTimeout(() => rejoinAfterLeft(left), LEFT_END_WAIT_MS);
-    leftForRejoin = left;
+    clearTimeout(leftTimer);
+    leftTimer = setTimeout(rejoinAfterLeft, LEFT_END_WAIT_MS);
     leave(true);
   };
 
+  /** No rejoin after a left session is due any more (or it looks now). */
+  const cancelLeft = () => {
+    clearTimeout(leftTimer);
+    leftTimer = undefined;
+  };
+
   /** The session `leaveForRejoin` left has ended (or no end came): the rejoin looks now. */
-  const rejoinAfterLeft = (left: NonNullable<typeof leftForRejoin>) => {
-    if (leftForRejoin !== left) return;
-    clearTimeout(left.timer);
-    leftForRejoin = null;
+  const rejoinAfterLeft = () => {
+    cancelLeft();
     void tryRejoin('launch');
   };
 
@@ -402,13 +404,13 @@ export function startCastSync(
                 remember(deviceId ?? joinedDevice);
                 return;
               }
-              const what = kind === 'rejoined' ? 'rejoin' : 'resume';
               if (kind === 'resumed' && adoption === 'no answer') {
                 // A session the SDK resumed whose receiver never answers is one it did not
                 // really connect (fe#593): left, and the device joined again by the app.
-                leaveForRejoin(`${what}: the receiver gave no status, session left`);
+                leaveForRejoin('resume: the receiver gave no status, session left');
                 return;
               }
+              const what = kind === 'rejoined' ? 'rejoin' : 'resume';
               // Nothing of ours there (another device's cast, another app's media, nothing), or a
               // book that could not be taken (another person's, gone from the server): left
               // playing there, the session left, so the app never says "Casting" with no book.
@@ -543,9 +545,8 @@ export function startCastSync(
       case 'starting':
         // A session the listener starts (the Cast dialog): the launch's wait for the SDK's
         // resume, and a rejoin after a session left, give way to it.
-        resuming = null;
-        clearTimeout(leftForRejoin?.timer);
-        leftForRejoin = null;
+        resuming = false;
+        cancelLeft();
         // An `ending` whose read is done and whose `ended` never came is no session's now.
         if (ending?.readDone) {
           endingDropped = ending.session;
@@ -563,12 +564,12 @@ export function startCastSync(
           (event.type === 'resumed' || rejoining.asked) &&
           (!event.deviceId || event.deviceId === rejoining.deviceId);
         rejoining = null;
-        resuming = null;
+        resuming = false;
         open(rejoined ? 'rejoined' : event.type, event);
         break;
       }
       case 'startFailed':
-        resuming = null;
+        resuming = false;
         generation++;
         useCast.setState({ status: 'off', deviceName: null });
         void records?.clear();
@@ -614,11 +615,8 @@ export function startCastSync(
         const router = currentRouter();
         // The end of a session left for the rejoin, or of the SDK's resume at launch that
         // never connected: the record stays, and the rejoin looks next (`rejoinAfterLeft`).
-        if (resuming) {
-          resuming = null;
-          leftForRejoin ??= {};
-        }
-        const left = leftForRejoin;
+        const left = resuming || leftTimer !== undefined;
+        resuming = false;
         const own = !ending || ending.generation === generation;
         // A connect that was still awaiting the router at `ending` took the route since: no
         // later session has begun (same generation), so that one is the session ending.
@@ -634,11 +632,11 @@ export function startCastSync(
         if (router && ended) void read.then(() => router.endCast(ended));
         if (own && records) {
           // The network ended it (Android ends a session the Wi-Fi drop took): joined again
-          // once the Wi-Fi is back. A session left for the rejoin keeps its record too. Any
-          // other end is for good.
+          // once the Wi-Fi is back. A session left for the rejoin keeps its record too (its
+          // rejoin looks next, below). Any other end is for good.
           castTrailLine(`session ended${event.error ? ` (${event.error})` : ''}`);
           if (left) {
-            // Kept: the rejoin looks for the device next (below).
+            // The record kept.
           } else if (isNetworkEnd(event.error)) {
             // The Wi-Fi can be back already (the SDK ends the session once its own reconnect
             // failed): no return of it is left to wait for, so the rejoin is tried now.
@@ -647,7 +645,7 @@ export function startCastSync(
             });
           } else void records.clear();
         }
-        if (left) rejoinAfterLeft(left);
+        if (left) rejoinAfterLeft();
         break;
       }
     }
@@ -678,33 +676,20 @@ export function startCastSync(
    * look). Said connecting meanwhile, never "Casting" with no book.
    */
   const awaitResume = async (running: ConnectedCast) => {
-    const wait = {};
-    resuming = wait;
+    resuming = true;
     useCast.setState({ status: 'connecting', deviceName: running.deviceName ?? null });
-    let late = false;
-    const timer = setTimeout(() => {
-      late = true;
-    }, SDK_RESUME_WAIT_MS);
-    cleanups.push(() => clearTimeout(timer));
+    const until = Date.now() + SDK_RESUME_WAIT_MS;
     // An event about the session (`resumed`, an end, a new start) takes over from the wait.
-    const waiting = () => resuming === wait && !stopped;
-    for (;;) {
-      const status = await running.remote.readStatus().catch(() => undefined);
-      if (!waiting()) break;
-      if (status !== undefined) {
-        resuming = null;
-        open('resumed', running);
-        break;
-      }
-      if (late) {
-        resuming = null;
-        leaveForRejoin(`launch: the SDK resume did not connect in ${SDK_RESUME_WAIT_MS} ms, left`);
-        break;
-      }
-      await new Promise<void>((resolve) => setTimeout(resolve, JOINED_READ_GAP_MS));
-      if (!waiting()) break;
-    }
-    clearTimeout(timer);
+    const waiting = () => resuming && !stopped;
+    const status = await readJoined(
+      running.remote,
+      () => waiting() && Date.now() < until,
+      Infinity,
+    );
+    if (!waiting()) return;
+    resuming = false;
+    if (status !== undefined) open('resumed', running);
+    else leaveForRejoin(`launch: the SDK resume did not connect in ${SDK_RESUME_WAIT_MS} ms, left`);
   };
 
   // Whether this device can cast, asked until it is known: a check with no answer in time (Play
