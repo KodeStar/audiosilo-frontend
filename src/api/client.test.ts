@@ -794,7 +794,14 @@ describe('ApiClient', () => {
   };
 
   // Each ChaptersSource passes through untouched.
-  it.each(['community', 'generated', 'id3_chap', 'edited'] as const)(
+  it.each([
+    'community',
+    'generated',
+    'id3_chap',
+    'podcast_chapters',
+    'show_notes',
+    'edited',
+  ] as const)(
     'passes chapters_source %s through on the chapters and item envelopes',
     async (source) => {
       const fetchMock = installFetch((url) => ({

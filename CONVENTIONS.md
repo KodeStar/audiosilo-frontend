@@ -1895,8 +1895,11 @@ narration; same rule), or a pen caption ("Chapters edited on this server") for
 applies to the files the book has now; a dormant edit, its files changed, sends the next
 source's chapters and caption; same rule), or a list caption ("Chapters from the episode file")
 for `chapters_source: "id3_chap"` (a podcast episode's own ID3 CHAP marks, Bridge Phase 2c-2;
-same rule). An episode never reads "edited": a podcast library offers no chapter edit (409
-`not_book_library`, server#471).
+same rule), a list caption ("Chapters from the show's chapter list") for
+`chapters_source: "podcast_chapters"` (the feed's `<podcast:chapters>` JSON, bridge#186; same
+rule), or a notes caption ("Chapters from the show notes") for `chapters_source: "show_notes"`
+(the timestamps in the episode's show notes, bridge#186; same rule). An episode never reads
+"edited": a podcast library offers no chapter edit (409 `not_book_library`, server#471).
 `knownChaptersSource` (`book-page-model.ts`) reads the answer's open
 `chapters_source` (an own-key lookup: a source this build does not know is none, so no
 caption); the tab keeps the rule that a caption goes only under real chapters, and one
@@ -6883,9 +6886,11 @@ is content-sized and never shrinks (`shrink-0 basis-auto`), never narrower than 
 set (`minWidth`, so the transport stays put as a timer starts, counts and pauses), the book column takes
 the squeeze and the transport sits off the centre; from 732 the columns are equal again. Stacked (the
 transport on its own row), the actions share their row with the book alone: `dockActionsBounds` caps
-them at the row less `BOOK_MIN` (`maxWidth`, `flex-wrap`: a 4.5x running sleep pill puts Up next and
-expand on a second line) and keeps the tablet floor only where it fits under that cap, so a 4.5x bar of
-640 to 800 never runs past its width and keeps the title in view while idle. Before its first layout the bar
+them at the row less the cover, the book's padding (`BOOK_CHROME`) and `BOOK_TITLE_MIN` (`maxWidth`,
+`flex-wrap`: a 4.5x running sleep pill puts Up next and expand on a second line), a cap never below
+the widest sleep pill (the probe's pill row), and keeps the tablet floor only where it fits under that
+cap, so a 4.5x bar of 640 to 800 never runs past its width (at 4.5x with a timer the title is very
+short, fe#707). Before its first layout the bar
 lays out for the window's width (`Dimensions`), never a guess by form factor: 1280 on a 1024 to 1143
 desktop drew every action for a frame and mounted the Cast button; a hidden bar forgets its width
 (and withdraws its edge), so it lays out for the window again when shown. The `UndoChip` floats above

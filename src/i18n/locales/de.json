@@ -1545,6 +1545,8 @@
       "community": "Kapitel aus der Community-Datenbank von AudioSilo",
       "generated": "Kapitel in der Erzählung auf diesem Server gefunden",
       "id3Chap": "Kapitel aus der Episodendatei",
+      "podcastChapters": "Kapitel aus der Kapitelliste der Sendung",
+      "showNotes": "Kapitel aus den Shownotes",
       "edited": "Kapitel auf diesem Server bearbeitet",
       "wholeEpisode": "Die ganze Folge",
       "partsTitleEpisode": "Diese Folge hat keine Kapitelmarken"

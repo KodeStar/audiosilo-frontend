@@ -547,10 +547,12 @@ export type GeneratedPart = 'characters' | 'recaps' | 'description';
 /** Where a book's chapters come from when they are not the files' own: a community
  * recording's list fitted onto its audio (from the metadata service), a Bridge's detection
  * in the narration of a chapterless book (Bridge Phase 1d), a podcast episode file's own
- * ID3 CHAP frames (Bridge Phase 2c-2), or the list an admin edited in the console
+ * ID3 CHAP frames (Bridge Phase 2c-2), its feed's `<podcast:chapters>` JSON or the
+ * timestamps in its show notes (bridge#186), or the list an admin edited in the console
  * (server#240). The wire field stays open: a newer server may send a source this build
  * does not know. */
-export type ChaptersSource = 'community' | 'generated' | 'id3_chap' | 'edited';
+export type ChaptersSource =
+  'community' | 'generated' | 'id3_chap' | 'podcast_chapters' | 'show_notes' | 'edited';
 
 export type Book = {
   id: number;

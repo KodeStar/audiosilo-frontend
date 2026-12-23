@@ -200,6 +200,8 @@ const KNOWN_CHAPTERS_SOURCES: Readonly<Record<ChaptersSource, true>> = {
   community: true,
   generated: true,
   id3_chap: true,
+  podcast_chapters: true,
+  show_notes: true,
   edited: true,
 };
 

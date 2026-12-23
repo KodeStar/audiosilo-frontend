@@ -396,7 +396,7 @@ const BOOK_REFUSALS: ReadonlySet<RefusalKey> = new Set(Object.values(OPEN_JOB_RE
 /** A Bridge refusal in the app's words (never the server's): the library it can't write,
  * the kind it doesn't offer, a book whose chapters are still being found or whose
  * characters and recaps are being shared, else `fallback`. `otherBook`: the refused book
- * isn't the one on screen (an earlier book of the series, queued first), so a refusal about
+ * isn't the one on screen (another book of the series, queued with it), so a refusal about
  * its own open job, worded as this book's, reads as `fallback` instead. */
 export function bridgeRefusalKey<F extends string>(error: unknown, fallback: F, otherBook = false) {
   const key = REFUSAL_BY_KIND[apiErrorKind(error)];
