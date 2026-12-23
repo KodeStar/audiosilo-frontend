@@ -3954,7 +3954,9 @@ media GETs only.
   meanwhile ends the play it asked (`playOnDue`, `stopPlayOnThroughStall`, fe#558), as it does a
   Retry's while its load is out, and so does another book loaded since. While an adoption of another book is under
   way, a move or a speed that names no book (that receiver's) is held as that book's
-  (`engineHoldsOtherBook`), even once a Pause ended the followed outside play; not once a load
+  (`engineHoldsOtherBook`), even once a Pause ended the followed outside play, and, when the
+  adoption of a receiver's book gave up, until the session the app then leaves has ended
+  (`receiverKeeps`); not once a load
   of the store's book took the engine (`ownLoadTakesEngine` in `playBook` and `retry`: the adoption reads a book the engine no
   longer holds and gives up, also when its read of the engine came before that load landed,
   and the reports are the store's book's, its start heard), nor while the store holds no

@@ -2112,6 +2112,60 @@ describe('a play asked from outside of another book after playback stopped', () 
     expect(usePlayer.getState().nowPlaying?.path).toBe('S');
   });
 
+  // The adoption of a receiver's book gave up (its server gone): the app leaves the session, and
+  // until it ended the receiver still holds S, its queue with no name. Its speed is none of B's
+  // (saved with B, dated now), nor is B's asked of it, and a play press reloads B.
+  it("holds a receiver's speed as its own book's after the adoption gave up, until the session ends", async () => {
+    useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
+    await usePlayer.getState().adoptLoaded(loadedB({ playing: false }));
+    mockSvc.isCasting.mockImplementation(() => true);
+    try {
+      const answers = heldFetches();
+      const adopting = usePlayer.getState().adoptLoaded(loadedS, async () => null);
+      await flushMicrotasks();
+      for (const answer of answers) answer();
+      expect(await adopting).toBe(false);
+      jest.clearAllMocks();
+      rateChange?.(2);
+      await flushMicrotasks();
+      expect(usePlayer.getState()).toMatchObject({ nowPlaying: { path: 'B' }, rate: 1.5 });
+      expectNothingSaved();
+      await usePlayer.getState().setRate(1.25);
+      await flushMicrotasks();
+      expect(mockSvc.setRate).not.toHaveBeenCalled();
+      expect(savedPaths()).toEqual(['B']);
+      await usePlayer.getState().toggle();
+      await flushMicrotasks();
+      expect(mockSvc.load).toHaveBeenCalledTimes(1);
+    } finally {
+      mockSvc.isCasting.mockImplementation(() => false);
+    }
+  });
+
+  // Over with the session: the route hands B back to the phone, and a later session's reports of
+  // B before the receiver names it (its handover) are B's.
+  it("ends that hold once the session that held the receiver's book is over", async () => {
+    useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
+    await usePlayer.getState().adoptLoaded(loadedB({ playing: false }));
+    mockSvc.isCasting.mockImplementation(() => true);
+    try {
+      const answers = heldFetches();
+      const adopting = usePlayer.getState().adoptLoaded(loadedS, async () => null);
+      await flushMicrotasks();
+      for (const answer of answers) answer();
+      expect(await adopting).toBe(false);
+      mockSvc.isCasting.mockImplementation(() => false);
+      engineBook = refB;
+      pushSnapshot(snap('paused', 1, 30));
+      mockSvc.isCasting.mockImplementation(() => true);
+      engineBook = null;
+      pushSnapshot(snap('paused', 1, 40));
+      expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 1, position: 40 });
+    } finally {
+      mockSvc.isCasting.mockImplementation(() => false);
+    }
+  });
+
   // A play press after that Pause reloads B, never a resume of the engine's S as B's press
   // (S's adoption gives up), so its play is heard and the watchdog leaves it.
   it("reloads the store's book on a play press after a Pause", async () => {

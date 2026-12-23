@@ -286,24 +286,34 @@ export const followsOutsidePlay = (): boolean => outsidePlay !== null;
  * (`ownLoadTakesEngine`). Once an adoption switched the store to its book, the engine's reports
  * are that book's own. */
 const adopting: { key: string; ownLoad: boolean }[] = [];
+/** The store's book (its content key) once the adoption of a Cast receiver's other book gave up
+ * (`adoptLoadedBook`), else null. The app leaves that session, but until it ended the receiver
+ * holds that book all the same, its queue with no name. Over once a report names a book or the
+ * phone's engine reports (`createService`), a load of the store's takes the engine
+ * (`ownLoadTakesEngine`) or the store holds another book (`switchBook`). */
+let receiverKeeps: string | null = null;
 /** Whether another book than the store's is being adopted (`adopting`) and still holds the
  * engine, whose last report names no book: a Cast receiver's queue is named only once the route
  * rebuilt it (`RoutedPlaybackService.reportedBook`), after the adoption, and an engine that
  * reported nothing yet has no name to give. A move or speed of it
  * is that book's then, never the store's book's, also once a Pause ended the followed play
- * (`outsidePlay`). Not once a load of the store's took the engine, nor while the store holds
+ * (`outsidePlay`), and once the adoption of a receiver's book gave up (`receiverKeeps`). Not
+ * once a load of the store's took the engine, nor while the store holds
  * no book: there is no place of the store's to keep it from. */
 const adoptionHoldsEngine = (): boolean => {
   // Nothing under way: read on every report, so no key is built for it.
-  if (adopting.length === 0 || service?.reportedBook?.()) return false;
+  if ((adopting.length === 0 && receiverKeeps === null) || service?.reportedBook?.()) return false;
   const own = selectBookKey(usePlayer.getState());
-  return own !== null && adopting.some((a) => !a.ownLoad && a.key !== own);
+  if (own === null) return false;
+  if (receiverKeeps === own && castRouted()) return true;
+  return adopting.some((a) => !a.ownLoad && a.key !== own);
 };
 /** A load of the store's own book is asked of the engine (`playBook`, `retry`): an adoption under
  * way reads a book the engine no longer holds, and its reports are the store's book's. */
 function ownLoadTakesEngine() {
   for (const a of adopting) a.ownLoad = true;
   namedQueue = null;
+  receiverKeeps = null;
 }
 
 /**
@@ -4572,6 +4582,7 @@ function switchBook(request: PlayRequest) {
   pendingStopSave = null;
   // The engine holds this book from here (its load, or the adoption of it).
   namedQueue = null;
+  receiverKeeps = null;
   playGeneration++;
   lastPlayRequest = request; // so retry() can re-run resume
   resumeLookupFailed = false;
@@ -4634,6 +4645,10 @@ async function createService(): Promise<PlaybackService> {
   // the report being handled.
   const heldForAnother = engineHoldsOtherBook;
   const onReport = (raw: PlaybackSnapshot) => {
+    // Named, or the phone's: no receiver holds a book with no name any more.
+    if (receiverKeeps !== null && (svc.reportedBook?.() || !svc.isCasting?.())) {
+      receiverKeeps = null;
+    }
     // Another book's report (`reportedOtherBook`): before the fault's stop below, as an
     // engine the car gave another book to plays that book.
     const other = reportedOtherBook(svc);
@@ -6670,13 +6685,19 @@ async function adoptLoadedBook(
   const loadedKey = resolvedKeyOf(service);
   if (followed && contentKeyOf(followed.np) !== loadedKey) followed.other = true;
   const adoption = { key: loadedKey, ownLoad: false };
+  const ownBefore = selectBookKey(usePlayer.getState());
   adopting.push(adoption);
   let adopted = false;
   try {
     adopted = await adoptNow(service, reread, adoption);
     return adopted;
   } finally {
+    // Gave up on a receiver's book: it holds that book until the session ends (`receiverKeeps`).
+    // Not once the store holds another book than when this began, nor while a load or a start
+    // of the store's holds the engine.
+    const gaveUp = !adopted && castRouted() && adoptionHoldsEngine() && !ownLoadHoldsEngine();
     adopting.splice(adopting.indexOf(adoption), 1);
+    if (gaveUp && ownBefore === selectBookKey(usePlayer.getState())) receiverKeeps = ownBefore;
     // Gave up with the play still followed: the watchdog ends it, after its whole grace from
     // here, so the engine's book by now (another again) can be adopted first (the car sync
     // reads the engine once more).
