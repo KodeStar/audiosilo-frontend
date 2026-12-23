@@ -35,12 +35,8 @@ import { resolveClient } from '@/api/connection-clients';
 import { qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
 import { engine } from '@/downloads/engine';
-import {
-  runKeepAhead,
-  SETTLE_MS,
-  startKeepAhead,
-  useKeepAhead,
-} from '@/downloads/keep-ahead-controller';
+import { runKeepAhead, startKeepAhead, useKeepAhead } from '@/downloads/keep-ahead-controller';
+import { SETTLE_MS } from '@/downloads/plan-runner';
 import { isDeclined, useDownloads } from '@/downloads/store';
 import { canAutoDownload } from '@/lib/network';
 import { resolveNextBook } from '@/playback/next-book';

@@ -1,0 +1,223 @@
+import { resolveClient } from '@/api/connection-clients';
+import { chaptersQuery, itemQuery } from '@/api/hooks';
+import { queryClient } from '@/api/provider';
+import { contentKeyOf } from '@/lib/content-key';
+import { canAutoDownload } from '@/lib/network';
+import { useSettings } from '@/stores/settings';
+
+import { statusSignature } from './downloads-view';
+import { engine } from './engine';
+import {
+  pendingBytes,
+  planKeepAhead,
+  type AheadBook,
+  type KeepAheadPlan,
+  type KeepAheadSlot,
+  type KeepAheadStatus,
+  type NetworkGate,
+} from './keep-ahead';
+import { isDeclined, useDownloads } from './store';
+import type { DownloadOrigin, DownloadOutcome, DownloadStatus } from './types';
+
+/**
+ * Acting on a `planKeepAhead` plan, and planning again when something changes: what "Keep
+ * the next books ready" (`keep-ahead-controller.ts`) and "Keep the latest episodes"
+ * (`latest-episodes-controller.ts`) share. Each decides its own window and what it watches;
+ * the rules both obey (the network rule asked again before each start, a decline, the
+ * reserve, a download the store turned away) live here once.
+ */
+
+/** What a planner is doing right now, for its status line. */
+export type PlanView = {
+  status: KeepAheadStatus;
+  slots: KeepAheadSlot[];
+};
+
+/** Wait this long after anything changes before planning: skimming through books or
+ * tapping the setting several times plans once, and the book just started is queued
+ * first. */
+export const SETTLE_MS = 4000;
+
+export async function networkGate(): Promise<NetworkGate> {
+  const mode = useSettings.getState().autoDownloadNext;
+  if (mode === 'never') return 'never';
+  return (await canAutoDownload(mode)) ? 'allowed' : 'metered';
+}
+
+/** Books this device can't keep offline (the downloads store said `transcoded`: a web
+ * browser that plays them through the server's transcoder), by `contentKeyOf`. Memory
+ * only, like the decline mark: whether the server transcodes can change between runs of
+ * the app. */
+const unavailable = new Set<string>();
+
+/** Books the downloads store turned away for room although the plan let them start (its
+ * estimate came from the list shape, the store's from the full item), and the registry
+ * as it was then. While the registry stays the same, nothing freed room, so planning them
+ * again would only be turned away again; once it changes they are planned afresh. */
+let tooBig: { registry: string; keys: Set<string> } = { registry: '', keys: new Set() };
+
+/** Download one planned book with its full item and chapters (the lists it was planned
+ * from give no files), unless something changed while it waited.
+ * Resolves what the downloads store did with it (`declined` too when the network rule no
+ * longer lets it start). */
+async function startOne(
+  book: AheadBook,
+  origin: DownloadOrigin,
+  current: () => boolean,
+): Promise<DownloadOutcome> {
+  const { connectionId: cid, libraryId, path } = book;
+  const client = resolveClient(cid);
+  if (!client) return 'declined';
+  // A fresh answer, as the store's own download asks (`chaptersQuery` alone trusts a
+  // cached one for 30 minutes): the files downloaded are the ones the server has now.
+  const [item, chapters] = await Promise.all([
+    queryClient.fetchQuery({ ...itemQuery(cid, client, libraryId, path), staleTime: 30_000 }),
+    queryClient.fetchQuery({ ...chaptersQuery(cid, client, libraryId, path), staleTime: 30_000 }),
+  ]);
+  // The reads of a plan can wait for the network (a query is held while the device has
+  // none), and the one that comes back may be mobile data: the network rule is asked again
+  // before anything starts. The network's change plans again, with the rule as it is then.
+  if ((await networkGate()) !== 'allowed' || !current()) return 'declined';
+  // Not an errored one either: a planner never retries a failure on its own. The store
+  // applies the automatic rules (declined this session, the reserve).
+  if (useDownloads.getState().entries[contentKeyOf(book)]) return 'exists';
+  return useDownloads.getState().download(cid, libraryId, item, chapters, origin);
+}
+
+/** Plan `window` and start what the plan says, telling `publish` what it is doing. Resolves
+ * the plan it carried out, or null once `current` says something changed meanwhile. */
+export async function carryOutPlan({
+  count,
+  network,
+  window,
+  origin,
+  current,
+  publish,
+}: {
+  count: number;
+  network: NetworkGate;
+  window: readonly AheadBook[];
+  origin: DownloadOrigin;
+  current: () => boolean;
+  publish: (status: KeepAheadStatus, slots: KeepAheadSlot[]) => void;
+}): Promise<KeepAheadPlan | null> {
+  const storage = await engine.storageEstimate();
+  // A book the downloads store turns away is planned again at once without it (so the
+  // status doesn't stay "working" on a book that never starts, and the room it was
+  // given goes to the next): each pass marks at least one more, so this ends.
+  let plan: KeepAheadPlan | null = null;
+  for (let pass = 0; pass <= window.length; pass++) {
+    if (!current()) return null;
+    if (tooBig.registry !== registrySignature()) tooBig = { registry: '', keys: new Set() };
+    const entries = useDownloads.getState().entries;
+    plan = planKeepAhead({
+      count,
+      network,
+      window,
+      entries: new Map(
+        Object.entries(entries).map(([k, e]): [string, DownloadStatus] => [k, e.status]),
+      ),
+      declined: new Set(
+        window.filter((b) => isDeclined(b.connectionId, b.libraryId, b.path)).map(contentKeyOf),
+      ),
+      unavailable,
+      tooBig: tooBig.keys,
+      storage,
+      pending: pendingBytes(Object.values(entries)),
+    });
+    publish(plan.status, plan.slots);
+    let turnedAway = false;
+    for (const book of plan.start) {
+      if (!current()) return null;
+      let outcome: DownloadOutcome;
+      try {
+        outcome = await startOne(book, origin, current);
+      } catch {
+        continue; // This book's item didn't load: the next plan tries again.
+      }
+      if (outcome === 'transcoded') unavailable.add(contentKeyOf(book));
+      else if (outcome === 'no-space')
+        tooBig = { registry: registrySignature(), keys: tooBig.keys.add(contentKeyOf(book)) };
+      else continue;
+      turnedAway = true;
+      break; // the books after it were planned with its room
+    }
+    if (!turnedAway) break;
+  }
+  return plan;
+}
+
+/** The registry's shape that matters to a plan: whether it can keep books here (the
+ * launch's offline check can say no after the registry is read), which books, in which
+ * state (not the byte counts, which move on every progress tick). */
+export function registrySignature(): string {
+  const { entries, hydrated, supported } = useDownloads.getState();
+  return `${hydrated}|${supported}|${statusSignature(entries)}`;
+}
+
+/** Call `fn` when what `registrySignature` reads may have changed. */
+export function onRegistryChange(fn: () => void): () => void {
+  return useDownloads.subscribe((s, prev) => {
+    if (
+      s.entries !== prev.entries ||
+      s.hydrated !== prev.hydrated ||
+      s.supported !== prev.supported
+    )
+      fn();
+  });
+}
+
+/**
+ * Runs `plan` `SETTLE_MS` after the last `schedule()`, one at a time (a change during a run
+ * plans again once it ends), until `stop()`. `watch` schedules when a signature changes, and
+ * returns its unsubscribe. `cancel` drops the plan that is waiting.
+ */
+export function planLoop(plan: (active: () => boolean) => Promise<void>) {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let active = true;
+  let running = false;
+  let again = false;
+
+  const run = async () => {
+    if (running) {
+      again = true;
+      return;
+    }
+    running = true;
+    try {
+      await plan(() => active);
+    } finally {
+      running = false;
+      if (active && again) {
+        again = false;
+        schedule();
+      }
+    }
+  };
+  const cancel = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    again = false;
+  };
+  function schedule() {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      void run();
+    }, SETTLE_MS);
+  }
+  const watch = (signature: () => string, subscribe: (fn: () => void) => () => void) => {
+    let last = signature();
+    return subscribe(() => {
+      const next = signature();
+      if (next === last) return;
+      last = next;
+      schedule();
+    });
+  };
+  const stop = () => {
+    active = false;
+    cancel();
+  };
+  return { schedule, watch, cancel, stop };
+}
