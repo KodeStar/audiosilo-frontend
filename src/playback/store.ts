@@ -251,10 +251,13 @@ const SEEK_PLAY_ON_MS = 30_000;
  * listener's moves and speed changes (`localMoves`, `localSpeedSets`) when the play was
  * asked. `other`: the engine holds another book, one the service started: its report named
  * that book (`reportedOtherBook`), or its adoption began (`adoptLoadedBook`). */
-let outsidePlay: (AskedMark & { other: boolean }) | null = null;
-/** Where the store's book stood when a play was asked of the engine from outside the app
- * (`outsidePlay`): the book, its snapshot and the listener's marks then. */
-type AskedMark = ListenerMark & { np: NowPlaying; snapshot: PlaybackSnapshot };
+let outsidePlay: {
+  np: NowPlaying;
+  snapshot: PlaybackSnapshot;
+  moves: number;
+  speedSets: number;
+  other: boolean;
+} | null = null;
 /** The store's book's key once an Android report named it. Every queue there names its book
  * (the app's loads, the service's own from a play spec), so a report that names none after it
  * is of an engine that holds no queue (`noQueue`), held as another book's (`reportedOtherBook`). */
@@ -285,7 +288,8 @@ export const followsOutsidePlay = (): boolean => outsidePlay !== null;
 const adopting: { key: string; ownLoad: boolean }[] = [];
 /** Whether another book than the store's is being adopted (`adopting`) and still holds the
  * engine, whose last report names no book: a Cast receiver's queue is named only once the route
- * rebuilt it (`RoutedPlaybackService.reportedBook`), after the adoption. A move or speed of it
+ * rebuilt it (`RoutedPlaybackService.reportedBook`), after the adoption, and an engine that
+ * reported nothing yet has no name to give. A move or speed of it
  * is that book's then, never the store's book's, also once a Pause ended the followed play
  * (`outsidePlay`). Not once a load of the store's took the engine, nor while the store holds
  * no book: there is no place of the store's to keep it from. */
@@ -316,12 +320,7 @@ function reportedOtherBook(svc: PlaybackService): OtherQueue | null {
   const own = selectBookKey(state);
   if (own === null) return null;
   if (!named) {
-    return namedQueue === own &&
-      Platform.OS === 'android' &&
-      !state.loadingBook &&
-      !svc.isCasting?.()
-      ? noQueue
-      : null;
+    return namedQueue === own && !state.loadingBook && !svc.isCasting?.() ? noQueue : null;
   }
   const key = resolvedKeyOf(named);
   return key === own ? null : key;
@@ -814,12 +813,10 @@ let localMoves = 0;
  * place reconcile reads, and read by `persist` while another book is on its way to being
  * adopted. */
 let localSpeedSets = 0;
-/** The listener's moves and speed changes so far, kept by a hold of the store's book's saves
- * (`outsidePlay`), which ends once either count moves on. */
-type ListenerMark = { moves: number; speedSets: number };
-/** Whether the listener neither moved the book nor set its speed since `mark` was taken. */
-const listenerUntouchedSince = (mark: ListenerMark | null): boolean =>
-  mark !== null && mark.moves === localMoves && mark.speedSets === localSpeedSets;
+/** Whether the listener neither moved the book nor set its speed since the play followed from
+ * outside was asked (`outsidePlay`): the hold of the store's book's saves ends once they did. */
+const listenerUntouchedSinceAsked = (): boolean =>
+  outsidePlay?.moves === localMoves && outsidePlay.speedSets === localSpeedSets;
 
 /** `playBook`s running now. An adoption that read while one ran stands back: the start
  * switches the book only after its own awaits, so an adoption landing between would take
@@ -1155,7 +1152,7 @@ async function persist(opts?: {
   // listener moved it or set its speed since that play was asked (`listenerMove` shows the
   // place, `setRate` keeps the speed for this book): that is theirs, and an adoption that
   // lands would otherwise drop it unsaved.
-  if (engineIsAnothers() && listenerUntouchedSince(outsidePlay) && !opts?.forceFinished) {
+  if (engineIsAnothers() && listenerUntouchedSinceAsked() && !opts?.forceFinished) {
     return;
   }
   // Nor a place another tab has played past (`otherTabPlayed`), nor one on its way to that
@@ -4632,12 +4629,11 @@ async function createService(): Promise<PlaybackService> {
   // Keep auto-rewind + lock-screen skip intervals in sync with the settings store.
   useSettings.subscribe(() => void svc.configure(currentConfig()));
   // A report of a book the store does not hold, by its name (`reportedOtherBook`) or because
-  // its adoption is under way (`engineIsAnothers`): none is the store's book's place, state,
+  // its adoption is under way (`engineIsAnothers`, `adoptionHoldsEngine`): none is the store's book's place, state,
   // move or speed. Read inside the service's listeners only: `reportedBook` is the book of
   // the report being handled.
   const heldForAnother = engineHoldsOtherBook;
   const onReport = (raw: PlaybackSnapshot) => {
-    const named = svc.reportedBook?.();
     // Another book's report (`reportedOtherBook`): before the fault's stop below, as an
     // engine the car gave another book to plays that book.
     const other = reportedOtherBook(svc);
@@ -4658,7 +4654,7 @@ async function createService(): Promise<PlaybackService> {
     // the watchdog ends one that gave up. So are those of a receiver whose book is being adopted
     // (`adoptionHoldsEngine`). Before the fault's stop below, as a named one's: a faulted
     // store's book never pauses that book's play, nor reloads over it.
-    if (engineIsAnothers() || adoptionHoldsEngine()) {
+    if (heldForAnother()) {
       engineTick();
       return;
     }
@@ -4770,7 +4766,7 @@ async function createService(): Promise<PlaybackService> {
     // went where the book is not stops there as an error (`engineFault`). Not for a report
     // while a load holds the store: that is still the previous book's.
     if (np && !loadingBook) {
-      if (named && Platform.OS === 'android' && !svc.isCasting?.()) {
+      if (svc.reportedBook?.() && Platform.OS === 'android' && !svc.isCasting?.()) {
         namedQueue = selectBookKey(usePlayer.getState());
       }
       // The engine's own length of the file, for a reload's check (`retry`). Not from the first
@@ -6672,9 +6668,7 @@ async function adoptLoadedBook(
   // the engine's reports are held from here (`engineIsAnothers`).
   const followed = outsidePlay;
   const loadedKey = resolvedKeyOf(service);
-  if (followed && !followed.other && contentKeyOf(followed.np) !== loadedKey) {
-    followed.other = true;
-  }
+  if (followed && contentKeyOf(followed.np) !== loadedKey) followed.other = true;
   const adoption = { key: loadedKey, ownLoad: false };
   adopting.push(adoption);
   let adopted = false;

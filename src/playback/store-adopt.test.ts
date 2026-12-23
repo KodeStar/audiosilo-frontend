@@ -278,6 +278,10 @@ afterEach(() => {
   mockDeviceOnline.mockReturnValue(true);
 });
 
+/** The books S and B as the engine's reports name them (`engineBook`). */
+const refS: BookRef = { connectionId: 'c1', libraryId: 2, path: 'S' };
+const refB: BookRef = { connectionId: 'c1', libraryId: 2, path: 'B' };
+
 describe('adoptLoaded', () => {
   it('loads the stream at the service place if the download goes during adoption', async () => {
     useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
@@ -2010,17 +2014,7 @@ describe('a play asked from outside of another book after playback stopped', () 
     files: [{ rel_path: 'S', seq: 0, duration: 100, format: 'm4b', size: 1 }],
     chapters: [],
   };
-  const loadedS = {
-    connectionId: 'c1',
-    libraryId: 2,
-    path: 'S',
-    trackIndex: 0,
-    position: 5,
-    rate: 1,
-    playing: true,
-  };
-  const refS: BookRef = { connectionId: 'c1', libraryId: 2, path: 'S' };
-  const refB: BookRef = { connectionId: 'c1', libraryId: 2, path: 'B' };
+  const loadedS = { ...refS, trackIndex: 0, position: 5, rate: 1, playing: true };
 
   /** The item and chapter fetches wait: each answers when its function in the list is called. */
   function heldFetches(): (() => void)[] {
@@ -2146,14 +2140,7 @@ describe('a play asked from outside of another book after playback stopped', () 
   // With no book in the store (a Cast session resumed with none loaded, on the web too) there
   // is no place of the store's to keep an unnamed report from: it is taken as before.
   it('takes an unnamed report as before while a book is adopted into a store holding none', async () => {
-    const answers: (() => void)[] = [];
-    mockFetchQuery.mockImplementation(
-      (opts: unknown) =>
-        new Promise((resolve) => {
-          const key = (opts as { queryKey: unknown[] }).queryKey;
-          answers.push(() => resolve(key[0] === 'item' ? book : chapters));
-        }),
-    );
+    const answers = heldFetches();
     const adopting = usePlayer.getState().adoptLoaded(loadedS);
     await flushMicrotasks();
     expect(usePlayer.getState().nowPlaying).toBeNull();
@@ -2167,14 +2154,7 @@ describe('a play asked from outside of another book after playback stopped', () 
   // An adoption that gives up once another landed meanwhile leaves no hold on the book that
   // one adopted: the engine holds that book, and its reports are its own.
   it('holds nothing of a book adopted while an earlier adoption was under way', async () => {
-    const answers: (() => void)[] = [];
-    mockFetchQuery.mockImplementation(
-      (opts: unknown) =>
-        new Promise((resolve) => {
-          const key = (opts as { queryKey: unknown[] }).queryKey;
-          answers.push(() => resolve(key[0] === 'item' ? book : chapters));
-        }),
-    );
+    const answers = heldFetches();
     const adoptingS = usePlayer.getState().adoptLoaded(loadedS);
     await flushMicrotasks();
     useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
@@ -2296,7 +2276,7 @@ describe('a play asked from outside of another book after playback stopped', () 
       rate: 1.5,
     });
     // The receiver's reports name B (the route switch's word): the hold is over.
-    engineBook = { connectionId: 'c1', libraryId: 2, path: 'B' };
+    engineBook = refB;
     pushSnapshot(snap('paused', 1, 30));
     expect(loadedPlace?.()).toBeNull();
   });
@@ -2565,14 +2545,7 @@ describe('a play asked from outside of another book after playback stopped', () 
     await flushMicrotasks();
     expect(usePlayer.getState().snapshot.state).toBe('playing');
     pushSnapshot(snap('loading', 1, 40));
-    const answers: (() => void)[] = [];
-    mockFetchQuery.mockImplementation(
-      (opts: unknown) =>
-        new Promise((resolve) => {
-          const key = (opts as { queryKey: unknown[] }).queryKey;
-          answers.push(() => resolve(key[0] === 'item' ? book : chapters));
-        }),
-    );
+    const answers = heldFetches();
     const adopting = usePlayer.getState().adoptLoaded(loadedS, async () => null);
     await flushMicrotasks();
     jest.advanceTimersByTime(3_000);
@@ -2611,8 +2584,6 @@ describe("a report of another book than the store's", () => {
     files: [{ rel_path: 'S', seq: 0, duration: 100, format: 'm4b', size: 1 }],
     chapters: [],
   };
-  const refS: BookRef = { connectionId: 'c1', libraryId: 2, path: 'S' };
-  const refB: BookRef = { connectionId: 'c1', libraryId: 2, path: 'B' };
   const loadedS = { ...refS, trackIndex: 0, position: 5, rate: 1, playing: true };
 
   beforeEach(() => {
@@ -2634,7 +2605,7 @@ describe("a report of another book than the store's", () => {
       useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
       await usePlayer.getState().adoptLoaded(loadedB({ playing: false }));
       // B's own report (named B) is taken: the car sync hears nothing of it.
-      engineBook = { connectionId: 'c1', libraryId: 2, path: 'B' };
+      engineBook = refB;
       pushSnapshot(snap('paused', 1, 30));
       jest.clearAllMocks();
       // The car started S in the engine; its first reports land before the car sync's read.
@@ -2719,7 +2690,7 @@ describe("a report of another book than the store's", () => {
   it("is never paused by the store's book's stall watchdog", async () => {
     useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
     await usePlayer.getState().adoptLoaded(loadedB({ playing: false }));
-    engineBook = { connectionId: 'c1', libraryId: 2, path: 'B' };
+    engineBook = refB;
     await usePlayer.getState().toggle();
     pushSnapshot(snap('loading', 1, 30));
     await flushMicrotasks();
@@ -2752,7 +2723,7 @@ describe("a report of another book than the store's", () => {
   it("saves the store's book once, where it was last heard, and not again", async () => {
     useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
     await usePlayer.getState().adoptLoaded(loadedB({ playing: true }));
-    engineBook = { connectionId: 'c1', libraryId: 2, path: 'B' };
+    engineBook = refB;
     pushSnapshot(snap('playing', 1, 30));
     pushSnapshot(snap('playing', 1, 31));
     await flushMicrotasks();
@@ -2775,7 +2746,7 @@ describe("a report of another book than the store's", () => {
   it("shows the store's book paused where it was last heard once the other book is overdue", async () => {
     useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
     await usePlayer.getState().adoptLoaded(loadedB({ playing: true }));
-    engineBook = { connectionId: 'c1', libraryId: 2, path: 'B' };
+    engineBook = refB;
     pushSnapshot(snap('playing', 1, 30));
     pushSnapshot(snap('playing', 1, 31));
     await flushMicrotasks();
@@ -2815,7 +2786,7 @@ describe("a report of another book than the store's", () => {
   it('leaves the adopted book playing when the deadline passes', async () => {
     useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
     await usePlayer.getState().adoptLoaded(loadedB({ playing: true }));
-    engineBook = { connectionId: 'c1', libraryId: 2, path: 'B' };
+    engineBook = refB;
     pushSnapshot(snap('playing', 1, 30));
     engineBook = refS;
     pushSnapshot(snap('playing', 0, 5));
@@ -2833,7 +2804,6 @@ describe("a report of another book than the store's", () => {
   it("runs a whole deadline again when the store's book is heard in between", async () => {
     useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
     await usePlayer.getState().adoptLoaded(loadedB({ playing: true }));
-    const refB = { connectionId: 'c1', libraryId: 2, path: 'B' };
     engineBook = refB;
     pushSnapshot(snap('playing', 1, 30));
     engineBook = refS;
@@ -2855,7 +2825,7 @@ describe("a report of another book than the store's", () => {
   it("reloads the store's book on a play press once it shows paused", async () => {
     useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
     await usePlayer.getState().adoptLoaded(loadedB({ playing: true }));
-    engineBook = { connectionId: 'c1', libraryId: 2, path: 'B' };
+    engineBook = refB;
     pushSnapshot(snap('playing', 1, 30));
     engineBook = refS;
     pushSnapshot(snap('playing', 0, 5));
@@ -3366,7 +3336,7 @@ describe("a report of another book than the store's", () => {
     try {
       useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
       await usePlayer.getState().adoptLoaded(loadedB({ playing: false }));
-      engineBook = { connectionId: 'c1', libraryId: 2, path: 'B' };
+      engineBook = refB;
       pushSnapshot(snap('paused', 1, 30));
       engineBook = refS;
       pushSnapshot(snap('playing', 0, 5));

@@ -3962,9 +3962,7 @@ media GETs only.
   **Every Android queue names its book** (fe#458): the app's loads (`load`'s `book`), and the
   service's own from a play spec, which always has one. The JS runs only on the binary it
   shipped in, whose reports carry that name, so a car start is told by name from its first
-  report and the store keeps no guess about a queue with none (no check of whose it is, no mark
-  of where a paused book stood when a play was asked from outside: the book's own reports are
-  its place). An Android report that names none after the store's book was named is of an
+  report. An Android report that names none after the store's book was named is of an
   engine emptied under it (the car sync stopping another person's book, `stop`'s own reset):
   held (`noQueue`), its place never the book's, and a play press reloads the book.
   The previous book's listening ends at its own place.
