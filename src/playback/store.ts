@@ -805,8 +805,12 @@ async function pickUpBeforePlay(): Promise<boolean> {
 
 /** A press paused while the pick-up wait was out: the `loading` it showed (no engine event
  * follows: the engine never left `paused`) is `paused` again, and the book is paused from
- * now, so a play after another long pause is a pick-up again. */
+ * now, so a play after another long pause is a pick-up again. Not once the book played past
+ * that wait (the save loop runs: a press from the background, a play or an adoption of the
+ * car's): the engine's own `paused` is to come, and shown paused before it, that report would
+ * be no transition, so the place would not be saved and the save loop never end. */
 function settlePickUpWaitPaused() {
+  if (saveLoop.running()) return;
   const { snapshot } = usePlayer.getState();
   if (snapshot.state === 'loading')
     usePlayer.setState({ snapshot: { ...snapshot, state: 'paused' } });

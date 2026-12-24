@@ -668,6 +668,35 @@ describe('a loaded book another device has moved on', () => {
       await settle();
       expect(saved()).toEqual([110]);
     });
+
+    it('nor does the first press, its wait over as that pause is on its way, keep them going', async () => {
+      await loadedAndPaused();
+      let answer: (p: Progress) => void = () => {};
+      mockServer = () => new Promise((resolve) => (answer = resolve));
+      jest.advanceTimersByTime(LONG_PAUSE_MS);
+      const first = usePlayer.getState().toggle();
+      await settle();
+      await usePlayer.getState().pause();
+      appStateIs('background');
+      await usePlayer.getState().toggle();
+      pushSnapshot(snap('playing', 105));
+      pushSnapshot(snap('playing', 110));
+      pushSnapshot(snap('loading', 110));
+      await usePlayer.getState().pause();
+      // The check answers (nothing newer) before the engine reports the pause.
+      answer(record({ position: 100, version: 1 }));
+      await first;
+      await settle();
+      const before = saved().length;
+      pushSnapshot(snap('paused', 110));
+      await settle();
+      expect(usePlayer.getState().snapshot.state).toBe('paused');
+      // The pause saves its place, and nothing after it does.
+      expect(saved().slice(before)).toEqual([110]);
+      jest.advanceTimersByTime(200_000);
+      await settle();
+      expect(saved().slice(before)).toEqual([110]);
+    });
   });
 
   it("on the app coming back, asks the server only after the address runner's network check", async () => {

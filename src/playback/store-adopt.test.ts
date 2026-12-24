@@ -2696,6 +2696,33 @@ describe("a report of another book than the store's", () => {
     }
   });
 
+  // An adopted playing book is set playing with no engine transition, so the wait of a press on
+  // the book before it (`pickUpWait`, its timer held in the background) may still be out.
+  it('ends its saves when paused as it buffers, a press of the book before it still waiting', async () => {
+    const offPicked = onPickedUpAgain(() => new Promise(() => {}));
+    try {
+      useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
+      await usePlayer.getState().adoptLoaded(loadedB({ playing: false }));
+      void usePlayer.getState().toggle();
+      await flushMicrotasks();
+      expect(usePlayer.getState().snapshot.state).toBe('loading');
+      expect(await usePlayer.getState().adoptLoaded(loadedS)).toBe(true);
+      engineBook = refS;
+      pushSnapshot(snap('loading', 0, 8));
+      jest.clearAllMocks();
+      await usePlayer.getState().pause();
+      pushSnapshot(snap('paused', 0, 8));
+      await flushMicrotasks();
+      expect(usePlayer.getState().snapshot.state).toBe('paused');
+      expect(mockSaveProgress).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(200_000);
+      await flushMicrotasks();
+      expect(mockSaveProgress).toHaveBeenCalledTimes(1);
+    } finally {
+      offPicked();
+    }
+  });
+
   // The engine emptied after the car's book (another person's, which the car sync stops), with B
   // adopted paused: no report ever named B, yet the place left is still that book's.
   it("holds an emptied engine's report after another book's, though none ever named the store's", async () => {
