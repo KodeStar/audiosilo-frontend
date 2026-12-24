@@ -2542,8 +2542,8 @@ media GETs only.
   binary ignores the record field. The store drops a report of a book it does not hold
   (`reportedOtherBook`: one the car or a resumption started, or the one its own load
   replaces while that load holds the store), telling the car sync instead (`onOtherBookReported`, which adopts it on
-  Android). Every Android queue names its book, so a report there that names none once the
-  store's book was named is of an emptied engine (Car below), held too.
+  Android). Every Android queue names its book, so a report there that names none once one
+  named a book is of an emptied engine (Car below), held too.
   Any other report that names none (iOS, the web, a Cast receiver) is taken as before.
   **Feature-detect every function added after the first shipped
   builds**: the JS bundle can be newer than the installed binary (a store build lags), and an
@@ -3964,9 +3964,10 @@ media GETs only.
   **Every Android queue names its book** (fe#458): the app's loads (`load`'s `book`), and the
   service's own from a play spec, which always has one. The JS runs only on the binary it
   shipped in, whose reports carry that name, so a car start is told by name from its first
-  report. An Android report that names none after the store's book was named is of an
-  engine emptied under it (the car sync stopping another person's book, `stop`'s own reset):
-  held (`noQueue`), its place never the book's, and a play press reloads the book.
+  report. An Android report that names none after one named a book while the store held
+  its own (that book or another, `namedQueue`; over with a load or a switch of the store's) is of
+  an engine emptied under it (the car sync stopping another person's book, `stop`'s own reset):
+  held (`noQueue`), its place never the store's book's, and a play press reloads the book.
   The previous book's listening ends at its own place.
   These holds come before a faulted book's stop (`loadedFaulted`), as a named other book's
   report does: a faulted store's book never pauses the other book's play nor reloads over it.
