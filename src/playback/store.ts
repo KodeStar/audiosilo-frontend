@@ -752,8 +752,8 @@ let pickUpDue: string | null = null;
  * dropped by a start or a reload that placed nothing (a failed load releases the hold too). */
 let swapDue: string | null = null;
 
-/** The pick-up wait out now (`pickUpBeforePlay`): a press made while it is out waits for it
- * too, never past it. */
+/** The pick-up wait out now (`pickUpBeforePlay`): a press in the foreground while it is out
+ * waits for it too, never past it. Over once the book plays (`createService`). */
 let pickUpWait: Promise<unknown> | null = null;
 
 /**
@@ -4652,9 +4652,8 @@ async function createService(): Promise<PlaybackService> {
     if (receiverKeeps !== null && (svc.reportedBook?.() || !svc.isCasting?.())) {
       receiverKeeps = null;
     }
-    // Whichever book it names: another one's play of an adopted book no report named yet, then
-    // an emptied engine, leaves that other book's place. Not while a load holds the store: the
-    // report is still the previous book's.
+    // Whichever book it names (`namedQueue`), so before another book's report is held below. Not
+    // while a load holds the store: the report is still the previous book's.
     if (
       Platform.OS === 'android' &&
       svc.reportedBook?.() &&

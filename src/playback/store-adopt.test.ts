@@ -2701,7 +2701,6 @@ describe("a report of another book than the store's", () => {
   it("holds an emptied engine's report after another book's, though none ever named the store's", async () => {
     const os = Platform.OS;
     Platform.OS = 'android';
-    const off = onOtherBookReported(() => {});
     try {
       useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
       await usePlayer.getState().adoptLoaded(loadedB({ playing: false }));
@@ -2722,7 +2721,6 @@ describe("a report of another book than the store's", () => {
       await flushMicrotasks();
       expect((mockSvc.load as jest.Mock).mock.calls[0].slice(1, 3)).toEqual([1, 30]);
     } finally {
-      off();
       Platform.OS = os;
     }
   });

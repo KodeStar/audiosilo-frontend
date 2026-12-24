@@ -310,7 +310,7 @@ beforeEach(() => {
     foreground = handler;
     return { remove: () => {} };
   }) as unknown as typeof AppState.addEventListener);
-  Object.defineProperty(AppState, 'currentState', { get: () => 'active', configurable: true });
+  appStateIs('active');
   stop = startPlaceReconcile();
 });
 
@@ -320,6 +320,10 @@ afterEach(() => {
   jest.useRealTimers();
   jest.restoreAllMocks();
 });
+
+/** Where the app is, telling no listener. */
+const appStateIs = (state: AppStateStatus) =>
+  Object.defineProperty(AppState, 'currentState', { get: () => state, configurable: true });
 
 /** The app goes away and comes back. */
 async function backInFront() {
@@ -604,10 +608,7 @@ describe('a loaded book another device has moved on', () => {
 
     it('in the background nothing waits: the check runs once the engine plays', async () => {
       await loadedAndPaused();
-      Object.defineProperty(AppState, 'currentState', {
-        get: () => 'background',
-        configurable: true,
-      });
+      appStateIs('background');
       mockServer = () => new Promise(() => {});
       jest.advanceTimersByTime(LONG_PAUSE_MS);
       await usePlayer.getState().toggle();
@@ -630,10 +631,7 @@ describe('a loaded book another device has moved on', () => {
       await settle();
       await usePlayer.getState().pause();
       expect(mockSvc.play).not.toHaveBeenCalled();
-      Object.defineProperty(AppState, 'currentState', {
-        get: () => 'background',
-        configurable: true,
-      });
+      appStateIs('background');
       // No timer runs and the check has not answered: the engine is asked all the same.
       const second = usePlayer.getState().toggle();
       await settle();
@@ -654,10 +652,7 @@ describe('a loaded book another device has moved on', () => {
       void usePlayer.getState().toggle();
       await settle();
       await usePlayer.getState().pause();
-      Object.defineProperty(AppState, 'currentState', {
-        get: () => 'background',
-        configurable: true,
-      });
+      appStateIs('background');
       await usePlayer.getState().toggle();
       pushSnapshot(snap('playing', 105));
       pushSnapshot(snap('playing', 110));
