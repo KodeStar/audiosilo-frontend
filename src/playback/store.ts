@@ -258,9 +258,10 @@ let outsidePlay: {
   speedSets: number;
   other: boolean;
 } | null = null;
-/** The store's book's key once an Android report named it. Every queue there names its book
- * (the app's loads, the service's own from a play spec), so a report that names none after it
- * is of an engine that holds no queue (`noQueue`), held as another book's (`reportedOtherBook`). */
+/** The store's book's key once an Android report named a book while the store held it, its own
+ * or another (the car's, not adopted). Every queue there names its book (the app's loads, the
+ * service's own from a play spec), so a report that names none after it is of an engine that
+ * holds no queue (`noQueue`), held as another book's (`reportedOtherBook`). */
 let namedQueue: string | null = null;
 /** What an Android report that names no book is held as: the engine was emptied while the
  * store holds its book (`stop`'s reset as its place saves, the car sync stopping another
@@ -321,7 +322,7 @@ function ownLoadTakesEngine() {
  * book, else null: Android's car or a resumption started another book, not adopted yet, or
  * the book the store's own load replaces reports a moment late. Such a report is never the
  * store's book's place, state, move or speed (`createService`). `noQueue` for an Android report
- * that names none once the store's book was named: the engine was emptied (`namedQueue`). Any
+ * that names none once one named a book: the engine was emptied (`namedQueue`). Any
  * other report that names none (iOS, the web, a Cast receiver) is the store's book's.
  */
 function reportedOtherBook(svc: PlaybackService): OtherQueue | null {
@@ -4651,6 +4652,17 @@ async function createService(): Promise<PlaybackService> {
     if (receiverKeeps !== null && (svc.reportedBook?.() || !svc.isCasting?.())) {
       receiverKeeps = null;
     }
+    // Whichever book it names: another one's play of an adopted book no report named yet, then
+    // an emptied engine, leaves that other book's place. Not while a load holds the store: the
+    // report is still the previous book's.
+    if (
+      Platform.OS === 'android' &&
+      svc.reportedBook?.() &&
+      !usePlayer.getState().loadingBook &&
+      !svc.isCasting?.()
+    ) {
+      namedQueue = selectBookKey(usePlayer.getState());
+    }
     // Another book's report (`reportedOtherBook`): before the fault's stop below, as an
     // engine the car gave another book to plays that book.
     const other = reportedOtherBook(svc);
@@ -4783,9 +4795,6 @@ async function createService(): Promise<PlaybackService> {
     // went where the book is not stops there as an error (`engineFault`). Not for a report
     // while a load holds the store: that is still the previous book's.
     if (np && !loadingBook) {
-      if (svc.reportedBook?.() && Platform.OS === 'android' && !svc.isCasting?.()) {
-        namedQueue = selectBookKey(usePlayer.getState());
-      }
       // The engine's own length of the file, for a reload's check (`retry`). Not from the first
       // report of another file, which a service may send before the engine told that file's
       // length (the native one tells a file change with none, `NativePlaybackService.update`,
@@ -4935,6 +4944,10 @@ async function createService(): Promise<PlaybackService> {
         // before this play's first save.
         const pickedUp = pausedAt !== null && Date.now() - pausedAt >= LONG_PAUSE_MS;
         pausedAt = null;
+        // A pick-up wait still out is over for this play (a press from the background went past
+        // it): a pause from here is the engine's to report, which saves the place and ends the
+        // save loop, never one of a press that waits (`settlePickUpWaitPaused`).
+        pickUpWait = null;
         // Playing again: its place is new from here. Not a play the engine reports while an
         // adoption's reload holds the store (still the old order's, and a paused one is paused
         // again once loaded): `reloadAdopted` clears it once its own play stands.

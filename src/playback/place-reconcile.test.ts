@@ -646,6 +646,33 @@ describe('a loaded book another device has moved on', () => {
       expect(seeks()).toEqual([400]);
       expect(mockSvc.play).toHaveBeenCalledTimes(1);
     });
+
+    it('a pause of a play that went past that wait ends its saves', async () => {
+      await loadedAndPaused();
+      mockServer = () => new Promise(() => {});
+      jest.advanceTimersByTime(LONG_PAUSE_MS);
+      void usePlayer.getState().toggle();
+      await settle();
+      await usePlayer.getState().pause();
+      Object.defineProperty(AppState, 'currentState', {
+        get: () => 'background',
+        configurable: true,
+      });
+      await usePlayer.getState().toggle();
+      pushSnapshot(snap('playing', 105));
+      pushSnapshot(snap('playing', 110));
+      // Buffering as it is paused: the engine's `paused` ends the play, its place saved once.
+      pushSnapshot(snap('loading', 110));
+      await usePlayer.getState().pause();
+      pushSnapshot(snap('paused', 110));
+      await settle();
+      jest.advanceTimersByTime(6_000);
+      await settle();
+      expect(saved()).toEqual([110]);
+      jest.advanceTimersByTime(200_000);
+      await settle();
+      expect(saved()).toEqual([110]);
+    });
   });
 
   it("on the app coming back, asks the server only after the address runner's network check", async () => {

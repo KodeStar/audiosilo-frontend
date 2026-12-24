@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 import type { Book, ChaptersResponse } from '@/api/types';
 
 import type {
@@ -2691,6 +2693,37 @@ describe("a report of another book than the store's", () => {
     } finally {
       off();
       offPicked();
+    }
+  });
+
+  // The engine emptied after the car's book (another person's, which the car sync stops), with B
+  // adopted paused: no report ever named B, yet the place left is still that book's.
+  it("holds an emptied engine's report after another book's, though none ever named the store's", async () => {
+    const os = Platform.OS;
+    Platform.OS = 'android';
+    const off = onOtherBookReported(() => {});
+    try {
+      useDownloads.setState({ entries: { 'c1:2:B': downloadedB() } });
+      await usePlayer.getState().adoptLoaded(loadedB({ playing: false }));
+      jest.clearAllMocks();
+      playAsked?.();
+      engineBook = refS;
+      pushSnapshot(snap('playing', 1, 80));
+      engineBook = null;
+      pushSnapshot(snap('idle', 1, 80));
+      await flushMicrotasks();
+      expect(usePlayer.getState()).toMatchObject({
+        nowPlaying: { path: 'B' },
+        snapshot: { state: 'paused', trackIndex: 1, position: 30 },
+      });
+      expectNothingSaved();
+      // The engine holds nothing of B: a play press reloads it there.
+      await usePlayer.getState().toggle();
+      await flushMicrotasks();
+      expect((mockSvc.load as jest.Mock).mock.calls[0].slice(1, 3)).toEqual([1, 30]);
+    } finally {
+      off();
+      Platform.OS = os;
     }
   });
 
