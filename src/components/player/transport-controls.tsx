@@ -190,7 +190,7 @@ export function PlayButton({
   const box = plain ? d.button : d.play;
   return (
     <AnimatedPressable
-      onPress={() => void (isError ? retry() : toggle())}
+      onPress={() => quietly(isError ? retry() : toggle())}
       hitSlop={slopForPx(box)}
       accessibilityRole="button"
       accessibilityLabel={label}

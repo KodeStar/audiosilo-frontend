@@ -75,7 +75,7 @@ export function useNarration(
   );
   const toggle = useCallback(() => {
     const s = usePlayer.getState();
-    if (key !== null && selectPlacedBookKey(s) === key) void s.toggle();
+    if (key !== null && selectPlacedBookKey(s) === key) quietly(s.toggle());
   }, [key]);
 
   useEffect(() => {

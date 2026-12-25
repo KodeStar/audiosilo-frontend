@@ -816,7 +816,7 @@ class AudiosiloPlayerService : MediaLibraryService() {
 
   /** The player's own queue at its place when it has [book] loaded (any book with null) and
    * can play on (ready or buffering), else null. Media3 then sets that same queue again
-   * (absorbed, see [AudiobookPlayer.absorbIdenticalSet]) and plays: a paused book resumes,
+   * (absorbed, see [absorbed]) and plays: a paused book resumes,
    * with auto-rewind; an ended or failed one goes the usual way, through JS (a failed one
    * reads as ready to controllers, [AudiobookPlayer.failed]: asked for here). */
   private fun playingQueue(book: BookRef?): MediaItemsWithStartPosition? {
@@ -825,11 +825,24 @@ class AudiosiloPlayerService : MediaLibraryService() {
     if (book != null && MediaItems.bookOf(p.currentMediaItem) != book) return null
     val state = p.playbackState
     if (state != Player.STATE_READY && state != Player.STATE_BUFFERING) return null
-    p.absorbIdenticalSet = true
-    // Media3 applies the result on this looper (at once, or posted ahead of this): clear the
-    // flag after it, so a later identical load of the app's (a retry) is never skipped.
-    handler.post { player?.absorbIdenticalSet = false }
-    return MediaItemsWithStartPosition(p.mediaItems(), p.currentMediaItemIndex, p.currentPosition)
+    return absorbed(p)
+  }
+
+  /** The player's own queue at its place, as the answer Media3 sets again: that set is absorbed
+   * ([AudiobookPlayer.absorbedQueue]). [answer] hands it over where the caller does not return
+   * it. */
+  private fun absorbed(
+    p: AudiobookPlayer,
+    answer: (MediaItemsWithStartPosition) -> Unit = {},
+  ): MediaItemsWithStartPosition {
+    val items = p.mediaItems()
+    val queue = MediaItemsWithStartPosition(items, p.currentMediaItemIndex, p.currentPosition)
+    p.absorbedQueue = items
+    answer(queue)
+    // Media3 applies the answer on this looper (at once, or posted ahead of this), so the wait
+    // for its set is over after this. A later answer's own wait stands.
+    handler.post { if (p.absorbedQueue === items) p.absorbedQueue = null }
+    return queue
   }
 
   /**
@@ -881,16 +894,11 @@ class AudiosiloPlayerService : MediaLibraryService() {
       pendingPlay = null
       calledOff = null
       handler.removeCallbacks(pendingTimeout)
-      val items = p.mediaItems()
-      if (items.isEmpty()) {
+      if (p.mediaItemCount == 0) {
         future.setException(IllegalStateException("Nothing loaded"))
         return@post
       }
-      p.absorbIdenticalSet = true
-      future.set(MediaItemsWithStartPosition(items, p.currentMediaItemIndex, p.currentPosition))
-      // Media3 applies the result on this looper (at once, or posted ahead of this): clear the
-      // flag after it, so a later identical load of the app's (a retry) is never skipped.
-      handler.post { player?.absorbIdenticalSet = false }
+      absorbed(p, future::set)
     }
   }
 

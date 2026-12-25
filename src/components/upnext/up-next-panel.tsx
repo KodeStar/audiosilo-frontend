@@ -22,6 +22,7 @@ import { useLayout } from '@/lib/layout';
 import { useOpen } from '@/lib/open';
 import { bookTitle } from '@/lib/paths';
 import { percentHeard } from '@/lib/progress-view';
+import { quietly } from '@/lib/quietly';
 import { savedTimeline } from '@/playback/progress-sync';
 import { cn } from '@/lib/utils';
 import {
@@ -246,7 +247,7 @@ function NowPlayingCard({ nowPlaying }: { nowPlaying: NowPlaying }) {
   );
   const play = (
     <AnimatedPressable
-      onPress={() => void toggle()}
+      onPress={() => quietly(toggle())}
       hitSlop={slopTo44(2.75)}
       accessibilityRole="button"
       accessibilityLabel={isPlaying ? t('player.controls.pause') : t('player.controls.play')}

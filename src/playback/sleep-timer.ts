@@ -1,6 +1,7 @@
 import { createStore } from 'zustand';
 
 import type { Chapter } from '@/api/types';
+import { quietly } from '@/lib/quietly';
 import { quietOffScreen } from '@/lib/visible-store';
 
 import { bookEndReachable, type BookQueue, endsReachableFrom, nextChapterEnd } from './book-queue';
@@ -1158,7 +1159,7 @@ function resumePlayback(stoppedOther: boolean) {
   // started one during the grace, `soundPlays`): sound plays already, and `toggle` would
   // reload the store's book over it.
   if (!player.nowPlaying || soundPlays(player)) return;
-  void player.toggle();
+  quietly(player.toggle());
 }
 
 // --- selectors -------------------------------------------------------------

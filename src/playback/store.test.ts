@@ -5858,6 +5858,20 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
     expect(usePlayer.getState().snapshot).toMatchObject({ state: 'playing', position: 100.4 });
   });
 
+  // Android with no player connected refuses the load (`ERR_NO_CONTROLLER`, fe#458).
+  it('a press whose reload is refused ends in the error state at its place, never loading', async () => {
+    await resume(40);
+    pushSnapshot(snap('playing', 40, { trackIndex: 0 }));
+    pushSnapshot(snap('error', 40, { trackIndex: 0 }));
+    (mockSvc.load as jest.Mock).mockRejectedValueOnce(new Error('not connected'));
+    await expect(usePlayer.getState().toggle()).rejects.toThrow('not connected');
+    jest.advanceTimersByTime(60_000);
+    await flushMicrotasks();
+    const { snapshot, loadingBook } = usePlayer.getState();
+    expect(snapshot).toMatchObject({ state: 'error', trackIndex: 0, position: 40 });
+    expect(loadingBook).toBeNull();
+  });
+
   it('a start whose load fails shows the place it asked for, in its error state', async () => {
     (mockSvc.load as jest.Mock).mockRejectedValueOnce(new Error('no engine'));
     await expect(resume(lengths[0] + 40)).rejects.toThrow('no engine');

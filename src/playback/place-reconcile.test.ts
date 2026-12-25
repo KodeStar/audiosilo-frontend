@@ -310,7 +310,7 @@ beforeEach(() => {
     foreground = handler;
     return { remove: () => {} };
   }) as unknown as typeof AppState.addEventListener);
-  Object.defineProperty(AppState, 'currentState', { get: () => 'active', configurable: true });
+  appStateIs('active');
   stop = startPlaceReconcile();
 });
 
@@ -320,6 +320,10 @@ afterEach(() => {
   jest.useRealTimers();
   jest.restoreAllMocks();
 });
+
+/** Where the app is, telling no listener. */
+const appStateIs = (state: AppStateStatus) =>
+  Object.defineProperty(AppState, 'currentState', { get: () => state, configurable: true });
 
 /** The app goes away and comes back. */
 async function backInFront() {
@@ -604,10 +608,7 @@ describe('a loaded book another device has moved on', () => {
 
     it('in the background nothing waits: the check runs once the engine plays', async () => {
       await loadedAndPaused();
-      Object.defineProperty(AppState, 'currentState', {
-        get: () => 'background',
-        configurable: true,
-      });
+      appStateIs('background');
       mockServer = () => new Promise(() => {});
       jest.advanceTimersByTime(LONG_PAUSE_MS);
       await usePlayer.getState().toggle();
@@ -619,6 +620,82 @@ describe('a loaded book another device has moved on', () => {
       // The check gives up, so the next test starts with none out.
       jest.advanceTimersByTime(5_000);
       await settle();
+    });
+
+    it('in the background a press never joins a wait left from the foreground', async () => {
+      await loadedAndPaused();
+      let answer: (p: Progress) => void = () => {};
+      mockServer = () => new Promise((resolve) => (answer = resolve));
+      jest.advanceTimersByTime(LONG_PAUSE_MS);
+      const first = usePlayer.getState().toggle();
+      await settle();
+      await usePlayer.getState().pause();
+      expect(mockSvc.play).not.toHaveBeenCalled();
+      appStateIs('background');
+      // No timer runs and the check has not answered: the engine is asked all the same.
+      const second = usePlayer.getState().toggle();
+      await settle();
+      expect(mockSvc.play).toHaveBeenCalledTimes(1);
+      pushSnapshot(snap('playing', 105));
+      answer(record());
+      await Promise.all([first, second]);
+      await settle();
+      // The check goes on while it plays, and the first press starts nothing more.
+      expect(seeks()).toEqual([400]);
+      expect(mockSvc.play).toHaveBeenCalledTimes(1);
+    });
+
+    it('a pause of a play that went past that wait ends its saves', async () => {
+      await loadedAndPaused();
+      mockServer = () => new Promise(() => {});
+      jest.advanceTimersByTime(LONG_PAUSE_MS);
+      void usePlayer.getState().toggle();
+      await settle();
+      await usePlayer.getState().pause();
+      appStateIs('background');
+      await usePlayer.getState().toggle();
+      pushSnapshot(snap('playing', 105));
+      pushSnapshot(snap('playing', 110));
+      // Buffering as it is paused: the engine's `paused` ends the play, its place saved once.
+      pushSnapshot(snap('loading', 110));
+      await usePlayer.getState().pause();
+      pushSnapshot(snap('paused', 110));
+      await settle();
+      jest.advanceTimersByTime(6_000);
+      await settle();
+      expect(saved()).toEqual([110]);
+      jest.advanceTimersByTime(200_000);
+      await settle();
+      expect(saved()).toEqual([110]);
+    });
+
+    it('nor does the first press, its wait over as that pause is on its way, keep them going', async () => {
+      await loadedAndPaused();
+      let answer: (p: Progress) => void = () => {};
+      mockServer = () => new Promise((resolve) => (answer = resolve));
+      jest.advanceTimersByTime(LONG_PAUSE_MS);
+      const first = usePlayer.getState().toggle();
+      await settle();
+      await usePlayer.getState().pause();
+      appStateIs('background');
+      await usePlayer.getState().toggle();
+      pushSnapshot(snap('playing', 105));
+      pushSnapshot(snap('playing', 110));
+      pushSnapshot(snap('loading', 110));
+      await usePlayer.getState().pause();
+      // The check answers (nothing newer) before the engine reports the pause.
+      answer(record({ position: 100, version: 1 }));
+      await first;
+      await settle();
+      const before = saved().length;
+      pushSnapshot(snap('paused', 110));
+      await settle();
+      expect(usePlayer.getState().snapshot.state).toBe('paused');
+      // The pause saves its place, and nothing after it does.
+      expect(saved().slice(before)).toEqual([110]);
+      jest.advanceTimersByTime(200_000);
+      await settle();
+      expect(saved().slice(before)).toEqual([110]);
     });
   });
 

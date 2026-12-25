@@ -80,6 +80,15 @@ object ProgressTicks {
     isPlaying || (playWhenReady && playbackState == Player.STATE_BUFFERING)
 }
 
+/** The [controller] a JS call that must land goes to, or null with [promise] rejected when there is
+ * none (not connected yet, or released). Resolved, it read as landed: the store took the place of
+ * a queue no engine holds, and the reports of the one it does hold as a superseded load's
+ * (fe#458). */
+internal fun <C : Any> connectedOrRefuse(controller: C?, promise: Promise): C? {
+  if (controller == null) promise.reject("ERR_NO_CONTROLLER", "The player is not connected", null)
+  return controller
+}
+
 /**
  * Bridges the JS playback API to a Media3 MediaLibraryService via a MediaController.
  * Positions are reported per-FILE (seconds); the JS store maps them onto the whole-book
@@ -269,7 +278,7 @@ class AudiosiloPlayerModule : Module() {
     // once): every progress sample sent from then on is the new queue's.
     AsyncFunction("load") { tracks: List<TrackRecord>, startIndex: Int, position: Double, chapters: List<ChapterRecord>?, book: BookRecord?, promise: Promise ->
       handler.post {
-        val c = controller ?: return@post promise.resolve(null)
+        val c = connectedOrRefuse(controller, promise) ?: return@post
         // A remote move not reported yet belongs to the queue this load replaces.
         remoteMoves.clear()
         // Every streamed track in a book shares the same auth header, for its server.
@@ -607,12 +616,11 @@ class AudiosiloPlayerModule : Module() {
   /** Seek the controller on the main thread to the place [target] gives for it, resolving
    * [promise] once the seek landed ([MoveLandings]). A seek the controller never took, or one
    * that threw (logged here, never thrown on the main thread), rejects (`ERR_MOVE_NOT_TAKEN`),
-   * and so does a move with no controller to make it (`ERR_NO_CONTROLLER`: not connected yet,
-   * or released): the store reads either as refused, the engine still where it was. */
+   * and so does a move with no controller to make it ([connectedOrRefuse]): the store reads
+   * either as refused, the engine still where it was. */
   private fun moveOnMain(promise: Promise, target: (MediaController, Int?) -> MoveLandings.Target) {
     handler.post {
-      val c = controller
-        ?: return@post promise.reject("ERR_NO_CONTROLLER", "The player is not connected", null)
+      val c = connectedOrRefuse(controller, promise) ?: return@post
       // This JS move supersedes any service move still waiting for the controller: that move
       // is dropped, and the JS move is read in the file JS knows ([RemoteMoveReports.supersede]).
       val known = remoteMoves.supersede()

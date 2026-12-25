@@ -2542,8 +2542,8 @@ media GETs only.
   binary ignores the record field. The store drops a report of a book it does not hold
   (`reportedOtherBook`: one the car or a resumption started, or the one its own load
   replaces while that load holds the store), telling the car sync instead (`onOtherBookReported`, which adopts it on
-  Android). On Android, a report that loses the queue's book name can be the first event
-  of a car start. The store holds it while the car sync identifies the queue (Car below).
+  Android). Every Android queue names its book, so a report there that names none once one
+  named a book is of an emptied engine (Car below), held too.
   Any other report that names none (iOS, the web, a Cast receiver) is taken as before.
   **Feature-detect every function added after the first shipped
   builds**: the JS bundle can be newer than the installed binary (a store build lags), and an
@@ -2994,9 +2994,9 @@ media GETs only.
   at the seek discontinuity its own call reported (`MoveLandings`); a seek the controller
   never reported within a second rejects, as a refused one does, and so does one that threw
   (logged, never rethrown on the main thread) or one made while the controller is not
-  connected (`ERR_NO_CONTROLLER`), so a press that fires a move
-  and forgets it (`void seekBook(...)`) wraps it in `quietly` (`src/lib/quietly.ts`) instead,
-  leaving no unhandled rejection. No old-binary fallback: the
+  connected (`ERR_NO_CONTROLLER`; a `load` then too, `connectedOrRefuse`), so a press that
+  fires a move or a play (`toggle`, `retry`) and forgets it wraps it in `quietly`
+  (`src/lib/quietly.ts`) instead, leaving no unhandled rejection. No old-binary fallback: the
   app has no `expo-updates`, so a JS bundle only ever runs on the binary it shipped with, and a
   native change to how a call settles needs no feature marker), and a call that
   rejects withdraws it, a fault it called off standing again (`calledOff`: one record for the
@@ -3923,8 +3923,8 @@ media GETs only.
   (`toggle`) always reaches the engine (FE-ANDROID-4): whatever plays stops, the other book
   too, since a report naming the wrong book (the one a load replaced, late) would otherwise
   leave the sound playing under a paused button. While the reports are the other book's
-  (`pausesAnother`: a report names it, or an adoption of another book is under way and the
-  report names none, an older binary, `unnamedReportOfAdopted`), the store's book shows
+  (`pausesAnother`: a report names it, or it is being adopted from a Cast receiver, whose
+  queue has no name until the route rebuilt it, `adoptionHoldsEngine`), the store's book shows
   paused where it was last heard, its intent over, nothing saved (`pauseOwnBook`, the
   store's `pause` too); not while a load of the store's holds the engine (`loadingBook`,
   `startsInFlight`): the book named then is the one that load replaces. A play press then
@@ -3953,46 +3953,27 @@ media GETs only.
   which a Cast receiver answers only once it took the file: a pause pressed (or the sleep timer's)
   meanwhile ends the play it asked (`playOnDue`, `stopPlayOnThroughStall`, fe#558), as it does a
   Retry's while its load is out, and so does another book loaded since. While an adoption of another book is under
-  way, a report that names no book is held as that book's (never the store's book's place or
-  state), and so are its moves, speed and Smart Speed (`engineHoldsOtherBook`), even once a
-  Pause ended the followed outside play; not once a load of the store's book took the engine
-  (`ownLoadTakesEngine` in `playBook` and `retry`: the adoption reads a book the engine no
+  way, a move or a speed that names no book (that receiver's) is held as that book's
+  (`engineHoldsOtherBook`), even once a Pause ended the followed outside play, and, when the
+  adoption of a receiver's book gave up, until the session the app then leaves has ended
+  (`receiverKeeps`); not once a load
+  of the store's book took the engine (`ownLoadTakesEngine` in `playBook` and `retry`: the adoption reads a book the engine no
   longer holds and gives up, also when its read of the engine came before that load landed,
   and the reports are the store's book's, its start heard), nor while the store holds no
-  book (a Cast session resumed with none loaded, the web's too: taken as before). An
-  adoption of another book that gives up while the reports name none leaves the engine
-  holding that book all the same (FE-ANDROID-5, `unnamedOther`; not while a load or a start
-  of the store's holds the engine, `ownLoadHoldsEngine`, whose book it is from that load): its
-  reports stay held and the store's book's place is not saved (`persist`, unless the listener
-  moved it or set its speed since), past the end of the followed outside play (a Pause in
-  the watchdog's grace, `clearPlaybackIntent`), until a report names a book again or the
-  store loads or holds another (`ownLoadTakesEngine`, `switchBook`).
-  An unnamed report taken as the store's book's before the adoption began left the other
-  book's place in the snapshot, so the store's book shows where it stood when the play was
-  asked from the moment the adoption begins (`standWhereAsked`, the watchdog's
-  `stoodWhenAsked`): a speed change, during the adoption or after a Pause in the grace, saves
-  that place, and a play press reloads there, never the other book's place past it. So does a
-  play asked from outside while the store's book stood still (paused, not in error), which the
-  store does not follow. Its place is kept (`pausedAsk`) until a playing report names the
-  store's book, the car sync confirms it, or the store takes the engine for its own play,
-  load or adoption. On Android, losing the name from the store's queue, or receiving an
-  unnamed report during that outside play while the car sync listens, holds the car's file,
-  place and moves from the first report. The car sync also checks a file change, a play
-  started outside the app or a remote seek on an unnamed queue. With no car sync listening
-  (a binary without the car functions) nothing could identify the queue, and the report is
-  taken as before.
-  The previous book's listening ends at its own place. When the engine identifies the
-  store's book, the pending check takes the file and position from that same read. An
-  unnamed seek can count once a read begun after it confirms the book. A named seek on
-  the store's book takes effect immediately.
+  book (a Cast session resumed with none loaded, the web's too: taken as before).
+  **Every Android queue names its book** (fe#458): the app's loads (`load`'s `book`), and the
+  service's own from a play spec, which always has one. The JS runs only on the binary it
+  shipped in, whose reports carry that name, so a car start is told by name from its first
+  report. An Android report that names none after one named a book while the store held
+  its own (that book or another, `namedQueue`; over with a load or a switch of the store's) is of
+  an engine emptied under it (the car sync stopping another person's book, `stop`'s own reset):
+  held (`noQueue`), its place never the store's book's, and a play press reloads the book.
+  The previous book's listening ends at its own place.
   These holds come before a faulted book's stop (`loadedFaulted`), as a named other book's
   report does: a faulted store's book never pauses the other book's play nor reloads over it.
-  Whether that unnamed book plays is kept from its held reports (`unnamedPlays`), so
-  `engineOtherBookPlays` is true for it too: the sleep timer counts down on it, the store's
-  `pause` stops it, and `resumeOtherBook` plays it again.
   The route switch's own load of the store's book (`onOwnLoad`: a cast that ended or failed)
-  ends the hold as the store's own load does, or that book's reports stayed held for good.
-  A Cast session that begins while the engine holds another book (named or not) hands the
+  takes the engine as the store's own load does (`ownLoadTakesEngine`).
+  A Cast session that begins while the engine holds another book hands the
   store's book over from the place and speed the store shows, paused (`onLoadedPlace`, asked
   by `RoutedPlaybackService.beginCast`: the router's own snapshot is the other book's, and is
   the store's place from then, so a session that ends mid-switch hands that place back; a
@@ -4222,7 +4203,11 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
   spec **only when no JS runtime exists** (with JS running, JS may hold another book as
   `nowPlaying`, and swapping the engine under it would save one book's place as another's);
   anything else emits `onCarPlayRequest` and completes with the module's next `load` (10 s, then
-  `labels.unavailable`). Voice ("play X on AudioSilo") goes through `playFromSearch`; there is
+  `labels.unavailable`). A play answered with the queue the player already holds makes Media3 set
+  that queue again: that one set is skipped (`AudiobookPlayer.absorbedQueue`), told by the queue
+  the answer held (its item ids and load tag), never by what the player holds by then, so a
+  `load` that comes first (another book, or the same one under a new tag) goes in and stays
+  (fe#458). Voice ("play X on AudioSilo") goes through `playFromSearch`; there is
   no search button. `ResumptionReceiver` refuses to start the foreground service when nothing
   is resumable (one that doesn't reach `startForeground` within seconds crashes the app,
   `ForegroundServiceDidNotStartInTimeException`); a media button start that does go ahead goes

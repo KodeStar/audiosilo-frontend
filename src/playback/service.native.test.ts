@@ -416,6 +416,25 @@ describe('the book a report names', () => {
     expect(svc.getSnapshot().position).toBe(40);
   });
 
+  // fe#458: Android with no controller resolved the load, which read as landed: the place asked
+  // for was shown for a queue no engine held, and the engine's own reports were dropped.
+  it('takes a load refused for want of a controller as none', async () => {
+    const svc = await setUp();
+    await svc.load(tracks, 0, 0, [], book);
+    const a = ((mockModule.load as jest.Mock).mock.calls[0][4] as { load: number }).load;
+    send('onProgress', { position: 40, duration: 100, book, load: a });
+    (mockModule.load as jest.Mock).mockRejectedValueOnce(
+      Object.assign(new Error('The player is not connected'), { code: 'ERR_NO_CONTROLLER' }),
+    );
+    await expect(svc.load(tracks, 1, 5, [], other)).rejects.toMatchObject({
+      code: 'ERR_NO_CONTROLLER',
+    });
+    expect(svc.reportedBook!()).toEqual(book);
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 40 });
+    send('onProgress', { position: 41, duration: 100, book, load: a });
+    expect(svc.getSnapshot().position).toBe(41);
+  });
+
   // Two loads out at once that both fail, the first one first: the floor goes back past both,
   // never to the first one's tag (every report of the load the engine still holds would be
   // dropped as superseded).

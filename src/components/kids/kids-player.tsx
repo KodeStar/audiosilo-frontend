@@ -232,7 +232,7 @@ export function KidsPlayer({ width }: { width: number }) {
             size={d.play}
             label={playLabel}
             busy={busy}
-            onPress={() => void (isError ? store().retry() : store().toggle())}
+            onPress={() => quietly(isError ? store().retry() : store().toggle())}
             className="bg-primary shadow-overlay"
             testID="kids-play"
           >
