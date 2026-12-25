@@ -2,7 +2,7 @@ import { READALONG_ALIGN } from '@/lib/bridge-jobs';
 import { serverInfoKey } from '@/lib/auth-failure';
 
 import type { BookListQuery, BookMetaOptions } from './client';
-import type { PodcastEpisodeOrder, StatsRange } from './types';
+import type { PodcastEpisodeOrder, PortraitRole, StatsRange } from './types';
 
 /** Centralized query keys so mutations can invalidate precisely. Every key leads with
  * the connection id (`cid`) so two servers with the same (libraryId, path) never share
@@ -117,6 +117,9 @@ export const qk = {
   upcomingCalendarLink: (cid: string) => ['upcomingCalendarLink', cid] as const,
   /** The people of the caller's books with a portrait, capability `person_portraits`. */
   personPortraits: (cid: string) => ['personPortraits', cid] as const,
+  /** What the catalogue says of one name in one role, capability `person_descriptions`. */
+  personProfile: (cid: string, role: PortraitRole, name: string) =>
+    ['personProfile', cid, role, name] as const,
   /** The car's Library tab: a library's newest books, one page (`src/car`). */
   carLibrary: (cid: string, lib: number) => ['car', 'library', cid, lib] as const,
   /** The managed modules as an admin sees them (`GET /admin/modules`). */

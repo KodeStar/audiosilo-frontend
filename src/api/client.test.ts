@@ -2555,6 +2555,35 @@ describe('ApiClient person portraits (capability person_portraits)', () => {
   });
 });
 
+describe('ApiClient person profiles (capability person_descriptions)', () => {
+  const c = () => new ApiClient('https://h', 'tok');
+
+  it('asks GET /people/profile for one name in one role', async () => {
+    const profile = {
+      person_id: 'a-s-byatt',
+      name: 'A. S. Byatt',
+      role: 'author',
+      description: 'An English novelist and critic.',
+    };
+    const fetchMock = installFetch(() => ({ status: 200, body: profile }));
+    await expect(c().personProfile('author', 'A. S. Byatt')).resolves.toEqual(profile);
+    expect(sent(fetchMock)).toMatchObject({
+      url: 'https://h/api/v1/people/profile?name=A.+S.+Byatt&role=author',
+      method: 'GET',
+    });
+  });
+
+  it("reads the server's own 404 as nothing known, and no other refusal", async () => {
+    installFetch(() => ({ status: 404, body: { error: 'no such person' } }));
+    await expect(c().personProfile('narrator', 'Nobody')).resolves.toBeNull();
+    installFetch(() => ({ status: 500, body: { error: 'could not load the person' } }));
+    await expect(c().personProfile('narrator', 'Nobody')).rejects.toMatchObject({ status: 500 });
+    // A 404 with no envelope is a proxy's: it says nothing of the person.
+    installFetch(() => ({ status: 404, body: 'not found' }));
+    await expect(c().personProfile('narrator', 'Nobody')).rejects.toMatchObject({ status: 404 });
+  });
+});
+
 describe('ApiClient household and cast (Phase 8)', () => {
   const c = () => new ApiClient('https://h', 'tok');
   // The server's exact answers (audiosilo-server internal/api household_test.go).

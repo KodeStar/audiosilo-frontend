@@ -264,7 +264,8 @@ deterministic palette that draws the procedural cover.
 | Stat | Bricolage Grotesque | 32/32 (25) | 750 | -0.035em | 11h 6m |
 | Story number | Bricolage Grotesque | 92/78 | 800 | -0.06em | 412 |
 | Body | Figtree | 14/21 | 400 | 0 | Kaladin decides to stop waiting to die. |
-| Recap body | Figtree | 14.5/24 | 400 | 0 | (Story so far paragraphs) |
+| Reading text | Figtree | 15/24 (15/21 in the apps) | 400 | 0 | (About, Story so far, a person's description; `READING_CLASS`) |
+| Recap excerpt | Figtree | 14.5/24 (14.5/21 in the apps) | 400 muted | 0 | (Previously on's paragraph) |
 | Label | Figtree | 13/18 | 650 | 0 | Skip forward |
 | Caption | Figtree | 12.5/18 | 400 muted | 0 | 22h 27m left at 1.25x |
 | Eyebrow | Figtree | 12/16 | 650 caps | +0.06em | THE STORMLIGHT ARCHIVE · BOOK 1 |
@@ -589,7 +590,9 @@ are rounded squares with a faint waveform. Where the community catalogue has an 
 author or narrator (served through the listener's own server), it fills the same shape over the
 monogram, in the style the listener picks in Settings > Appearance (Painted, the default, Engraved, Flat,
 or Initials only), never a photograph. The monogram is the fallback: it shows while the image loads, for anyone without
-one, and when every style fails. Listeners are always monograms. Character tokens: initial on a hue per character; hidden
+one, and when every style fails. Listeners are always monograms. On an author's or narrator's page the
+catalogue's description of them runs under the name as reading text, at most 640 wide, never clamped; on a phone
+and under large text it runs below the portrait instead. Without one nothing takes its place. Character tokens: initial on a hue per character; hidden
 tokens are dashed with an eye-off icon.
 
 ### Profile picker and kids mode *custom, signature*

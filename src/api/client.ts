@@ -80,6 +80,7 @@ import type {
   PeopleList,
   PeopleResponse,
   PersonPortraitsResponse,
+  PersonProfile,
   PodcastCheckResult,
   PodcastDiscoveryProvider,
   PodcastDiscoveryProviders,
@@ -92,6 +93,7 @@ import type {
   PodcastFollowResult,
   PodcastShow,
   PodcastShowsResponse,
+  PortraitRole,
   PortraitSize,
   PortraitStyle,
   ProgressEdit,
@@ -2453,6 +2455,24 @@ export class ApiClient {
   async personPortraits(signal?: AbortSignal): Promise<PersonPortraitsResponse> {
     const r = await this.request<PersonPortraitsResponse>('GET', '/people/portraits', { signal });
     return { ...r, people: r.people ?? [] };
+  }
+  /** What the community catalogue says of the person credited as `name` in `role`
+   * (capability `person_descriptions`). Null when the server has nothing for that name in
+   * the caller's books (its own 404, not a proxy's). */
+  async personProfile(
+    role: PortraitRole,
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<PersonProfile | null> {
+    try {
+      return await this.request<PersonProfile>('GET', '/people/profile', {
+        query: { name, role },
+        signal,
+      });
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404 && e.fromServer) return null;
+      throw e;
+    }
   }
   /** The URL of a person's portrait in `style`, served by this server (`GET /meta/portrait`):
    * a square JPEG of a portrait `/people/portraits` lists (anything else is a 404), with the
