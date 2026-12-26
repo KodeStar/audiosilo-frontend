@@ -5,6 +5,7 @@ import type { PortraitStyle } from '@/api/types';
 
 import { getItemStrict, persistedDocument, setItem, setItemStrict } from '@/lib/storage';
 import { isRecord } from '@/lib/storage-keys';
+import { onStoredChange, type TabChannelEnv } from '@/lib/tab-channel';
 import { DEFAULT_VIRTUAL_CHAPTER_INTERVAL } from '@/playback/book-queue';
 
 /** When the player may auto-download a book to the device: never, only on an
@@ -290,3 +291,28 @@ export const useSettings = create<SettingsState>()((set, get) => {
     setPortraitStyle: (portraitStyle) => update({ portraitStyle }),
   };
 });
+
+/**
+ * Web: take `keepEpisodes` as another tab stored it. The tabs share their downloads, so two
+ * keeping different numbers would undo each other for as long as both are open: one downloads
+ * what the other removes. A document that doesn't name it (a tab still on an older build)
+ * changes nothing. Returns the unsubscribe; the other settings are each tab's until it loads.
+ */
+export function followKeepEpisodes(env?: TabChannelEnv): () => void {
+  return onStoredChange(
+    SETTINGS_KEY,
+    (raw) => {
+      let doc: unknown;
+      try {
+        doc = raw ? JSON.parse(raw) : null;
+      } catch {
+        return;
+      }
+      if (!isRecord(doc) || !('keepEpisodes' in doc)) return;
+      const keepEpisodes = toKeepEpisodes(doc.keepEpisodes);
+      if (keepEpisodes !== useSettings.getState().keepEpisodes)
+        useSettings.setState({ keepEpisodes });
+    },
+    env,
+  );
+}

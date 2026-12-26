@@ -36,8 +36,9 @@ export type FollowedEpisodes = {
 /** The listener's place in an episode. */
 export type EpisodePlace = 'new' | 'started' | 'finished';
 
-/** One show's episodes to keep, newest first, finished ones among them. */
-type ShowLatest = { show: FollowedEpisodes; latest: AheadBook[] };
+/** One show's episodes to keep, newest first, finished ones among them. `beyond`: the places
+ * its list left unfilled, when the show can have episodes past the ones read. */
+type ShowLatest = { show: FollowedEpisodes; latest: AheadBook[]; beyond: number };
 
 /** A show's newest `count` episodes. `kept`: the content keys of `latestByShow`. */
 function latestOf(show: FollowedEpisodes, count: number, kept: ReadonlySet<string>): AheadBook[] {
@@ -71,7 +72,11 @@ export function latestByShow(
   const kept = new Set(
     entries.filter((e) => e.origin === 'episodes' && e.status === 'downloaded').map(contentKeyOf),
   );
-  return shows.map((show) => ({ show, latest: latestOf(show, count, kept) }));
+  return shows.map((show) => {
+    const latest = latestOf(show, count, kept);
+    const cut = (show.episodes?.length ?? 0) >= LATEST_LISTED;
+    return { show, latest, beyond: cut ? count - latest.length : 0 };
+  });
 }
 
 /** The episodes to have on the device, in the order to download them: every show's newest,
@@ -111,9 +116,11 @@ const byPublished = (a: DownloadEntry, b: DownloadEntry): number =>
 
 /**
  * The downloads to remove now: this rule's own that are finished, no longer among their
- * show's latest (the oldest beyond what the show still waits for, `STILL_TO_COME`), or of a
- * show no longer followed. Never one the listener is in the middle of or has loaded
- * (`inUse`), nor one being transferred (it is looked at again when it lands).
+ * show's latest (the oldest beyond what the show still waits for, `STILL_TO_COME`, and the
+ * places nothing newer fills, `beyond`: a server that fetched none of a daily show's last
+ * twenty takes nothing away), or of a show no longer followed. Never one the listener is in
+ * the middle of or has loaded (`inUse`), nor one being transferred (it is looked at again when
+ * it lands).
  */
 export function outdated({
   entries,
@@ -161,11 +168,12 @@ export function outdated({
     else older.set(showKey, [...(older.get(showKey) ?? []), e]);
   }
   for (const [showKey, held] of older) {
-    const waitedFor = (byShow.get(showKey)?.latest ?? []).filter((b) => {
+    const of = byShow.get(showKey);
+    const waitedFor = (of?.latest ?? []).filter((b) => {
       const state = states.get(contentKeyOf(b));
       return state !== undefined && STILL_TO_COME.has(state);
     }).length;
-    out.push(...held.sort(byPublished).slice(waitedFor));
+    out.push(...held.sort(byPublished).slice(waitedFor + (of?.beyond ?? 0)));
   }
   return out;
 }

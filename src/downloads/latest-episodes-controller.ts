@@ -22,11 +22,12 @@ import { mapLimit } from '@/lib/map-limit';
 import { onNetworkChange } from '@/lib/network';
 import { isInProgress } from '@/lib/progress-view';
 import { sharedStart } from '@/lib/shared-start';
+import { tabLock } from '@/lib/tab-lock';
 import { readLocalPlaces, resumeLookupOf } from '@/playback/progress-sync';
 import { selectBookKey, usePlayer } from '@/playback/store';
 import { activeProfile, profileConnectionIds, useProfiles } from '@/stores/profiles';
 import { useSession } from '@/stores/session';
-import { useSettings } from '@/stores/settings';
+import { followKeepEpisodes, useSettings } from '@/stores/settings';
 
 import type { KeepAheadStatus } from './keep-ahead';
 import {
@@ -73,10 +74,28 @@ type Followed = { connectionId: string; shows: FollowedEpisodes[]; progress: Pro
  * an answer read again unchanged stays the same object. */
 const weighed = new WeakSet<object>();
 
+/** Whether this rule keeps an episode of `show` that `page`, read `at`, doesn't list,
+ * downloaded since: another tab planned from a later list than this one. */
+function keepsLater(
+  cid: string,
+  show: PodcastShow,
+  { data: page, dataUpdatedAt: at }: { data?: PodcastEpisodePage; dataUpdatedAt: number },
+): boolean {
+  return Object.values(useDownloads.getState().entries).some(
+    (e) =>
+      e.origin === 'episodes' &&
+      e.connectionId === cid &&
+      e.libraryId === show.library_id &&
+      e.manifest.book.episode?.show_path === show.path &&
+      Date.parse(e.manifest.savedAt) > at &&
+      !page?.episodes.some((ep) => ep.path === e.path),
+  );
+}
+
 /** A show's newest episodes. The app coming back in front marks every cached answer stale
  * (`refreshAfterResume`), which would read every followed show again at each glance at the
  * phone: an answer still young by the clock is taken as it is, unless a list of the show
- * read since (its page, Home's) says something new. */
+ * read since (its page, Home's) or a download (`keepsLater`) says something new. */
 async function newestEpisodes(
   cid: string,
   client: ApiClient,
@@ -91,12 +110,28 @@ async function newestEpisodes(
   if (
     own?.data &&
     Date.now() - own.dataUpdatedAt < Number(options.staleTime) &&
-    lists.every((s) => s.dataUpdatedAt <= own.dataUpdatedAt || (s.data && weighed.has(s.data)))
+    lists.every((s) => s.dataUpdatedAt <= own.dataUpdatedAt || (s.data && weighed.has(s.data))) &&
+    !keepsLater(cid, show, own)
   )
     return own.data.episodes;
   const { episodes } = await fetchFailFast({ ...options, staleTime: 0 });
   for (const { data } of lists) if (data) weighed.add(data);
   return episodes;
+}
+
+/** Where `cid`'s listener is in everything, as its server says (at most a minute old). */
+const readProgress = (cid: string, client: ApiClient): Promise<Progress[]> =>
+  fetchFailFast({ ...allProgressQuery(cid, client), staleTime: 60_000 });
+
+/** `followed` with its listener's places as they are now, or null when they can't be read. */
+async function withPlacesNow(followed: Followed): Promise<Followed | null> {
+  const client = resolveClient(followed.connectionId);
+  if (!client) return null;
+  try {
+    return { ...followed, progress: await readProgress(followed.connectionId, client) };
+  } catch {
+    return null;
+  }
 }
 
 /** What `cid`'s listener follows and where they are, or null for a server with no podcast
@@ -108,7 +143,7 @@ async function readFollowed(cid: string): Promise<Followed | null> {
   if (!libraries.some(isPodcastLibrary)) return null;
   const [mine, progress] = await Promise.all([
     fetchFailFast(myPodcastsQuery(cid, client)),
-    fetchFailFast({ ...allProgressQuery(cid, client), staleTime: 60_000 }),
+    readProgress(cid, client),
   ]);
   const shows = await mapLimit(
     mine.shows,
@@ -125,7 +160,8 @@ async function readFollowed(cid: string): Promise<Followed | null> {
 
 /** Where the listener is in an episode of the connections read, by content key: the server's
  * row or this device's own newer place (an episode listened to offline is in progress before
- * its server hears of it). */
+ * its server hears of it). One with listening still to be sent and no place saved yet is in
+ * progress too: another tab has just started it. */
 async function placesIn(read: readonly Followed[]): Promise<(key: string) => EpisodePlace> {
   const rows = new Map(
     read.flatMap(({ connectionId, progress }) =>
@@ -138,9 +174,9 @@ async function placesIn(read: readonly Followed[]): Promise<(key: string) => Epi
     const key = contentKey(cid, libraryId, path);
     if (known.has(key)) return;
     const place = resumeLookupOf(rows.get(key) ?? null, local, cid, libraryId, path);
-    if (place.kind !== 'progress') return;
-    const { progress } = place;
-    known.set(key, progress.finished ? 'finished' : isInProgress(progress) ? 'started' : 'new');
+    const at = place.kind === 'progress' ? place.progress : null;
+    if (at?.finished) known.set(key, 'finished');
+    else if ((at && isInProgress(at)) || local.pending.has(key)) known.set(key, 'started');
   };
   for (const { connectionId, shows } of read) {
     for (const show of shows)
@@ -180,7 +216,7 @@ export async function runLatestEpisodes(active = () => true): Promise<void> {
       profileConnectionIds().map((cid) => readFollowed(cid).catch(() => null)),
     );
     const read = answers.filter((a): a is Followed => a !== null);
-    const placeOf = await placesIn(read);
+    const placeAtStart = await placesIn(read);
     const shows = latestByShow(
       read.flatMap((r) => r.shows),
       count,
@@ -189,17 +225,22 @@ export async function runLatestEpisodes(active = () => true): Promise<void> {
     const plan = await carryOutPlan({
       count,
       network,
-      window: latestWindow(shows, placeOf),
+      window: latestWindow(shows, placeAtStart),
       origin: 'episodes',
       current,
       publish,
     });
     if (!plan) return;
+    // The starts can take long (a read waits while the device has no network), and one of
+    // these can have been listened to meanwhile: what goes is decided on the places as they
+    // are now, and a server that can't give them keeps everything.
+    const still = (await Promise.all(read.map(withPlacesNow))).filter((r) => r !== null);
+    const placeOf = await placesIn(still);
     // After the starts: what is still to come keeps an older one in its place meanwhile. The
     // registry changes with each that goes, so a plan held back for room is made again.
     const old = outdated({
       entries: Object.values(useDownloads.getState().entries),
-      connectionIds: new Set(read.map((r) => r.connectionId)),
+      connectionIds: new Set(still.map((r) => r.connectionId)),
       shows,
       slots: plan.slots,
       placeOf,
@@ -229,17 +270,24 @@ function peopleSignature(): string {
 const finishedCount = (rows: unknown): number =>
   Array.isArray(rows) ? (rows as Progress[]).filter((p) => p.finished).length : 0;
 
+/** One tab of the web player plans at a time: they share their downloads and hear of the same
+ * changes at once, and the second then finds what the first queued instead of fetching it too. */
+const inOneTab = tabLock('audiosilo-latest-episodes');
+
 /**
  * Plan whenever an input changes: the two settings, the person listening, the downloads
- * registry, the followed shows or an episode list read again, an item finished, the network
- * (native: Wi-Fi coming back), and the app coming back in front. All but the settings are
+ * registry, the followed shows or an episode list read again (or marked to be: a follow or an
+ * unfollow, with nothing on screen that reads them), an item finished, the network (native:
+ * Wi-Fi coming back), and the app coming back in front. All but the settings are
  * watched only while the settings let it work. Returns a teardown. Not started by the car's
  * stack: a car session starts what it needs to play.
  */
 export const startLatestEpisodes = sharedStart(runLatestEpisodesController);
 
 function runLatestEpisodesController(): () => void {
-  const { schedule, watch, cancel, stop } = planLoop(runLatestEpisodes);
+  const { schedule, watch, cancel, stop } = planLoop((active) =>
+    inOneTab(() => runLatestEpisodes(active)),
+  );
   const on = () => {
     const s = useSettings.getState();
     return s.keepEpisodes > 0 && s.autoDownloadNext !== 'never';
@@ -259,7 +307,9 @@ function runLatestEpisodesController(): () => void {
       }),
       watch(registrySignature, onRegistryChange),
       queryClient.getQueryCache().subscribe((event) => {
-        if (event.type !== 'updated' || event.action.type !== 'success') return;
+        if (event.type !== 'updated') return;
+        const { type } = event.action;
+        if (type !== 'success' && type !== 'invalidate') return;
         const key = event.query.queryKey;
         if (isFollowedShowsKey(key)) schedule();
         else if (isAllProgressKey(key)) {
@@ -286,6 +336,7 @@ function runLatestEpisodesController(): () => void {
     }
   };
   let last = settingsSignature();
+  const unfollowTabs = followKeepEpisodes();
   const unsubscribe = useSettings.subscribe(() => {
     if (settingsSignature() === last) return;
     last = settingsSignature();
@@ -295,6 +346,7 @@ function runLatestEpisodesController(): () => void {
 
   return () => {
     stop();
+    unfollowTabs();
     unsubscribe();
     for (const off of inputs) off();
   };

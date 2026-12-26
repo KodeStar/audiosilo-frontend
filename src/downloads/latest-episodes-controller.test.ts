@@ -56,16 +56,17 @@ jest.mock('@/stores/session', () => ({
   onConnectionRemoved: () => () => {},
 }));
 let mockMirror: Record<string, unknown> = {};
+let mockPending: string[] = [];
 jest.mock('@/playback/progress-sync', () => ({
-  readLocalPlaces: async () => mockMirror,
+  readLocalPlaces: async () => ({ mirror: mockMirror, pending: new Set(mockPending) }),
   resumeLookupOf: (
     server: { finished: boolean; position: number } | null,
-    local: Record<string, { finished: boolean; position: number }>,
+    local: { mirror: Record<string, { finished: boolean; position: number }> },
     cid: string,
     lib: number,
     path: string,
   ) => {
-    const progress = local[`${cid}:${lib}:${path}`] ?? server;
+    const progress = local.mirror[`${cid}:${lib}:${path}`] ?? server;
     return progress ? { kind: 'progress', progress } : { kind: 'empty' };
   },
 }));
@@ -207,6 +208,7 @@ beforeEach(() => {
   useDownloads.setState({ entries: {}, supported: true, hydrated: true, download, prune });
   mockLoaded = null;
   mockMirror = {};
+  mockPending = [];
   mockDeclined.clear();
   mockPeople = { hydrated: true, kids: false, ids: ['c1', 'c2'] };
   useSettings.setState({ keepEpisodes: 1, autoDownloadNext: 'wifi' });
@@ -274,6 +276,44 @@ describe('runLatestEpisodes', () => {
     mockLoaded = { connectionId: 'c1', libraryId: 7, path: 'Show/2.mp3' };
     await runLatestEpisodes();
     expect(pruned()).toEqual(['c1:Show/0.mp3']);
+  });
+
+  it('keeps one another tab has just started, its place not saved yet', async () => {
+    setEntries(entry('c1', 'Show/3.mp3'), entry('c1', 'Show/2.mp3'), entry('c1', 'Show/1.mp3'));
+    mockPending = ['c1:7:Show/2.mp3'];
+    await runLatestEpisodes();
+    expect(pruned()).toEqual(['c1:Show/1.mp3']);
+  });
+
+  // A start waits for a device with no network, for hours: what was listened to meanwhile
+  // stays, and so does everything of a server that can't say any more.
+  it('decides what goes on where the listener is after the starts', async () => {
+    const held = [entry('c1', 'Show/2.mp3'), entry('c1', 'Show/1.mp3'), entry('c1', 'Show/0.mp3')];
+    const heardWhileItWaits = (meanwhile: () => void) => {
+      const now = jest.spyOn(Date, 'now');
+      const start = Date.now();
+      setEntries(...held);
+      clients.c1.item.mockImplementationOnce(async (_lib, path) => {
+        now.mockReturnValue(start + 3 * 3600_000);
+        meanwhile();
+        return item(path);
+      });
+      return runLatestEpisodes().finally(() => now.mockRestore());
+    };
+    await heardWhileItWaits(() => {
+      mockMirror = { 'c1:7:Show/1.mp3': { finished: false, position: 60 } };
+      servers.c1.progress = [{ library_id: 7, path: 'Show/0.mp3', finished: false, position: 9 }];
+    });
+    expect(queued()).toEqual(['c1:Show/3.mp3:episodes']);
+    expect(pruned()).toEqual([]);
+
+    (queryClient as QueryClient).clear();
+    mockMirror = {};
+    servers.c1.progress = [];
+    await heardWhileItWaits(() => {
+      servers.c1.down = true;
+    });
+    expect(pruned()).toEqual([]);
   });
 
   // Removing one takes a while: what changed meanwhile counts for the next.
@@ -381,6 +421,22 @@ describe('runLatestEpisodes', () => {
   });
 });
 
+// Two tabs of the web player share the downloads, not the lists each has read.
+it('reads a list again when another tab keeps an episode it does not know', async () => {
+  const reads = clients.c1.podcastEpisodes;
+  setEntries(entry('c1', 'Show/3.mp3'));
+  await runLatestEpisodes();
+  servers.c1.episodes = [ep(4), ep(3), ep(2), ep(1)];
+  const theirs = entry('c1', 'Show/4.mp3');
+  theirs['c1:7:Show/4.mp3'].manifest.savedAt = new Date(Date.now() + 1000).toISOString();
+  setEntries(theirs);
+  await runLatestEpisodes();
+  // Episode 4 stands, and the 3 that tab removed for it is not fetched again.
+  expect(reads).toHaveBeenCalledTimes(2);
+  expect(queued()).toEqual([]);
+  expect(pruned()).toEqual([]);
+});
+
 describe('startLatestEpisodes', () => {
   let stop: () => void = () => undefined;
   beforeEach(() => jest.useFakeTimers());
@@ -453,6 +509,11 @@ describe('startLatestEpisodes', () => {
     expect(await planned(() => qc.setQueryData(qk.myPodcasts('c1'), (d: unknown) => d))).toBe(true);
     const list = qk.latestEpisodes('c1', 7, 'Show', 20);
     expect(await planned(() => qc.setQueryData(list, (d: unknown) => d))).toBe(true);
+    // A follow or an unfollow with no screen up that reads the followed shows.
+    expect(await planned(() => void qc.invalidateQueries({ queryKey: qk.myPodcasts('c1') }))).toBe(
+      true,
+    );
+    await settle();
     // The progress list, read again as something plays, is no change; a finish is.
     const row = { library_id: 7, path: 'Show/3.mp3', position: 60 };
     const places = (finished: boolean) => () =>

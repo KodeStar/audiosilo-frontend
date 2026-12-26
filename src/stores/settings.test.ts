@@ -1,6 +1,10 @@
 import type AsyncStorageType from '@react-native-async-storage/async-storage';
 
-import type { useSettings as UseSettings } from '@/stores/settings';
+import type {
+  followKeepEpisodes as FollowKeepEpisodes,
+  useSettings as UseSettings,
+} from '@/stores/settings';
+import { fakeBrowser } from '@/testing/fake-browser';
 
 const KEY = 'audiosilo.settings';
 
@@ -9,6 +13,7 @@ const KEY = 'audiosilo.settings';
 // gets a fresh module registry - and with it a fresh store and an empty storage mock.
 let AsyncStorage: typeof AsyncStorageType;
 let useSettings: typeof UseSettings;
+let followKeepEpisodes: typeof FollowKeepEpisodes;
 // `os` sets the fresh registry's Platform.OS before the store module (and its DEFAULTS)
 // loads; the jest preset's own platform otherwise.
 function load(os?: string) {
@@ -16,7 +21,8 @@ function load(os?: string) {
   /* eslint-disable @typescript-eslint/no-require-imports */
   if (os) require('react-native').Platform.OS = os;
   AsyncStorage = require('@react-native-async-storage/async-storage').default;
-  useSettings = (require('@/stores/settings') as typeof import('@/stores/settings')).useSettings;
+  ({ useSettings, followKeepEpisodes } =
+    require('@/stores/settings') as typeof import('@/stores/settings'));
   /* eslint-enable @typescript-eslint/no-require-imports */
 }
 
@@ -236,6 +242,28 @@ describe('settings store', () => {
     useSettings.getState().setKeepEpisodes(5);
     await restart();
     expect(useSettings.getState().keepEpisodes).toBe(5);
+  });
+
+  // Two tabs share their downloads: with a number each, one fetches what the other removes.
+  it('takes the number of episodes another tab chose, and nothing else', async () => {
+    const browser = fakeBrowser();
+    const [here, there] = [browser.tab(), browser.tab()];
+    await useSettings.getState().hydrate();
+    useSettings.getState().setKeepEpisodes(5);
+    const stop = followKeepEpisodes(here);
+    const save = async (doc: unknown) => {
+      there.localStorage.setItem(KEY, typeof doc === 'string' ? doc : JSON.stringify(doc));
+      await Promise.resolve();
+      return useSettings.getState().keepEpisodes;
+    };
+    expect(await save({ keepEpisodes: 1, skipForward: 45 })).toBe(1);
+    expect(useSettings.getState().skipForward).toBe(30);
+    // A tab on an older build saves no number; a broken document says nothing.
+    expect(await save({ skipForward: 60 })).toBe(1);
+    expect(await save('{')).toBe(1);
+    expect(await save({ keepEpisodes: 0 })).toBe(0);
+    stop();
+    expect(await save({ keepEpisodes: 3 })).toBe(0);
   });
 
   it('persists and round-trips Smart Speed and Voice Boost', async () => {

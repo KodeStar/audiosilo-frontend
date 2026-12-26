@@ -6,6 +6,7 @@ import { planKeepAhead, type KeepAheadInput } from './keep-ahead';
 import {
   type EpisodePlace,
   type FollowedEpisodes,
+  LATEST_LISTED,
   latestByShow,
   latestWindow,
   outdated,
@@ -189,6 +190,28 @@ describe('what is removed', () => {
     const entries = [held(3), held(2), held(4)];
     const r = plan({ shows: [show([ep(6), ep(5), ep(4), ep(3), ep(2)])], entries, count: 2 });
     expect(r).toMatchObject({ start: ['Show/6.mp3', 'Show/5.mp3'], gone: ['Show/2.mp3'] });
+  });
+
+  it('keeps older ones while none of the newest it reads is on the server', () => {
+    const absent = (n: number) =>
+      Array.from({ length: n }, (_, i) =>
+        ep(28 - i, { downloaded: false, path: `Show/new-${i}.mp3` }),
+      );
+    const entries = [held(3), held(2), held(1)];
+    const gone = (episodes: PodcastEpisode[]) =>
+      plan({ shows: [show(episodes)], entries, count: 2 }).gone;
+    expect(gone(absent(LATEST_LISTED))).toEqual(['Show/1.mp3']);
+    // One newer one that is there takes a place.
+    const five = held(5, { path: 'Show/5.mp3' });
+    expect(
+      plan({
+        shows: [show([...absent(LATEST_LISTED - 1), ep(5)])],
+        entries: [five, ...entries],
+        count: 2,
+      }).gone,
+    ).toEqual(['Show/1.mp3', 'Show/2.mp3']);
+    // A list that ends before twenty is all the show has: these are not of it any more.
+    expect(gone(absent(3))).toEqual(['Show/1.mp3', 'Show/2.mp3', 'Show/3.mp3']);
   });
 
   it('gives its room up when the new one does not fit, or will not come', () => {
