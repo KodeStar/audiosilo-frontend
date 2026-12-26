@@ -5,7 +5,7 @@ import { act, renderHook } from '@testing-library/react-native';
 import type { ApiClient } from '@/api/client';
 import type { Book, BookFile, ChaptersResponse } from '@/api/types';
 import type { KeptReadalong, RefusedReadalong } from '@/downloads/readalong-file';
-import type { DownloadEntry, DownloadManifest } from '@/downloads/types';
+import type { DownloadEntry, DownloadManifest, DownloadOrigin } from '@/downloads/types';
 
 // The store resolves its file storage from './engine' (Metro picks the per-platform
 // impl) and reads `engine.supported` at import time. Mock it with a fully-featured
@@ -250,6 +250,7 @@ import {
   useIsDownloaded,
 } from '@/downloads/store';
 import { onConnectionRemoved } from '@/stores/session';
+import { useSettings } from '@/stores/settings';
 /* eslint-enable import/first */
 
 // Typed handle to the mocked engine's jest.fn members.
@@ -2996,6 +2997,16 @@ describe('podcast episodes', () => {
       });
     const hold = (e: DownloadEntry) => useDownloads.setState({ entries: { [key]: e } });
     const prune = () => useDownloads.getState().prune('c1', 2, 'Show/Monday.mp3');
+    beforeEach(() => {
+      useSettings.setState({ keepEpisodes: 1, autoDownloadNext: 'wifi' });
+      mockFetchQuery.mockImplementation(async ({ queryKey }) =>
+        queryKey[0] === 'item' ? episodeBook(true) : chapters,
+      );
+    });
+    afterEach(() => {
+      useSettings.setState({ keepEpisodes: 0 });
+      mockCanAutoDownload.mockReset().mockResolvedValue(true);
+    });
 
     it('downloads one its server holds, and never asks a server to fetch one', async () => {
       const ask = (book: Book) =>
@@ -3008,15 +3019,36 @@ describe('podcast episodes', () => {
       expect(entry()).toMatchObject({ status: 'downloaded', origin: 'episodes' });
     });
 
-    it('drops one whose server let the file go while it waited its turn', async () => {
-      mockFetchQuery.mockImplementation(async ({ queryKey }) =>
-        queryKey[0] === 'item' ? episodeBook(false) : chapters,
-      );
+    it.each<[string, () => void]>([
+      [
+        'its server let the file go',
+        () => mockFetchQuery.mockImplementation(async () => episodeBook(false)),
+      ],
+      // Streaming one its server may not have would have the server fetch it.
+      [
+        'its server can’t say whether it has it',
+        () => mockFetchQuery.mockImplementation(async () => Promise.reject(new Error('down'))),
+      ],
+      ['the device left Wi-Fi', () => mockCanAutoDownload.mockResolvedValue(false)],
+      ['the setting was turned off', () => useSettings.setState({ keepEpisodes: 0 })],
+    ])('drops one waiting its turn once %s', async (_what, change) => {
+      change();
       await useDownloads.getState().download('c1', 2, episodeBook(true), chapters, 'episodes');
       await settle();
       expect(entry()).toBeUndefined();
       expect(mockEngine.downloadFile).not.toHaveBeenCalled();
       expect(isDeclined('c1', 2, 'Show/Monday.mp3')).toBe(false);
+    });
+
+    it('leaves one the listener asked for while it was being checked', async () => {
+      let answer!: (book: Book) => void;
+      mockFetchQuery.mockImplementation(() => new Promise((r) => (answer = r as typeof answer)));
+      await useDownloads.getState().download('c1', 2, episodeBook(true), chapters, 'episodes');
+      await settle();
+      void useDownloads.getState().download('c1', 2, episodeBook(true), chapters);
+      answer(episodeBook(false));
+      await settle();
+      expect(entry()).toMatchObject({ origin: 'listener', status: 'downloaded' });
     });
 
     it('prunes its own, files and all, without marking it declined', async () => {
@@ -4864,6 +4896,51 @@ describe('the offline companion (community metadata kept with a download)', () =
   });
 });
 
+describe('whose download goes first', () => {
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  afterEach(() => {
+    useSettings.setState({ keepEpisodes: 0 });
+    mockFetchQuery.mockReset().mockRejectedValue(new Error('not mocked'));
+  });
+
+  it("the listener's own, then the next books, then the latest episodes", async () => {
+    useSettings.setState({ keepEpisodes: 1, autoDownloadNext: 'wifi' });
+    mockFetchQuery.mockResolvedValue({ episode: { downloaded: true } });
+    mockResolveClient.mockReturnValue({
+      coverUrl: () => 'cover',
+      proxyHeadersFor: () => undefined,
+      streamUrl: () => 'stream',
+    } as unknown as ApiClient);
+    const ran: string[] = [];
+    let letGo!: () => void;
+    const first = new Promise<void>((r) => (letGo = r));
+    mockEngine.downloadFile.mockImplementation(
+      async (_c: string, _l: number, path: string, name: string) => {
+        if (name === 'cover.jpg') return 'local:cover';
+        ran.push(path);
+        if (path === 'T/First') await first;
+        return `local:${path}`;
+      },
+    );
+    const ask = (path: string, origin?: DownloadOrigin) =>
+      useDownloads
+        .getState()
+        .download('c1', 2, makeBook({ rel_path: path, size: 1 }), undefined, origin);
+    await ask('T/First');
+    await settle();
+    await ask('T/Episode 1', 'episodes');
+    await ask('T/Episode 2', 'episodes');
+    await ask('T/Next', 'keep-ahead');
+    await ask('T/Mine');
+    await ask('T/Started', 'auto');
+    // A kept episode the listener asks for is theirs, and goes with their own.
+    await ask('T/Episode 2');
+    letGo();
+    for (let i = 0; i < 20; i++) await settle();
+    expect(ran).toEqual(['T/First', 'T/Started', 'T/Episode 2', 'T/Mine', 'T/Next', 'T/Episode 1']);
+  });
+});
+
 describe('download() keeps the reserve free for automatic downloads', () => {
   const GB = 1024 ** 3;
   const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -4955,6 +5032,25 @@ describe('download() keeps the reserve free for automatic downloads', () => {
       expect(isDeclined('c1', 2, 'K/Next')).toBe(false);
     },
   );
+
+  it('lets a next book past waiting episodes, and never the other way round', async () => {
+    // 4 GB of room after the reserve.
+    mockEngine.storageEstimate.mockResolvedValue({
+      scope: 'device',
+      capacity: 64 * GB,
+      free: 10.4 * GB,
+    });
+    const ask = (path: string, size: number, origin: DownloadOrigin) =>
+      useDownloads
+        .getState()
+        .download('c1', 2, makeBook({ rel_path: path, size: size * GB }), undefined, origin);
+    const held = (path: string) => useDownloads.getState().entries[downloadKey('c1', 2, path)];
+    await expect(ask('W/Episode', 3, 'episodes')).resolves.toBe('queued');
+    await expect(ask('W/Next', 2, 'keep-ahead')).resolves.toBe('queued');
+    expect(held('W/Episode')).toBeUndefined();
+    await expect(ask('W/Episode', 3, 'episodes')).resolves.toBe('no-space');
+    expect(held('W/Next')?.origin).toBe('keep-ahead');
+  });
 
   it("does not push a listener's own download aside", async () => {
     mockEngine.storageEstimate.mockResolvedValue({

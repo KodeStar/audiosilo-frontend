@@ -65,6 +65,18 @@ export function isPlannedAhead(origin: DownloadOrigin | undefined): boolean {
   return origin === 'keep-ahead' || origin === 'episodes';
 }
 
+const TURN: Record<DownloadOrigin, number> = { auto: 0, listener: 1, 'keep-ahead': 2, episodes: 3 };
+
+/** Whose waiting download goes first, lowest first: the book being started, what the
+ * listener asked for, the next books, then the latest episodes. */
+export const turnOf = (origin: DownloadOrigin | undefined): number => TURN[origin ?? 'listener'];
+
+/** Whether a waiting download (`held`) makes way for one that `asking` wants when there is
+ * not room for both: one planned ahead, for whatever goes before it. */
+export function makesWay(held: DownloadOrigin | undefined, asking: DownloadOrigin): boolean {
+  return isPlannedAhead(held) && turnOf(asking) < turnOf(held);
+}
+
 /** What `download` did with a request: `queued` it, or why not - `exists` (already
  * queued, downloading or on the device), `unsupported` (no offline storage here),
  * `transcoded` (web: this browser plays the book through the server's transcoder, so its

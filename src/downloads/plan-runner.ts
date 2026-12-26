@@ -17,7 +17,13 @@ import {
   type NetworkGate,
 } from './keep-ahead';
 import { isDeclined, useDownloads } from './store';
-import type { DownloadOrigin, DownloadOutcome, DownloadStatus } from './types';
+import {
+  type DownloadEntry,
+  type DownloadOrigin,
+  type DownloadOutcome,
+  type DownloadStatus,
+  makesWay,
+} from './types';
 
 /**
  * Acting on a `planKeepAhead` plan, and planning again when something changes: what "Keep
@@ -78,6 +84,20 @@ async function startOne(
   return useDownloads.getState().download(cid, libraryId, item, chapters, origin);
 }
 
+/** What the registry's downloads still have to write, as a plan of `origin` counts it: not a
+ * waiting one that makes way for it (the store has it step aside, `queueBook`), so queued
+ * episodes never make the next book read as not fitting. */
+function pendingFor(origin: DownloadOrigin): number {
+  const { entries, elsewhere } = useDownloads.getState();
+  const stands = ([key, e]: [string, DownloadEntry]) =>
+    e.status !== 'queued' || !makesWay(e.origin, origin) || elsewhere[key];
+  return pendingBytes(
+    Object.entries(entries)
+      .filter(stands)
+      .map(([, e]) => e),
+  );
+}
+
 /** Plan `window` and start what the plan says, telling `publish` what it is doing. Resolves
  * the plan it carried out, or null once `current` says something changed meanwhile. */
 export async function carryOutPlan({
@@ -117,7 +137,7 @@ export async function carryOutPlan({
       unavailable,
       tooBig: tooBig.keys,
       storage,
-      pending: pendingBytes(Object.values(entries)),
+      pending: pendingFor(origin),
     });
     publish(plan.status, plan.slots);
     let turnedAway = false;

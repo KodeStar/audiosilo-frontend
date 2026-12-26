@@ -1,7 +1,7 @@
 import { pathLeaf } from '@/lib/paths';
 import { swRegistrationFailed } from '@/lib/sw-registration';
 
-import type { DownloadEntry, StorageEstimate } from './types';
+import { type DownloadEntry, type StorageEstimate, turnOf } from './types';
 
 /**
  * The Downloads page's arithmetic, pure: which rows go where, how much each server
@@ -60,8 +60,8 @@ export function bytesToGo(e: Pick<DownloadEntry, 'bytes' | 'totalBytes'>): numbe
 
 const ACTIVE_ORDER = { downloading: 0, queued: 1, error: 2 } as const;
 
-/** The two lists: in progress (running first, then waiting in the order asked, then
- * failed) and ready offline (newest first). */
+/** The two lists: in progress (running first, then waiting in the order they go, `turnOf`
+ * then the order asked, then failed) and ready offline (newest first). */
 export function splitDownloads(entries: Iterable<DownloadEntry>): {
   active: DownloadEntry[];
   ready: DownloadEntry[];
@@ -73,6 +73,7 @@ export function splitDownloads(entries: Iterable<DownloadEntry>): {
     (a, b) =>
       ACTIVE_ORDER[a.status as keyof typeof ACTIVE_ORDER] -
         ACTIVE_ORDER[b.status as keyof typeof ACTIVE_ORDER] ||
+      (a.status === 'queued' ? turnOf(a.origin) - turnOf(b.origin) : 0) ||
       a.manifest.savedAt.localeCompare(b.manifest.savedAt),
   );
   ready.sort((a, b) => b.manifest.savedAt.localeCompare(a.manifest.savedAt));

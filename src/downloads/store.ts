@@ -2,6 +2,7 @@ import { AppState, Platform } from 'react-native';
 import { create } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 
+import type { ApiClient } from '@/api/client';
 import { resolveClient } from '@/api/connection-clients';
 import {
   bookKeyParts,
@@ -96,7 +97,9 @@ import {
   type DownloadOutcome,
   type DownloadStatus,
   isPlannedAhead,
+  makesWay,
   type StorageEstimate,
+  turnOf,
 } from './types';
 
 export const downloadKey = contentKey;
@@ -634,16 +637,16 @@ function queueBook(
     const need = estimateBytes(book);
     const entries = Object.entries(useDownloads.getState().entries);
     const room = roomLeft(storage, pendingBytes(entries.map(([, e]) => e)));
-    // The book being listened to outranks what was planned ahead and still waits its turn:
-    // if only that stands in its way, it steps aside (planned again around the book, when
-    // it still fits). One already downloading finishes.
+    // The book being listened to outranks what was planned ahead and still waits its turn, and
+    // the next books the latest episodes (`makesWay`): if only that stands in its way, it steps
+    // aside (planned again around the book, when it still fits). One already downloading
+    // finishes.
     let yielding: string[] = [];
     if (room !== null && need > room) {
-      if (origin !== 'auto') return 'no-space';
       // Not another tab's: this one cannot take its download off its queue.
       const { elsewhere } = useDownloads.getState();
       yielding = entries
-        .filter(([k, e]) => isPlannedAhead(e.origin) && e.status === 'queued' && !elsewhere[k])
+        .filter(([k, e]) => makesWay(e.origin, origin) && e.status === 'queued' && !elsewhere[k])
         .map(([k]) => k);
       const others = entries.filter(([k]) => !yielding.includes(k)).map(([, e]) => e);
       const without = roomLeft(storage, pendingBytes(others));
@@ -747,8 +750,8 @@ function enqueue(
 ) {
   putEntry(key, connectionId, libraryId, book, chapterData, origin);
   if (!queue.includes(key)) {
-    // The book you start goes next, ahead of what was planned ahead and still waits (the
-    // download running now is off the queue).
+    // Of the books you started, the latest goes next (`takeNext` puts them before the rest;
+    // the download running now is off the queue).
     if (origin === 'auto' && running) queue.unshift(key);
     else queue.push(key);
   }
@@ -956,7 +959,7 @@ async function episodeWaitEnded(key: string, end: EpisodeWaitEnd): Promise<void>
   enqueue(key, connectionId, libraryId, book, chapters, entry.origin ?? 'listener');
 }
 
-/** Take a waiting automatic download off the queue for the book you start, without the
+/** Take a waiting automatic download off the queue for one that goes before it, without the
  * session's decline mark (the listener didn't cancel it): its planner plans it again. A
  * waiting one planned ahead has no files yet (a planner never retries a failure). */
 function stepAside(key: string) {
@@ -2358,6 +2361,15 @@ function retryPlan(
   };
 }
 
+/** Take the download whose turn it is off the queue (`turnOf`, then the order they came in),
+ * by who wants each now: a kept episode the listener asks for meanwhile moves up. */
+function takeNext(): string | undefined {
+  const { entries } = useDownloads.getState();
+  const turn = (key: string) => turnOf(entries[key]?.origin);
+  const first = queue.reduce((best, key, i) => (turn(key) < turn(queue[best]) ? i : best), 0);
+  return queue.splice(first, 1)[0];
+}
+
 async function runQueue() {
   if (running) return;
   running = true;
@@ -2365,7 +2377,7 @@ async function runQueue() {
     // Taken off before it runs: the same book queued again while it runs (a cancel, then
     // Download) waits its own turn instead of being taken off with it.
     let key: string | undefined;
-    while ((key = queue.shift()) !== undefined) {
+    while ((key = takeNext()) !== undefined) {
       const entry = useDownloads.getState().entries[key];
       if (entry && entry.status !== 'downloaded') await runOne(key);
     }
@@ -2391,6 +2403,23 @@ async function keepCachedServerPlace(
   if (!cached) return;
   const row = serverRowOf(cached);
   await writeMirror(progressToSave(connectionId, libraryId, path, row)).catch(() => {});
+}
+
+/**
+ * Whether a latest episode whose turn came may still be fetched. It can wait for long, many
+ * of them in the queue: meanwhile the setting can be turned off or the device leave Wi-Fi, and
+ * its server drop the file (it keeps its own newest ones). Streaming it then would have the
+ * server fetch it again, which only a listener may ask for, so one whose item can't be read
+ * now is not fetched either.
+ */
+async function latestMayRun(api: ApiClient, { connectionId, libraryId, path }: BookRef) {
+  const { keepEpisodes, autoDownloadNext } = useSettings.getState();
+  if (keepEpisodes === 0 || !(await canAutoDownload(autoDownloadNext))) return false;
+  const item = await fetchFailFast({
+    ...itemQuery(connectionId, api, libraryId, path),
+    staleTime: 30_000,
+  }).catch(() => null);
+  return !!item && !isAbsentEpisode(item);
 }
 
 async function runOne(key: string) {
@@ -2441,18 +2470,12 @@ async function runOne(key: string) {
   let plan: ReturnType<typeof retryPlan> | null = null;
   const handled = new Set<string>();
   try {
-    // A latest episode can wait its turn for long, and its server drop the file meanwhile
-    // (it keeps its own newest ones): streaming it then would have the server fetch it
-    // again, which only a listener may ask for. An item that can't be read decides nothing.
     if (entry.origin === 'episodes') {
-      const item = await fetchFailFast({
-        ...itemQuery(connectionId, api, libraryId, path),
-        staleTime: 30_000,
-      }).catch(() => undefined);
+      const mayRun = await latestMayRun(api, entry);
       if (!live()) return;
-      // Still this rule's own (a listener who asked for it meanwhile gets their download).
-      const own = useDownloads.getState().entries[key]?.origin === 'episodes';
-      if (own && item && isAbsentEpisode(item)) {
+      // Dropped unmarked: its planner plans it again once it may. Still this rule's own (a
+      // listener who asked for it meanwhile gets their download).
+      if (!mayRun && useDownloads.getState().entries[key]?.origin === 'episodes') {
         void removeEntry(key);
         return;
       }
