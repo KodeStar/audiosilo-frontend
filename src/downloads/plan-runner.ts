@@ -1,5 +1,5 @@
 import { resolveClient } from '@/api/connection-clients';
-import { chaptersQuery, itemQuery } from '@/api/hooks';
+import { chaptersQuery, fetchFailFast, itemQuery } from '@/api/hooks';
 import { markEpisodeGone } from '@/api/podcast-cache';
 import { queryClient } from '@/api/provider';
 import { contentKeyOf } from '@/lib/content-key';
@@ -79,17 +79,28 @@ async function startOne(
   const client = resolveClient(cid);
   if (!client) return 'declined';
   // A fresh answer, as the store's own download asks (`chaptersQuery` alone trusts a
-  // cached one for 30 minutes): the files downloaded are the ones the server has now.
-  const [item, chapters] = await Promise.all([
-    queryClient.fetchQuery({ ...itemQuery(cid, client, libraryId, path), staleTime: 30_000 }),
-    queryClient.fetchQuery({ ...chaptersQuery(cid, client, libraryId, path), staleTime: 30_000 }),
-  ]);
-  if (origin === 'episodes' && item.episode && isAbsentEpisode(item)) {
+  // cached one for 30 minutes): the files downloaded are the ones the server has now. An
+  // episode's item is always read: one cached moments before its server fetched the file would
+  // mark it gone in lists that rightly have it there. Nor are its reads held for the network
+  // or a retry: both wait for a hidden tab to be looked at, and that tab would keep every
+  // other from planning (`inOneTab`) until then.
+  const itemOptions = itemQuery(cid, client, libraryId, path);
+  const chaptersOptions = { ...chaptersQuery(cid, client, libraryId, path), staleTime: 30_000 };
+  const kept = origin === 'episodes';
+  const [item, chapters] = await Promise.all(
+    kept
+      ? [fetchFailFast({ ...itemOptions, staleTime: 0 }), fetchFailFast(chaptersOptions)]
+      : [
+          queryClient.fetchQuery({ ...itemOptions, staleTime: 30_000 }),
+          queryClient.fetchQuery(chaptersOptions),
+        ],
+  );
+  if (kept && item.episode && isAbsentEpisode(item)) {
     markEpisodeGone(queryClient, cid, libraryId, item.episode.show_path, path);
     return 'gone';
   }
-  // The reads of a plan can wait for the network (a query is held while the device has
-  // none), and the one that comes back may be mobile data: the network rule is asked again
+  // The reads can take long (a book's are held while the device has no network), and the
+  // network that comes back may be mobile data: the network rule is asked again
   // before anything starts. The network's change plans again, with the rule as it is then.
   const gate = await networkGate();
   if (gate !== 'allowed') return gate;

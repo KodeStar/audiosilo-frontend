@@ -6743,9 +6743,9 @@ are asked, at most 10,000 rows.
     than N on the server (a daily show, its Bridge off), older ones keep the places left
     (`beyond`). The listener asking for one (Download, Retry) makes it theirs
     (`origin: 'listener'`).
-  - The starts can take hours (a read waits while the device has no network), so what goes is decided
-    on the listener's places read again after them (`withPlacesNow`); a server that can't give them
-    keeps everything.
+  - The starts can take long (each reads its item, asked once and never held for the network: the
+    run holds every other tab's plan back), so what goes is decided on the listener's places read
+    again after them (`withPlacesNow`); a server that can't give them keeps everything.
   - **Tabs of the web player share the downloads**, so they must not undo each other: the number is
     followed across tabs (`followKeepEpisodes`, the one setting that is), one tab plans at a time
     (`inOneTab`), a kept episode newer than this tab's list has the list read again (`keepsLater`),

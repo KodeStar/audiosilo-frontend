@@ -1,4 +1,4 @@
-import { QueryClient } from '@tanstack/react-query';
+import { focusManager, onlineManager, QueryClient } from '@tanstack/react-query';
 
 import type { Book, PodcastEpisode, Progress } from '@/api/types';
 import type { DownloadEntry, DownloadOrigin } from '@/downloads/types';
@@ -285,8 +285,8 @@ describe('runLatestEpisodes', () => {
     expect(pruned()).toEqual(['c1:Show/1.mp3']);
   });
 
-  // A start waits for a device with no network, for hours: what was listened to meanwhile
-  // stays, and so does everything of a server that can't say any more.
+  // A start waits for its server's answer: what was listened to meanwhile stays, and so does
+  // everything of a server that can't say any more.
   it('decides what goes on where the listener is after the starts', async () => {
     const held = [entry('c1', 'Show/2.mp3'), entry('c1', 'Show/1.mp3'), entry('c1', 'Show/0.mp3')];
     const heardWhileItWaits = (meanwhile: () => void) => {
@@ -446,6 +446,38 @@ it('reads a list again when another tab keeps an episode it does not know', asyn
   expect(queued()).toEqual([]);
   expect(pruned()).toEqual([]);
 });
+
+it('reads an episode’s item again before taking it as gone', async () => {
+  const absent = item('Show/3.mp3');
+  absent.episode = { ...absent.episode!, downloaded: false };
+  (queryClient as QueryClient).setQueryData(qk.item('c1', 7, 'Show/3.mp3'), absent);
+  await runLatestEpisodes();
+  expect(queued()).toEqual(['c1:Show/3.mp3:episodes']);
+});
+
+// The run holds the lock every tab plans under: a retry, or a read held for the network, would
+// wait until this tab is seen.
+it.each([true, false])(
+  'ends in a hidden tab when an item cannot be read (online: %s)',
+  async (online) => {
+    const qc = queryClient as QueryClient;
+    const options = qc.getDefaultOptions();
+    qc.setDefaultOptions({ queries: { ...options.queries, retry: 1, retryDelay: 0 } });
+    focusManager.setFocused(false);
+    try {
+      onlineManager.setOnline(online);
+      clients.c1.item.mockRejectedValue(new TypeError('Failed to fetch'));
+      const ended = runLatestEpisodes().then(() => 'ended');
+      const waited = new Promise((r) => setTimeout(() => r('still waiting'), 200));
+      expect(await Promise.race([ended, waited])).toBe('ended');
+      expect(queued()).toEqual([]);
+    } finally {
+      focusManager.setFocused(undefined);
+      onlineManager.setOnline(true);
+      qc.setDefaultOptions(options);
+    }
+  },
+);
 
 // The status line must not go on saying "working" for an episode that will not come.
 describe('an episode the store turns away', () => {

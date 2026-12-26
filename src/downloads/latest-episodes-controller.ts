@@ -232,7 +232,7 @@ export async function runLatestEpisodes(active = () => true): Promise<void> {
       publish,
     });
     if (!plan) return;
-    // The starts can take long (a read waits while the device has no network), and one of
+    // The starts can take long (each reads its item from its server), and one of
     // these can have been listened to meanwhile: what goes is decided on the places as they
     // are now, and a server that can't give them keeps everything.
     const still = (await Promise.all(read.map(withPlacesNow))).filter((r) => r !== null);
