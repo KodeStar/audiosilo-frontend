@@ -469,6 +469,17 @@ describe('an episode the store turns away', () => {
     expect(status()).toBe('waiting');
     expect(download).not.toHaveBeenCalled();
   });
+
+  it('keeps the older one meanwhile, also when the Wi-Fi is back a moment later', async () => {
+    setEntries(entry('c1', 'Show/2.mp3'));
+    (canAutoDownload as jest.Mock)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
+    await runLatestEpisodes();
+    expect(status()).toBe('waiting');
+    expect(pruned()).toEqual([]);
+  });
 });
 
 // The two planners share the runner. What the store turned away for room for one is not so for

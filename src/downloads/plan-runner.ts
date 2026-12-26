@@ -67,14 +67,14 @@ function markTooBig(origin: DownloadOrigin, key: string) {
 
 /** Download one planned book with its full item and chapters (the lists it was planned
  * from give no files), unless something changed while it waited.
- * Resolves what the downloads store did with it (`declined` too when the network rule no
- * longer lets it start), or `gone` for a latest episode its server let go of since the list
- * said it was there: the lists now say so, which plans again without it. */
+ * Resolves what the downloads store did with it, the network rule's answer when it no longer
+ * lets it start, or `gone` for a latest episode its server let go of since the list said it was
+ * there: the lists now say so, which plans again without it. */
 async function startOne(
   book: AheadBook,
   origin: DownloadOrigin,
   current: () => boolean,
-): Promise<DownloadOutcome | 'gone'> {
+): Promise<DownloadOutcome | Exclude<NetworkGate, 'allowed'> | 'gone'> {
   const { connectionId: cid, libraryId, path } = book;
   const client = resolveClient(cid);
   if (!client) return 'declined';
@@ -91,7 +91,9 @@ async function startOne(
   // The reads of a plan can wait for the network (a query is held while the device has
   // none), and the one that comes back may be mobile data: the network rule is asked again
   // before anything starts. The network's change plans again, with the rule as it is then.
-  if ((await networkGate()) !== 'allowed' || !current()) return 'declined';
+  const gate = await networkGate();
+  if (gate !== 'allowed') return gate;
+  if (!current()) return 'declined';
   // Not an errored one either: a planner never retries a failure on its own. The store
   // applies the automatic rules (declined this session, the reserve).
   if (useDownloads.getState().entries[contentKeyOf(book)]) return 'exists';
@@ -174,9 +176,9 @@ export async function carryOutPlan({
       else if (outcome === 'no-space') markTooBig(origin, key);
       else if (outcome === 'declined') {
         if (!current()) return null;
-        gate = await networkGate();
-        if (gate === 'allowed') refused.add(key);
-      } else continue;
+        refused.add(key);
+      } else if (outcome === 'metered' || outcome === 'never') gate = outcome;
+      else continue;
       turnedAway = true;
       break; // the books after it were planned with its room
     }
