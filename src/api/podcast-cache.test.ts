@@ -3,7 +3,7 @@ import { type InfiniteData, QueryClient } from '@tanstack/react-query';
 import { episodeBook, fetchStatus, podcastEpisode } from '@/testing/podcast-fixtures';
 
 import { qk } from './hooks';
-import { markEpisodeOnServer } from './podcast-cache';
+import { markEpisodeGone, markEpisodeOnServer } from './podcast-cache';
 import type { PodcastEpisodePage } from './types';
 
 describe('markEpisodeOnServer (fe#280)', () => {
@@ -74,6 +74,20 @@ describe('markEpisodeOnServer (fe#280)', () => {
     // One row marked is not the list read again: it is refreshed when it would have been.
     expect(state.dataUpdatedAt).toBe(read);
     expect(state.isInvalidated).toBe(true);
+  });
+
+  it('marks one its server let go of, and only where a list still has it there', () => {
+    const qc = new QueryClient();
+    const stale = qk.latestEpisodes('c1', 5, 'Daily News', 20);
+    const known = qk.latestEpisodes('c1', 5, 'Daily News', 6);
+    qc.setQueryData(stale, page([podcastEpisode({ downloaded: true, size: 16493 }), other]));
+    const list = page();
+    qc.setQueryData(known, list);
+    markEpisodeGone(qc, 'c1', 5, 'Daily News', path);
+    const { episodes } = qc.getQueryData<PodcastEpisodePage>(stale)!;
+    expect(episodes[0]).toMatchObject({ path, downloaded: false, size: 0 });
+    expect(episodes[1]).toBe(other);
+    expect(qc.getQueryData(known)).toBe(list);
   });
 
   it('reads the lists again when the item does not say the episode is there', () => {

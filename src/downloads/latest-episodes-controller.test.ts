@@ -1,7 +1,7 @@
 import { QueryClient } from '@tanstack/react-query';
 
 import type { Book, PodcastEpisode, Progress } from '@/api/types';
-import type { DownloadEntry } from '@/downloads/types';
+import type { DownloadEntry, DownloadOrigin } from '@/downloads/types';
 import { episodeBook, podcastEpisode, podcastShow } from '@/testing/podcast-fixtures';
 
 // The controller's collaborators, faked: two servers whose clients answer from `servers`
@@ -93,7 +93,7 @@ import {
   startLatestEpisodes,
   useLatestEpisodes,
 } from '@/downloads/latest-episodes-controller';
-import { SETTLE_MS } from '@/downloads/plan-runner';
+import { carryOutPlan, SETTLE_MS } from '@/downloads/plan-runner';
 import { useDownloads } from '@/downloads/store';
 import { canAutoDownload } from '@/lib/network';
 import { useSettings } from '@/stores/settings';
@@ -340,6 +340,16 @@ describe('runLatestEpisodes', () => {
     expect(pruned()).toEqual(['c1:Show/2.mp3']);
   });
 
+  it('pulls nothing older in once a finished one is gone, from its server too', async () => {
+    servers.c1.progress = [{ library_id: 7, path: 'Show/3.mp3', finished: true, position: 1800 }];
+    servers.c1.episodes = [ep(3, { downloaded: false, size: 0 }), ep(2), ep(1)];
+    setEntries(entry('c1', 'Show/3.mp3'));
+    await runLatestEpisodes();
+    expect(pruned()).toEqual(['c1:Show/3.mp3']);
+    await runLatestEpisodes();
+    expect(queued()).toEqual([]);
+  });
+
   it('removes a finished one, and those of a show no longer followed', async () => {
     servers.c1.progress = [{ library_id: 7, path: 'Show/3.mp3', finished: true, position: 1800 }];
     setEntries(entry('c1', 'Show/3.mp3'));
@@ -437,6 +447,87 @@ it('reads a list again when another tab keeps an episode it does not know', asyn
   expect(pruned()).toEqual([]);
 });
 
+// The status line must not go on saying "working" for an episode that will not come.
+describe('an episode the store turns away', () => {
+  const status = () => useLatestEpisodes.getState().status;
+
+  it('settles on what is left, asked no more, when the listener removed it', async () => {
+    mockDeclined.add('Show/3.mp3');
+    await runLatestEpisodes();
+    expect(status()).toBe('declined');
+    useSettings.setState({ keepEpisodes: 3 });
+    setEntries(entry('c1', 'Show/2.mp3'), entry('c1', 'Show/1.mp3'));
+    await runLatestEpisodes();
+    expect(status()).toBe('ready');
+    expect(queued()).toEqual([]);
+  });
+
+  it('settles too when it was declined as it was about to start', async () => {
+    useSettings.setState({ keepEpisodes: 3 });
+    const queue = download.getMockImplementation()!;
+    download.mockImplementation(async (...a: [string, number, Book]) =>
+      a[2].rel_path === 'Show/3.mp3' ? 'declined' : queue(...a),
+    );
+    setEntries(entry('c1', 'Show/2.mp3'), entry('c1', 'Show/1.mp3'));
+    await runLatestEpisodes();
+    expect(status()).toBe('ready');
+    expect(download).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for Wi-Fi when the device left it meanwhile', async () => {
+    (canAutoDownload as jest.Mock).mockResolvedValueOnce(true).mockResolvedValue(false);
+    await runLatestEpisodes();
+    expect(status()).toBe('waiting');
+    expect(download).not.toHaveBeenCalled();
+  });
+});
+
+// The two planners share the runner. What the store turned away for room for one is not so for
+// the other: waiting episodes make way for a book, never the other way round.
+describe('no room for one planner', () => {
+  const asked = async (origin: DownloadOrigin, path: string) => {
+    download.mockClear();
+    const { size, duration, title } = ep(1);
+    await carryOutPlan({
+      count: 1,
+      network: 'allowed',
+      window: [
+        { connectionId: 'c1', libraryId: 7, path, title, size, duration, source: 'show' as const },
+      ],
+      origin,
+      current: () => true,
+      publish: () => undefined,
+    });
+    return queued();
+  };
+
+  it('is not no room for the other', async () => {
+    download.mockResolvedValue('no-space');
+    expect(await asked('episodes', 'Show/9.mp3')).toEqual(['c1:Show/9.mp3:episodes']);
+    expect(await asked('episodes', 'Show/9.mp3')).toEqual([]);
+    expect(await asked('keep-ahead', 'Show/9.mp3')).toEqual(['c1:Show/9.mp3:keep-ahead']);
+  });
+
+  it('does not keep the other’s mark past a change of the registry', async () => {
+    download.mockResolvedValue('no-space');
+    setEntries(entry('c1', 'Big.mp3'));
+    expect(await asked('keep-ahead', 'Next.mp3')).toEqual(['c1:Next.mp3:keep-ahead']);
+    // Room is freed while an episode is being asked for, and turned away.
+    download.mockImplementation(async () => {
+      setEntries();
+      return 'no-space';
+    });
+    await asked('episodes', 'Show/9.mp3');
+    expect(await asked('keep-ahead', 'Next.mp3')).toEqual(['c1:Next.mp3:keep-ahead']);
+  });
+
+  it('is asked nothing more of either once this browser cannot keep the file', async () => {
+    download.mockResolvedValue('transcoded');
+    expect(await asked('keep-ahead', 'Odd.mka')).toHaveLength(1);
+    expect(await asked('episodes', 'Odd.mka')).toEqual([]);
+  });
+});
+
 describe('startLatestEpisodes', () => {
   let stop: () => void = () => undefined;
   beforeEach(() => jest.useFakeTimers());
@@ -477,6 +568,27 @@ describe('startLatestEpisodes', () => {
     // Turning it off removes nothing.
     expect(pruned()).toEqual([]);
     expect(useLatestEpisodes.getState().status).toBe('off');
+  });
+
+  // The list is a few minutes old: its item, read before the start, knows better.
+  it('takes the next one for an episode its server let go of since the list', async () => {
+    setEntries(entry('c1', 'Show/1.mp3'));
+    clients.c1.item.mockImplementation(async (_lib, path) => {
+      const there = item(path);
+      return path === 'Show/3.mp3'
+        ? { ...there, episode: { ...there.episode!, downloaded: false } }
+        : there;
+    });
+    stop = startLatestEpisodes();
+    await settle();
+    expect(queued()).toEqual(['c1:Show/2.mp3:episodes']);
+    // The older one stood in for it until then.
+    expect(pruned()).toEqual([]);
+    setEntries(entry('c1', 'Show/2.mp3'), entry('c1', 'Show/1.mp3'));
+    await settle();
+    expect(pruned()).toEqual(['c1:Show/1.mp3']);
+    expect(useLatestEpisodes.getState().status).toBe('ready');
+    expect(jest.getTimerCount()).toBe(0);
   });
 
   it('comes to rest: with nothing changing it asks nothing more', async () => {

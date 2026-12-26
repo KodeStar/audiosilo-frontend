@@ -1,8 +1,10 @@
 import { resolveClient } from '@/api/connection-clients';
 import { chaptersQuery, itemQuery } from '@/api/hooks';
+import { markEpisodeGone } from '@/api/podcast-cache';
 import { queryClient } from '@/api/provider';
 import { contentKeyOf } from '@/lib/content-key';
 import { canAutoDownload } from '@/lib/network';
+import { isAbsentEpisode } from '@/playback/episode-fetch-rules';
 import { useSettings } from '@/stores/settings';
 
 import { statusSignature } from './downloads-view';
@@ -47,24 +49,38 @@ export async function networkGate(): Promise<NetworkGate> {
 /** Books this device can't keep offline (the downloads store said `transcoded`: a web
  * browser that plays them through the server's transcoder), by `contentKeyOf`. Memory
  * only, like the decline mark: whether the server transcodes can change between runs of
- * the app. */
+ * the app. One set for every planner: it is about the file and this browser, whoever asks. */
 const unavailable = new Set<string>();
 
 /** Books the downloads store turned away for room although the plan let them start (its
  * estimate came from the list shape, the store's from the full item), and the registry
  * as it was then. While the registry stays the same, nothing freed room, so planning them
- * again would only be turned away again; once it changes they are planned afresh. */
-let tooBig: { registry: string; keys: Set<string> } = { registry: '', keys: new Set() };
+ * again would only be turned away again; once it changes they are planned afresh. Each
+ * planner has its own: the room depends on who asks (waiting episodes make way for a book,
+ * `makesWay`, never the other way round), and one's mark must not renew another's. */
+const tooBig = new Map<DownloadOrigin, { registry: string; keys: ReadonlySet<string> }>();
+
+/** The books turned away for room for `origin`, while the registry is as it was then. */
+function tooBigFor(origin: DownloadOrigin): ReadonlySet<string> {
+  const marks = tooBig.get(origin);
+  return marks?.registry === registrySignature() ? marks.keys : new Set();
+}
+
+function markTooBig(origin: DownloadOrigin, key: string) {
+  const keys = new Set([...tooBigFor(origin), key]);
+  tooBig.set(origin, { registry: registrySignature(), keys });
+}
 
 /** Download one planned book with its full item and chapters (the lists it was planned
  * from give no files), unless something changed while it waited.
  * Resolves what the downloads store did with it (`declined` too when the network rule no
- * longer lets it start). */
+ * longer lets it start), or `gone` for a latest episode its server let go of since the list
+ * said it was there: the lists now say so, which plans again without it. */
 async function startOne(
   book: AheadBook,
   origin: DownloadOrigin,
   current: () => boolean,
-): Promise<DownloadOutcome> {
+): Promise<DownloadOutcome | 'gone'> {
   const { connectionId: cid, libraryId, path } = book;
   const client = resolveClient(cid);
   if (!client) return 'declined';
@@ -74,6 +90,10 @@ async function startOne(
     queryClient.fetchQuery({ ...itemQuery(cid, client, libraryId, path), staleTime: 30_000 }),
     queryClient.fetchQuery({ ...chaptersQuery(cid, client, libraryId, path), staleTime: 30_000 }),
   ]);
+  if (origin === 'episodes' && item.episode && isAbsentEpisode(item)) {
+    markEpisodeGone(queryClient, cid, libraryId, item.episode.show_path, path);
+    return 'gone';
+  }
   // The reads of a plan can wait for the network (a query is held while the device has
   // none), and the one that comes back may be mobile data: the network rule is asked again
   // before anything starts. The network's change plans again, with the rule as it is then.
@@ -99,7 +119,8 @@ function pendingFor(origin: DownloadOrigin): number {
 }
 
 /** Plan `window` and start what the plan says, telling `publish` what it is doing. Resolves
- * the plan it carried out, or null once `current` says something changed meanwhile. */
+ * the plan it carried out, or null once something changed meanwhile that plans again
+ * (`current` says so, or an episode is `gone`). */
 export async function carryOutPlan({
   count,
   network,
@@ -118,24 +139,30 @@ export async function carryOutPlan({
   const storage = await engine.storageEstimate();
   // A book the downloads store turns away is planned again at once without it (so the
   // status doesn't stay "working" on a book that never starts, and the room it was
-  // given goes to the next): each pass marks at least one more, so this ends.
+  // given goes to the next): each pass marks at least one more, or finds the network rule
+  // no longer lets anything start, so this ends.
   let plan: KeepAheadPlan | null = null;
-  for (let pass = 0; pass <= window.length; pass++) {
+  let gate = network;
+  // Turned away for good by this run, with no mark of the listener's.
+  const refused = new Set<string>();
+  for (let pass = 0; pass <= window.length + 1; pass++) {
     if (!current()) return null;
-    if (tooBig.registry !== registrySignature()) tooBig = { registry: '', keys: new Set() };
     const entries = useDownloads.getState().entries;
     plan = planKeepAhead({
       count,
-      network,
+      network: gate,
       window,
       entries: new Map(
         Object.entries(entries).map(([k, e]): [string, DownloadStatus] => [k, e.status]),
       ),
       declined: new Set(
-        window.filter((b) => isDeclined(b.connectionId, b.libraryId, b.path)).map(contentKeyOf),
+        window
+          .filter((b) => isDeclined(b.connectionId, b.libraryId, b.path))
+          .map(contentKeyOf)
+          .concat([...refused]),
       ),
       unavailable,
-      tooBig: tooBig.keys,
+      tooBig: tooBigFor(origin),
       storage,
       pending: pendingFor(origin),
     });
@@ -143,16 +170,21 @@ export async function carryOutPlan({
     let turnedAway = false;
     for (const book of plan.start) {
       if (!current()) return null;
-      let outcome: DownloadOutcome;
+      let outcome: Awaited<ReturnType<typeof startOne>>;
       try {
         outcome = await startOne(book, origin, current);
       } catch {
         continue; // This book's item didn't load: the next plan tries again.
       }
-      if (outcome === 'transcoded') unavailable.add(contentKeyOf(book));
-      else if (outcome === 'no-space')
-        tooBig = { registry: registrySignature(), keys: tooBig.keys.add(contentKeyOf(book)) };
-      else continue;
+      const key = contentKeyOf(book);
+      if (outcome === 'gone') return null;
+      if (outcome === 'transcoded') unavailable.add(key);
+      else if (outcome === 'no-space') markTooBig(origin, key);
+      else if (outcome === 'declined') {
+        if (!current()) return null;
+        gate = await networkGate();
+        if (gate === 'allowed') refused.add(key);
+      } else continue;
       turnedAway = true;
       break; // the books after it were planned with its room
     }

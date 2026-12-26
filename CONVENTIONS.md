@@ -2892,8 +2892,8 @@ media GETs only.
   tab goes. A tab that finds the lock held by another, at its launch's read or on a `storage`
   event, keeps the entry as stored and lists it in `elsewhere` (shown "In another tab", with
   the progress that tab saves): never revived as Interrupted, its folder never emptied, never
-  saved from here, and `cancel` / `remove` ask the running tab on a tab channel
-  (`askOwnerToStop`). A held lock wins over the stored state: an entry stored as failed whose
+  saved from here, and `cancel` / `remove` leave it to the running tab, told on a tab channel
+  as every tab is of each one (`tellTabs`: all of them mark it declined). A held lock wins over the stored state: an entry stored as failed whose
   lock another tab holds is a retry starting there, shown queued and that tab's
   (`runningElsewhere`, `heldAs`), never a Retry here; the lock let go with nothing saved shows
   the stored failure again. It waits on the lock (`watchOwner`): let go with the entry still on its
@@ -6730,7 +6730,10 @@ are asked, at most 10,000 rows.
   `planKeepAhead`; `latest-episodes-controller.ts` reads and acts through `plan-runner.ts`, so the
   network rule, the reserve, the decline mark and "a failure is never retried" are the books' own.
   - A finished, declined or failed episode keeps its place: no older one is pulled in for it. One
-    kept here goes on counting after its server let the file go.
+    kept here goes on counting after its server let the file go, and a finished one also once it
+    is pruned (`latestByShow`).
+  - A list can say an episode is on its server after its item says it went: the cached lists are
+    marked (`markEpisodeGone`), which plans again without it, so it is not asked for over and over.
   - **Only origin `episodes` is ever pruned** (`useDownloads.prune`, which checks the entry again and
     leaves no decline mark): one finished, beyond the latest N, or of a show no longer followed;
     never one with a place in it (the server's row or this device's newer record), loaded in the
@@ -6757,7 +6760,8 @@ are asked, at most 10,000 rows.
     in front (which marks the whole cache stale: a show's list younger than five minutes is still
     taken as it is unless another list of the show says something new, `newestEpisodes`).
 - **The session decline mark**: cancelling or removing a download marks it declined until the app
-  restarts (`isDeclined`, memory only); automatic downloads skip it, a listener's download lifts it.
+  restarts (`isDeclined`, memory only; in every open tab of the web player, `tellTabs`); automatic
+  downloads skip it, a listener's download lifts it.
 - **One choke point**: `useDownloads.download(..., origin)` applies the automatic rules itself for
   the `auto` (the book you start), `keep-ahead` and `episodes` origins: the decline mark and the
   reserve (`roomLeft`). Callers just ask with their origin; the listener's own download is never
@@ -6767,8 +6771,10 @@ are asked, at most 10,000 rows.
   ahead (`isPlannedAhead`) and still waits makes way for an automatic download that goes before it
   (`makesWay`): it steps aside, unmarked. A plan therefore doesn't count those bytes
   (`pendingFor`), so waiting episodes never make the next book read `no-space`. A planner plans
-  again at once around a book the store turned away (`unavailable`: web transcode; `tooBig`: no room
-  until the registry changes).
+  again at once around a book the store turned away (`unavailable`: web transcode, one set for every
+  planner; `tooBig`: no room until the registry changes, each planner its own, since what makes way
+  depends on who asks; `declined`: asked no more in that run), so its status line never stays on
+  "working" for one that will not start.
 - **Kept files**: a failed download keeps the files that finished (classified cause in
   `failure.ts`, `failure.kept`), and a retry fetches only the rest. A download is cancelled (entry
   and folder dropped) only when its own signal aborted (`cancel`, `remove`, a removed connection),

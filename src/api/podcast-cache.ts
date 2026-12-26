@@ -30,30 +30,50 @@ export function markEpisodeOnServer(
     void qc.invalidateQueries({ queryKey });
     return;
   }
-  const onServer = (page: PodcastEpisodePage): PodcastEpisodePage => {
-    if (!page.episodes.some((ep) => ep.path === path)) return page;
-    const episodes = page.episodes.map((ep): PodcastEpisode => {
-      if (ep.path !== path) return ep;
-      const { fetch: _fetched, ...rest } = ep;
-      return {
-        ...rest,
-        downloaded: true,
-        size: book.size,
-        duration: book.duration,
-        duration_source: info.duration_source,
-      };
-    });
-    return { ...page, episodes };
+  markEpisode(qc, queryKey, path, ({ fetch: _fetched, ...ep }) => ({
+    ...ep,
+    downloaded: true,
+    size: book.size,
+    duration: book.duration,
+    duration_source: info.duration_source,
+  }));
+}
+
+/** An episode its server let go of (its item says so): the show's cached lists that still have
+ * it there say so too, or whoever plans from them would ask for it again and again. */
+export function markEpisodeGone(
+  qc: QueryClient,
+  connectionId: string,
+  libraryId: number,
+  show: string,
+  path: string,
+): void {
+  const queryKey = qk.podcastEpisodesOfShow(connectionId, libraryId, show);
+  markEpisode(qc, queryKey, path, (ep) =>
+    ep.downloaded ? { ...ep, downloaded: false, size: 0 } : ep,
+  );
+}
+
+/** `mark` the episode at `path` in every cached list under `queryKey` that holds it. */
+function markEpisode(
+  qc: QueryClient,
+  queryKey: readonly unknown[],
+  path: string,
+  mark: (ep: PodcastEpisode) => PodcastEpisode,
+): void {
+  const inPage = (page: PodcastEpisodePage): PodcastEpisodePage => {
+    const episodes = page.episodes.map((ep) => (ep.path === path ? mark(ep) : ep));
+    return episodes.every((ep, i) => ep === page.episodes[i]) ? page : { ...page, episodes };
   };
   for (const query of qc.getQueryCache().findAll({ queryKey })) {
     const { data: list, dataUpdatedAt, isInvalidated } = query.state as QueryState<EpisodeList>;
     if (!list) continue;
     let marked: EpisodeList;
     if ('pages' in list) {
-      const pages = list.pages.map(onServer);
+      const pages = list.pages.map(inPage);
       marked = pages.every((p, i) => p === list.pages[i]) ? list : { ...list, pages };
     } else {
-      marked = onServer(list);
+      marked = inPage(list);
     }
     if (marked === list) continue;
     // One row marked is not the list read again: it keeps its date (and a read a write left
