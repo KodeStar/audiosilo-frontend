@@ -438,13 +438,30 @@ it('reads a list again when another tab keeps an episode it does not know', asyn
   await runLatestEpisodes();
   servers.c1.episodes = [ep(4), ep(3), ep(2), ep(1)];
   const theirs = entry('c1', 'Show/4.mp3');
-  theirs['c1:7:Show/4.mp3'].manifest.savedAt = new Date(Date.now() + 1000).toISOString();
+  theirs['c1:7:Show/4.mp3'].manifest.savedAt = new Date().toISOString();
   setEntries(theirs);
+  (queryClient as QueryClient).setQueryData(
+    qk.latestEpisodes('c1', 7, 'Show', 20),
+    (d: unknown) => d,
+    { updatedAt: Date.now() - 1000 },
+  );
   await runLatestEpisodes();
   // Episode 4 stands, and the 3 that tab removed for it is not fetched again.
   expect(reads).toHaveBeenCalledTimes(2);
   expect(queued()).toEqual([]);
   expect(pruned()).toEqual([]);
+});
+
+// The clock was set back since: no list read now is newer, so it would never come to rest.
+it('does not read a list again for an episode dated still to come', async () => {
+  const reads = clients.c1.podcastEpisodes;
+  const old = entry('c1', 'Show/0.mp3');
+  old['c1:7:Show/0.mp3'].manifest.savedAt = new Date(Date.now() + 3600_000).toISOString();
+  setEntries(entry('c1', 'Show/3.mp3'), old);
+  mockLoaded = { connectionId: 'c1', libraryId: 7, path: 'Show/0.mp3' };
+  await runLatestEpisodes();
+  await runLatestEpisodes();
+  expect(reads).toHaveBeenCalledTimes(1);
 });
 
 it('reads an episode’s item again before taking it as gone', async () => {

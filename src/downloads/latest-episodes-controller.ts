@@ -75,19 +75,22 @@ type Followed = { connectionId: string; shows: FollowedEpisodes[]; progress: Pro
 const weighed = new WeakSet<object>();
 
 /** Whether this rule keeps an episode of `show` that `page`, read `at`, doesn't list,
- * downloaded since: another tab planned from a later list than this one. */
+ * downloaded since: another tab planned from a later list than this one. A date still to come
+ * (the clock was set back) says nothing: no list read now is newer, and it would be read again
+ * for as long as that lasts. */
 function keepsLater(
   cid: string,
   show: PodcastShow,
   { data: page, dataUpdatedAt: at }: { data?: PodcastEpisodePage; dataUpdatedAt: number },
 ): boolean {
+  const since = (savedAt: number) => savedAt > at && savedAt <= Date.now();
   return Object.values(useDownloads.getState().entries).some(
     (e) =>
       e.origin === 'episodes' &&
       e.connectionId === cid &&
       e.libraryId === show.library_id &&
       e.manifest.book.episode?.show_path === show.path &&
-      Date.parse(e.manifest.savedAt) > at &&
+      since(Date.parse(e.manifest.savedAt)) &&
       !page?.episodes.some((ep) => ep.path === e.path),
   );
 }
