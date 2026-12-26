@@ -643,11 +643,8 @@ function queueBook(
     // finishes.
     let yielding: string[] = [];
     if (room !== null && need > room) {
-      // Not another tab's: this one cannot take its download off its queue.
       const { elsewhere } = useDownloads.getState();
-      yielding = entries
-        .filter(([k, e]) => makesWay(e.origin, origin) && e.status === 'queued' && !elsewhere[k])
-        .map(([k]) => k);
+      yielding = entries.filter(([k, e]) => makesWay(e, origin, !!elsewhere[k])).map(([k]) => k);
       const others = entries.filter(([k]) => !yielding.includes(k)).map(([, e]) => e);
       const without = roomLeft(storage, pendingBytes(others));
       if (without !== null && need > without) return 'no-space';
@@ -1813,20 +1810,17 @@ async function ownerLeft(key: string): Promise<void> {
   if (revived?.serverFetch) resumeEpisodeWaits();
 }
 
-/** A cancel or remove by the listener, told to the other tabs (`tellTabs`). */
-type Stopped = { connectionId: string; libraryId: number; path: string };
-
-/** The channel a tab tells the others of a stopped download on. */
+/** The channel a tab tells the others of a stopped download on (`tellTabs`). */
 const STOP_CHANNEL = 'audiosilo-download-stop';
-let stopTabs: TabChannel<Stopped> | null | undefined;
+let stopTabs: TabChannel<BookRef> | null | undefined;
 let stopListening: (() => void) | null = null;
 /** The channel, opened on first use (null off the web). */
 const stopChannel = () =>
-  stopTabs === undefined ? (stopTabs = tabChannel<Stopped>(STOP_CHANNEL)) : stopTabs;
+  stopTabs === undefined ? (stopTabs = tabChannel<BookRef>(STOP_CHANNEL)) : stopTabs;
 
 /** Test-only: the channel `tellTabs` and `listenForStops` use. */
 export function setDownloadStopChannelForTests(
-  channel: TabChannel<Stopped> | null | undefined,
+  channel: TabChannel<BookRef> | null | undefined,
 ): void {
   stopListening?.();
   stopListening = null;
@@ -1842,14 +1836,14 @@ function listenForStops(): void {
  * one's automatic downloads would fetch it again. One another tab is running (`elsewhere`) is
  * that tab's to stop, since only it can stop its transfer, and its removal shows here as it is
  * saved (`followStored`). Whether `key` was one. */
-function tellTabs(key: string, stopped: Stopped): boolean {
+function tellTabs(key: string, stopped: BookRef): boolean {
   stopChannel()?.post(stopped);
   return !!useDownloads.getState().elsewhere[key];
 }
 
 /** Another tab's listener stopped a download: declined here too, and stopped when this tab
  * is running it. */
-function stoppedElsewhere(stopped: Stopped): void {
+function stoppedElsewhere(stopped: BookRef): void {
   const { connectionId, libraryId, path } = stopped ?? {};
   if (typeof connectionId !== 'string' || typeof path !== 'string' || typeof libraryId !== 'number')
     return;

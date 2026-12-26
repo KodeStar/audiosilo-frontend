@@ -19,13 +19,7 @@ import {
   type NetworkGate,
 } from './keep-ahead';
 import { isDeclined, useDownloads } from './store';
-import {
-  type DownloadEntry,
-  type DownloadOrigin,
-  type DownloadOutcome,
-  type DownloadStatus,
-  makesWay,
-} from './types';
+import { type DownloadOrigin, type DownloadOutcome, type DownloadStatus, makesWay } from './types';
 
 /**
  * Acting on a `planKeepAhead` plan, and planning again when something changes: what "Keep
@@ -109,11 +103,9 @@ async function startOne(
  * episodes never make the next book read as not fitting. */
 function pendingFor(origin: DownloadOrigin): number {
   const { entries, elsewhere } = useDownloads.getState();
-  const stands = ([key, e]: [string, DownloadEntry]) =>
-    e.status !== 'queued' || !makesWay(e.origin, origin) || elsewhere[key];
   return pendingBytes(
     Object.entries(entries)
-      .filter(stands)
+      .filter(([key, e]) => !makesWay(e, origin, !!elsewhere[key]))
       .map(([, e]) => e),
   );
 }

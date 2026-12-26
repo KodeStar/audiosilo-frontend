@@ -266,6 +266,7 @@ describe('runKeepAhead', () => {
       supported: true,
       hydrated: true,
       entries: { 'c1:1:B2': { status: 'downloaded', bytes: 1, totalBytes: 1, manifest: {} } },
+      elsewhere: {},
       download,
     }));
     await runKeepAhead();

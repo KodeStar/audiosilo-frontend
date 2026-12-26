@@ -71,10 +71,20 @@ const TURN: Record<DownloadOrigin, number> = { auto: 0, listener: 1, 'keep-ahead
  * listener asked for, the next books, then the latest episodes. */
 export const turnOf = (origin: DownloadOrigin | undefined): number => TURN[origin ?? 'listener'];
 
-/** Whether a waiting download (`held`) makes way for one that `asking` wants when there is
- * not room for both: one planned ahead, for whatever goes before it. */
-export function makesWay(held: DownloadOrigin | undefined, asking: DownloadOrigin): boolean {
-  return isPlannedAhead(held) && turnOf(asking) < turnOf(held);
+/** Whether a download (`held`) makes way for one that `asking` wants when there is not room
+ * for both: one planned ahead that still waits its turn, for whatever goes before it. Not
+ * another tab's (`elsewhere`): this one cannot take its download off its queue. */
+export function makesWay(
+  held: Pick<DownloadEntry, 'origin' | 'status'>,
+  asking: DownloadOrigin,
+  elsewhere: boolean,
+): boolean {
+  return (
+    held.status === 'queued' &&
+    !elsewhere &&
+    isPlannedAhead(held.origin) &&
+    turnOf(asking) < turnOf(held.origin)
+  );
 }
 
 /** What `download` did with a request: `queued` it, or why not - `exists` (already

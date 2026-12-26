@@ -218,11 +218,10 @@ describe('what is removed', () => {
       plan({ shows: [show(episodes)], entries, count: 2 }).gone;
     expect(gone(absent(LATEST_LISTED))).toEqual(['Show/1.mp3']);
     // One newer one that is there takes a place.
-    const five = held(5, { path: 'Show/5.mp3' });
     expect(
       plan({
         shows: [show([...absent(LATEST_LISTED - 1), ep(5)])],
-        entries: [five, ...entries],
+        entries: [held(5), ...entries],
         count: 2,
       }).gone,
     ).toEqual(['Show/1.mp3', 'Show/2.mp3']);

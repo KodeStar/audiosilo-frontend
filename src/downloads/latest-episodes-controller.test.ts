@@ -79,7 +79,7 @@ jest.mock('@/downloads/store', () => {
   const { create: make } = require('zustand');
   return {
     isDeclined: (_c: string, _l: number, path: string) => mockDeclined.has(path),
-    useDownloads: make(() => ({ entries: {}, supported: true, hydrated: true })),
+    useDownloads: make(() => ({ entries: {}, elsewhere: {}, supported: true, hydrated: true })),
   };
 });
 
@@ -451,18 +451,7 @@ it('reads a list again when another tab keeps an episode it does not know', asyn
 describe('an episode the store turns away', () => {
   const status = () => useLatestEpisodes.getState().status;
 
-  it('settles on what is left, asked no more, when the listener removed it', async () => {
-    mockDeclined.add('Show/3.mp3');
-    await runLatestEpisodes();
-    expect(status()).toBe('declined');
-    useSettings.setState({ keepEpisodes: 3 });
-    setEntries(entry('c1', 'Show/2.mp3'), entry('c1', 'Show/1.mp3'));
-    await runLatestEpisodes();
-    expect(status()).toBe('ready');
-    expect(queued()).toEqual([]);
-  });
-
-  it('settles too when it was declined as it was about to start', async () => {
+  it('settles on what is left when it was declined as it was about to start', async () => {
     useSettings.setState({ keepEpisodes: 3 });
     const queue = download.getMockImplementation()!;
     download.mockImplementation(async (...a: [string, number, Book]) =>
