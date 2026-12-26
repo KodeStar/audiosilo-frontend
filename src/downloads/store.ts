@@ -334,7 +334,7 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
     // download waiting for the read gives up on the book.
     void (async () => {
       if (hydrating) await hydrating;
-      if (askOwnerToStop(key, { connectionId, libraryId, path, remove: false })) return;
+      if (tellTabs(key, { connectionId, libraryId, path })) return;
       stopRun(key);
       void engine.removeBook(connectionId, libraryId, path);
       void removeEntry(key);
@@ -347,7 +347,7 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
     // An entry the launch is still reading would come back from its merge, its files gone.
     if (hydrating) await hydrating;
     declined.add(key);
-    if (askOwnerToStop(key, { connectionId, libraryId, path, remove: true })) return;
+    if (tellTabs(key, { connectionId, libraryId, path })) return;
     await dropDownload(key, connectionId, libraryId, path);
   },
 
@@ -1813,53 +1813,52 @@ async function ownerLeft(key: string): Promise<void> {
   if (revived?.serverFetch) resumeEpisodeWaits();
 }
 
-/** What a tab asks the tab running a download to do with it (`askOwnerToStop`). */
-type StopRequest = { connectionId: string; libraryId: number; path: string; remove: boolean };
+/** A cancel or remove by the listener, told to the other tabs (`tellTabs`). */
+type Stopped = { connectionId: string; libraryId: number; path: string };
 
-/** The channel a tab asks another to stop its download on. */
+/** The channel a tab tells the others of a stopped download on. */
 const STOP_CHANNEL = 'audiosilo-download-stop';
-let stopTabs: TabChannel<StopRequest> | null | undefined;
+let stopTabs: TabChannel<Stopped> | null | undefined;
 let stopListening: (() => void) | null = null;
 /** The channel, opened on first use (null off the web). */
 const stopChannel = () =>
-  stopTabs === undefined ? (stopTabs = tabChannel<StopRequest>(STOP_CHANNEL)) : stopTabs;
+  stopTabs === undefined ? (stopTabs = tabChannel<Stopped>(STOP_CHANNEL)) : stopTabs;
 
-/** Test-only: the channel `askOwnerToStop` and `listenForStops` use. */
+/** Test-only: the channel `tellTabs` and `listenForStops` use. */
 export function setDownloadStopChannelForTests(
-  channel: TabChannel<StopRequest> | null | undefined,
+  channel: TabChannel<Stopped> | null | undefined,
 ): void {
   stopListening?.();
   stopListening = null;
   stopTabs = channel;
 }
 
-/** Hear the other tabs' requests to stop a download this one runs (once, from the launch). */
+/** Hear of the downloads other tabs stopped (once, from the launch). */
 function listenForStops(): void {
-  if (!stopListening) stopListening = stopChannel()?.subscribe(stopAsked) ?? null;
+  if (!stopListening) stopListening = stopChannel()?.subscribe(stoppedElsewhere) ?? null;
 }
 
-/** A cancel or remove of a download another tab is running (`elsewhere`): that tab is asked
- * to do it, since only it can stop its transfer, and its removal shows here as it is saved
- * (`followStored`). Whether `key` was one. */
-function askOwnerToStop(key: string, ask: StopRequest): boolean {
-  if (!useDownloads.getState().elsewhere[key]) return false;
-  stopChannel()?.post(ask);
-  return true;
+/** The listener cancelled or removed a download: every tab marks it declined, or another
+ * one's automatic downloads would fetch it again. One another tab is running (`elsewhere`) is
+ * that tab's to stop, since only it can stop its transfer, and its removal shows here as it is
+ * saved (`followStored`). Whether `key` was one. */
+function tellTabs(key: string, stopped: Stopped): boolean {
+  stopChannel()?.post(stopped);
+  return !!useDownloads.getState().elsewhere[key];
 }
 
-/** Another tab asked for a download to be stopped: done when this tab is running it. */
-function stopAsked(ask: StopRequest): void {
-  if (
-    typeof ask?.connectionId !== 'string' ||
-    typeof ask.path !== 'string' ||
-    typeof ask.libraryId !== 'number'
-  )
+/** Another tab's listener stopped a download: declined here too, and stopped when this tab
+ * is running it. */
+function stoppedElsewhere(stopped: Stopped): void {
+  const { connectionId, libraryId, path } = stopped ?? {};
+  if (typeof connectionId !== 'string' || typeof path !== 'string' || typeof libraryId !== 'number')
     return;
-  const state = useDownloads.getState();
-  const key = downloadKey(ask.connectionId, ask.libraryId, ask.path);
-  if (!inProgress(state.entries[key]) || state.elsewhere[key]) return;
-  if (ask.remove) void state.remove(ask.connectionId, ask.libraryId, ask.path).catch(() => {});
-  else state.cancel(ask.connectionId, ask.libraryId, ask.path);
+  const { entries, elsewhere } = useDownloads.getState();
+  const key = downloadKey(connectionId, libraryId, path);
+  noteStopped(key);
+  declined.add(key);
+  if (!inProgress(entries[key]) || elsewhere[key]) return;
+  void dropDownload(key, connectionId, libraryId, path).catch(() => {});
 }
 
 // Web: this tab holds the lock of each download it runs, from queued to its end, and lets
