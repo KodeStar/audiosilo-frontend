@@ -95,7 +95,7 @@ function plan({
   const keyOf = (path: string) => contentKey('c1', 7, path);
   const byKey = new Map(Object.entries(places).map(([p, place]) => [keyOf(p), place]));
   const placeOf = (key: string) => byKey.get(key) ?? 'new';
-  const latest = latestByShow(shows, count, entries);
+  const latest = latestByShow(shows, count, entries, placeOf);
   const result = planKeepAhead({
     count,
     network,
@@ -162,6 +162,22 @@ describe('which episodes are kept', () => {
     });
     expect(r.start).toEqual(['Show/3.mp3']);
   });
+});
+
+// The finished episode is pruned, so nothing here holds its place, and a server that keeps
+// its own newest ones can let the file go as well.
+it.each<[string, Partial<PodcastEpisode>]>([
+  ['its server still has', {}],
+  ['its server let go', { downloaded: false, size: 0 }],
+  ['the feed took back', { removed: true }],
+])('pulls nothing older in for a finished one, pruned, that %s', (_what, now) => {
+  const r = plan({
+    shows: [show([ep(5, now), ep(4), ep(3), ep(2)])],
+    entries: [held(4), held(3)],
+    places: { 'Show/5.mp3': 'finished' },
+    count: 3,
+  });
+  expect(r).toEqual({ status: 'ready', start: [], gone: [] });
 });
 
 describe('what is removed', () => {
@@ -278,7 +294,7 @@ describe('what is removed', () => {
     const elsewhere = held(3, { connectionId: 'c2' });
     const gone = (connectionIds: string[], shows: FollowedEpisodes[]) => {
       const entries = [held(5), held(3), elsewhere];
-      const latest = latestByShow(shows, 1, entries);
+      const latest = latestByShow(shows, 1, entries, () => 'new');
       return outdated({
         entries,
         connectionIds: new Set(connectionIds),

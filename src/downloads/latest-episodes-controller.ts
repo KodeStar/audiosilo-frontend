@@ -221,6 +221,7 @@ export async function runLatestEpisodes(active = () => true): Promise<void> {
       read.flatMap((r) => r.shows),
       count,
       Object.values(useDownloads.getState().entries),
+      placeAtStart,
     );
     const plan = await carryOutPlan({
       count,

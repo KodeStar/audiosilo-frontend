@@ -15,7 +15,7 @@ import type { DownloadEntry } from './types';
  *   this), and goes on counting while this device keeps it, also after the server dropped
  *   the file. Trailers never count, and one the feed took back only while it is kept here.
  * - A finished, declined or failed episode keeps its place: an older one is never pulled in
- *   for it.
+ *   for it. A finished one does so even once it is gone from here and from its server.
  * - Only a download of this rule's own (origin `episodes`) is ever removed (`outdated`).
  */
 
@@ -40,15 +40,20 @@ export type EpisodePlace = 'new' | 'started' | 'finished';
  * its list left unfilled, when the show can have episodes past the ones read. */
 type ShowLatest = { show: FollowedEpisodes; latest: AheadBook[]; beyond: number };
 
-/** A show's newest `count` episodes. `kept`: the content keys of `latestByShow`. */
-function latestOf(show: FollowedEpisodes, count: number, kept: ReadonlySet<string>): AheadBook[] {
+/** A show's newest `count` episodes. `counts`: whether one counts that its server doesn't
+ * hold (`latestByShow`). */
+function latestOf(
+  show: FollowedEpisodes,
+  count: number,
+  counts: (key: string) => boolean,
+): AheadBook[] {
   const { connectionId, libraryId } = show;
   const out: AheadBook[] = [];
   for (const ep of show.episodes ?? []) {
     if (out.length >= count) break;
     if (ep.episode_type === 'trailer') continue;
-    const here = kept.has(contentKey(connectionId, libraryId, ep.path));
-    if (!here && (!ep.downloaded || ep.removed)) continue;
+    const onServer = ep.downloaded && !ep.removed;
+    if (!onServer && !counts(contentKey(connectionId, libraryId, ep.path))) continue;
     out.push({
       connectionId,
       libraryId,
@@ -62,18 +67,21 @@ function latestOf(show: FollowedEpisodes, count: number, kept: ReadonlySet<strin
   return out;
 }
 
-/** Each show's newest `count` episodes, given the device's downloads (`entries`): this rule's
- * own that are here go on counting. */
+/** Each show's newest `count` episodes. This rule's own downloads that are here (`entries`) go
+ * on counting whatever their server holds, and so do the finished ones (`placeOf`): one is
+ * pruned first, and its server may let it go too, but nothing older takes its place. */
 export function latestByShow(
   shows: readonly FollowedEpisodes[],
   count: number,
   entries: readonly DownloadEntry[],
+  placeOf: (key: string) => EpisodePlace,
 ): ShowLatest[] {
   const kept = new Set(
     entries.filter((e) => e.origin === 'episodes' && e.status === 'downloaded').map(contentKeyOf),
   );
+  const counts = (key: string) => kept.has(key) || placeOf(key) === 'finished';
   return shows.map((show) => {
-    const latest = latestOf(show, count, kept);
+    const latest = latestOf(show, count, counts);
     const cut = (show.episodes?.length ?? 0) >= LATEST_LISTED;
     return { show, latest, beyond: cut ? count - latest.length : 0 };
   });
