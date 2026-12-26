@@ -1454,10 +1454,12 @@ async function maybeAutoDownloadCurrent(
     if (book.episode && !useSettings.getState().autoDownloadEpisodes) return;
     const mode = useSettings.getState().autoDownloadNext;
     if (mode === 'never') return;
-    // Already downloaded/queued/downloading? Nothing to do (only re-attempt an errored one).
+    // Already downloaded/queued/downloading? Nothing to do (only re-attempt an errored one),
+    // but a next book still waiting its turn moves up now it is started (`queueBook`).
     const existing =
       useDownloads.getState().entries[downloadKey(connectionId, libraryId, book.rel_path)];
-    if (existing && existing.status !== 'error') return;
+    const waitsAhead = existing?.status === 'queued' && existing.origin === 'keep-ahead';
+    if (existing && existing.status !== 'error' && !waitsAhead) return;
     if (!(await canAutoDownload(mode))) return;
     // download() no-ops when the engine can't store offline (web without a controlling
     // service worker, etc.), so no extra support guard is needed here.

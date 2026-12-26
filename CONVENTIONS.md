@@ -6767,9 +6767,10 @@ are asked, at most 10,000 rows.
   reserve (`roomLeft`). Callers just ask with their origin; the listener's own download is never
   held back. It resolves what it did (`DownloadOutcome`). **Whose goes first** is `turnOf`
   (`types.ts`), read as each turn comes (`takeNext`) and by the Downloads page's list: the book you
-  start, the listener's own, the next books, the latest episodes. For lack of room, what was planned
-  ahead (`isPlannedAhead`) and still waits makes way for an automatic download that goes before it
-  (`makesWay`): it steps aside, unmarked. A plan therefore doesn't count those bytes
+  start (a next book still waiting becomes that when it is started), the listener's own, the next
+  books, the latest episodes. For lack of room, what was planned ahead (`isPlannedAhead`) and still
+  waits makes way for an automatic download that goes before it (`makesWay`): it steps aside,
+  unmarked. A plan therefore doesn't count those bytes
   (`pendingFor`), so waiting episodes never make the next book read `no-space`. A planner plans
   again at once around a book the store turned away (`unavailable`: web transcode, one set for every
   planner; `tooBig`: no room until the registry changes, each planner its own, since what makes way

@@ -612,7 +612,12 @@ function queueBook(
   if (existing && existing.status !== 'error') {
     // One the app keeps by itself that the listener asks for is theirs from now on: never
     // pruned. (Another tab's running one is that tab's to save.)
-    if (origin === 'listener' && existing.origin === 'episodes' && !away[key]) {
+    // A next book still waiting that they start goes as the book they started (`turnOf`).
+    const taken =
+      origin === 'listener'
+        ? existing.origin === 'episodes'
+        : origin === 'auto' && existing.origin === 'keep-ahead' && existing.status === 'queued';
+    if (taken && !away[key]) {
       patchEntry(key, { origin });
       void persist();
     }

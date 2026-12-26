@@ -4935,9 +4935,20 @@ describe('whose download goes first', () => {
     await ask('T/Started', 'auto');
     // A kept episode the listener asks for is theirs, and goes with their own.
     await ask('T/Episode 2');
+    // A next book they start while it waits goes as the book they started.
+    await ask('T/Next 2', 'keep-ahead');
+    await expect(ask('T/Next 2', 'auto')).resolves.toBe('exists');
     letGo();
-    for (let i = 0; i < 20; i++) await settle();
-    expect(ran).toEqual(['T/First', 'T/Started', 'T/Episode 2', 'T/Mine', 'T/Next', 'T/Episode 1']);
+    for (let i = 0; i < 25; i++) await settle();
+    expect(ran).toEqual([
+      'T/First',
+      'T/Started',
+      'T/Next 2',
+      'T/Episode 2',
+      'T/Mine',
+      'T/Next',
+      'T/Episode 1',
+    ]);
   });
 });
 
