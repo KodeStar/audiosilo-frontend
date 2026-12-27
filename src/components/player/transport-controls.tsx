@@ -18,7 +18,7 @@ import { quietly } from '@/lib/quietly';
 import { useFontScale } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { onForeground } from '@/lib/when-active';
-import { selectIsPlaying, selectIsTransportLive, usePlayer } from '@/playback/store';
+import { selectIsTransportLive, usePlayer } from '@/playback/store';
 import { useSettings } from '@/stores/settings';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
@@ -176,7 +176,6 @@ export function PlayButton({
   const { t } = useTranslation();
   const themed = useThemeColors();
   const state = usePlayer((s) => s.snapshot.state);
-  const playing = usePlayer(selectIsPlaying);
   // A press on the spinner calls the start off (the store's `toggle`), so it is named Pause.
   const live = usePlayer(selectIsTransportLive);
   const toggle = usePlayer((s) => s.toggle);
@@ -216,7 +215,7 @@ export function PlayButton({
       ) : (
         <PlayPauseGlyph
           key={turn}
-          playing={playing}
+          playing={live}
           size={plain ? d.playIcon + 4 : d.playIcon}
           color={color}
         />

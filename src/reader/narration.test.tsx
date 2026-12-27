@@ -119,6 +119,17 @@ describe('useNarration', () => {
     expect(player.spies.seekBook).not.toHaveBeenCalled();
   });
 
+  // The button's word: a press while the book loads calls it off.
+  it('says it plays while the book is on its way, the highlight only once it sounds', async () => {
+    player.patch({ nowPlaying: nowPlaying(), bookPosition: 10 });
+    const { result } = await renderHook(() => useNarration(BOOK, host));
+    await act(async () => player.setPlayState('loading'));
+    expect(result.current.playing).toBe(true);
+    expect(result.current.readalongPosition()).toMatchObject({ playing: false });
+    await act(async () => player.setPlayState('paused'));
+    expect(result.current.playing).toBe(false);
+  });
+
   it('toggles the same placed book, rechecking the target when pressed', async () => {
     player.patch({ nowPlaying: nowPlaying() });
     const { result } = await renderHook(() => useNarration(BOOK, host));

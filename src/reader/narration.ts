@@ -3,7 +3,12 @@ import { type RefObject, useCallback, useEffect, useMemo } from 'react';
 import { selectPlacedBookKey } from '@/components/player/use-listening-position';
 import { contentKey } from '@/lib/content-key';
 import { quietly } from '@/lib/quietly';
-import { selectBookPosition, selectIsPlaying, usePlayer } from '@/playback/store';
+import {
+  selectBookPosition,
+  selectIsPlaying,
+  selectIsTransportLive,
+  usePlayer,
+} from '@/playback/store';
 
 import type { ReadalongPosition } from './protocol';
 import type { ReaderHostHandle } from './reader-host-types';
@@ -69,9 +74,10 @@ export function useNarration(
 } {
   const key = target ? contentKey(target.connectionId, target.libraryId, target.path) : null;
   const narrating = usePlayer((s) => key !== null && selectPlacedBookKey(s) === key);
-  // This book playing: another book's play and pause don't re-render the reader.
+  // This book playing, or on its way to (a press then calls it off, `toggle`): another book's
+  // play and pause don't re-render the reader.
   const playing = usePlayer(
-    (s) => key !== null && selectPlacedBookKey(s) === key && selectIsPlaying(s),
+    (s) => key !== null && selectPlacedBookKey(s) === key && selectIsTransportLive(s),
   );
   const toggle = useCallback(() => {
     const s = usePlayer.getState();
