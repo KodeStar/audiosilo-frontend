@@ -549,9 +549,11 @@ const pausesAnother = (): boolean => engineHoldsAnother() || adoptionHoldsEngine
  * last heard and nothing saved: the engine's pause is that book's report, which the store
  * holds. Not while a load of the store's holds the engine (`loadingBook`, `startsInFlight`):
  * the book named then is the one that load replaces (`otherBookReported`), and the store's
- * book takes the engine's pause when its load lands. */
+ * book takes the engine's pause when its load lands. Nor does the engine report a pause at the
+ * end of a partial download, where the play-on being asked for (`playOnNow`) shows its spinner. */
 async function pauseOwnBook(svc: PlaybackService) {
   if (pausesAnother() && !ownLoadHoldsEngine()) showOwnBookPaused();
+  else if (standsAtPartialEnd()) showStartPaused();
   await svc.pause();
 }
 
@@ -7230,12 +7232,15 @@ async function serverChaptersOf(
  */
 async function playOnPastPart(evenMarkedDown: boolean, askedAt = playAskedAt): Promise<boolean> {
   // One at a time: the engine re-reports its end while one asks (a press joins it). The
-  // first caller alone tells the listener when it can't, so the notice comes once.
-  if (playingOn) return playingOn.then(() => true);
-  playingOn = playOnNow(evenMarkedDown, askedAt).finally(() => {
-    playingOn = null;
+  // first caller alone tells the listener when it can't, so the notice comes once. A play
+  // pressed after a pause ended it asks anew, as the last press wins.
+  if (playingOn && (!evenMarkedDown || playingOn.due())) return playingOn.done.then(() => true);
+  const own: PlayingOn = { due: playOnDue(), done: Promise.resolve(false) };
+  playingOn = own;
+  own.done = playOnNow(own, evenMarkedDown, askedAt).finally(() => {
+    if (playingOn === own) playingOn = null;
   });
-  return playingOn;
+  return own.done;
 }
 
 /** Whether the loaded book stands at the end of a partial download (D3, fe#185), where the
@@ -7250,30 +7255,38 @@ async function playPastPartialEnd(askedAt?: number): Promise<void> {
   if (!(await playOnPastPart(true, askedAt))) tellPartialEnd();
 }
 
-/** The `playOnPastPart` on its way, if any. */
-let playingOn: Promise<boolean> | null = null;
+/** A `playOnPastPart`: whether it still plays on, which a pause ends (`playOnDue`), and its
+ * answer. */
+type PlayingOn = { due: () => boolean; done: Promise<boolean> };
+/** The latest one on its way, if any. */
+let playingOn: PlayingOn | null = null;
 
-async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<boolean> {
+async function playOnNow(
+  own: PlayingOn,
+  evenMarkedDown: boolean,
+  askedAt: number,
+): Promise<boolean> {
   const np = usePlayer.getState().nowPlaying;
   if (!np || !endsPartial(np) || !isDeviceOnline()) return false;
   const api = resolveClient(np.connectionId);
   const bookSource = downloadedEntryOf(np)?.manifest.book ?? lastPlayRequestFor(np)?.book;
   if (!api || !bookSource) return false;
   const ref = bookRefOf(np);
-  const due = playOnDue();
   const press = noPress();
   const before = usePlayer.getState().snapshot;
   usePlayer.setState({ snapshot: { ...before, state: 'loading' } });
   const served = await serverChaptersOf(ref, api, evenMarkedDown);
   // Another book (or another start of this one) since: it stands.
   if (usePlayer.getState().nowPlaying !== np) return true;
-  /** Back to the state before the spinner, unless the engine has reported since. */
+  /** Back to the state before the spinner, unless the engine has reported since, or it is a
+   * later play-on's. */
   const settle = () => {
+    if (playingOn !== own) return;
     const now = usePlayer.getState().snapshot;
     if (now.state === 'loading') usePlayer.setState({ snapshot: { ...now, state: before.state } });
   };
   // Moved off the end meanwhile (a seek back), or paused on the spinner: that stands.
-  if (!atPartialEnd || !due()) {
+  if (!atPartialEnd || !own.due()) {
     settle();
     return true;
   }
@@ -7298,9 +7311,9 @@ async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<bool
   noteSuccess(np.connectionId);
   // By the file, not a book position: a file the server has not measured yet (duration 0)
   // shares its offset with the next, and a position there would start past it.
-  let own: StartPress;
+  let started: StartPress;
   do {
-    own = noPress();
+    started = noPress();
     await usePlayer
       .getState()
       .playBook(
@@ -7314,16 +7327,16 @@ async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<bool
         undefined,
         undefined,
         askedAt,
-        own,
+        started,
       )
       .catch((err: unknown) => console.warn('[player] could not play on past the download', err));
     // A play of this book pressed before it loaded ended it, and asks for the same: again.
   } while (
     usePlayer.getState().nowPlaying === np &&
-    playedAfter(own) &&
-    !startedAfter(own) &&
+    playedAfter(started) &&
+    !startedAfter(started) &&
     atPartialEnd &&
-    due()
+    own.due()
   );
   // Ended by another start before it loaded.
   if (usePlayer.getState().nowPlaying === np && !wantsPlayback) settle();

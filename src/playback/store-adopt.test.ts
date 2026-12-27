@@ -1419,6 +1419,41 @@ describe('adoptLoaded', () => {
         stopTelling();
       });
 
+      // fe#730: the last press wins. The second Play joined the ask the pause had ended.
+      it.each([
+        ['before the first answer', 0],
+        ['after the first answer', 1],
+      ])('Play, Pause, Play while it asks plays on, answered %s', async (_when, early) => {
+        const told = jest.fn();
+        const stopTelling = onPartialDownloadEnd(told);
+        await atPartialEnd();
+        const answers: ((c: ChaptersResponse) => void)[] = [];
+        mockFetchQuery.mockImplementation(
+          () => new Promise<ChaptersResponse>((resolve) => answers.push(resolve)),
+        );
+        const state = () => usePlayer.getState().snapshot.state;
+        const presses = [usePlayer.getState().toggle()];
+        await flushMicrotasks();
+        presses.push(usePlayer.getState().toggle());
+        await flushMicrotasks();
+        // Paused at once: the ended engine reports nothing that would end the spinner.
+        expect(state()).toBe('paused');
+        presses.push(usePlayer.getState().toggle());
+        await flushMicrotasks();
+        expect(state()).toBe('loading');
+        for (const answer of answers.slice(0, early)) answer(withB3);
+        await flushMicrotasks();
+        // The ask the pause ended leaves the later one's spinner.
+        expect(state()).toBe('loading');
+        for (const answer of answers) answer(withB3);
+        await Promise.all(presses);
+        await flushMicrotasks();
+        expect((mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3))).toEqual([[2, 0]]);
+        expect(told).toHaveBeenCalledTimes(1);
+        stopTelling();
+        await usePlayer.getState().pause();
+      });
+
       // fe#716: that start's own reads can still fail, which left a spinner nothing ended.
       it('a start of another book while it asks stands, and leaves no spinner', async () => {
         const stopTelling = onPartialDownloadEnd(jest.fn());
