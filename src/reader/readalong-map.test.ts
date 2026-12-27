@@ -180,12 +180,20 @@ describe('mapOnAudio (fe#725)', () => {
   });
 
   it('never lets a sentence leave its file', () => {
-    const map = mapOf(files(10, 10), [span(9.6, 9.9), span(8, 12), span(12, 25)]);
+    const map = mapOf(files(10, 10), [span(9.6, 9.9), span(12, 25)]);
     expect(times(mapOnAudio(map, audioOf(files(9.5, 10))))).toEqual([
       [9.5, 9.5],
-      [8, 9.5],
       [11.5, 19.5],
     ]);
+  });
+
+  // A book cut mid-sentence: it stays lit, and turns the page, on into the file played next.
+  it('ends a sentence read on into the next file there, unless another plays in between', () => {
+    const map = mapOf(files(10, 10, 10), [span(8, 14)]);
+    const [one, two, three] = files(9.5, 10, 10);
+    expect(times(mapOnAudio(map, audioOf([one, two, three])))).toEqual([[8, 13.5]]);
+    expect(times(mapOnAudio(map, audioOf([one, three, two])))).toEqual([[8, 9.5]]);
+    expect(times(mapOnAudio(map, audioOf([two, three, one])))).toEqual([[28, 29.5]]);
   });
 
   // Rounded down, it was played from the end of the file before, and named by its chapter.

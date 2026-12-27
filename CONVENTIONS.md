@@ -1797,7 +1797,8 @@ reader follows the narration in the book with it.
   fe#725): they are whole-book seconds on the file lengths in its `audio.files`, and another
   ffprobe measures an MP3 a few hundredths of a second shorter, which adds up to seconds over a
   book of many files. Each sentence moves with the file it starts in, by the difference between
-  that file's two starts, and never leaves it; files are matched by path. The book's side is
+  that file's two starts, and never leaves it (one read on into the next file ends there); files
+  are matched by path. The book's side is
   `useBookAudio`: the player's queue while the book is loaded (the place followed is on its
   starts), else the item's `files`. The map as it is when every start is within 0.05 s, it has
   no lengths, or its files are not the book's. Shifted once per map and audio (a `WeakMap`),
