@@ -103,6 +103,31 @@ describe('Slider', () => {
     expect(p.onBlocked).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['comes off', true],
+    ['goes on', false],
+  ])('moves nothing when the lock %s under a drag', async (_, lockedAtFirst) => {
+    const p = props();
+    const onPreview = jest.fn();
+    const ui = (locked: boolean) => (
+      <Slider {...p} onPreview={onPreview} onBlocked={locked ? jest.fn() : undefined} />
+    );
+    await render(ui(lockedAtFirst));
+    await fireEvent(screen.getByRole('adjustable'), 'layout', {
+      nativeEvent: { layout: { width: 200, height: 44 } },
+    });
+    const drag = createGestureController('Playback position-pan');
+    drag.begin({ x: 20 });
+    drag.activate({ x: 40 });
+    await screen.rerender(ui(!lockedAtFirst));
+    onPreview.mockClear();
+    drag.update({ x: 100 });
+    drag.end({ x: 100 });
+    expect(p.onValueCommit).not.toHaveBeenCalled();
+    // Only the end of the drag: nothing under the finger.
+    expect(onPreview.mock.calls).toEqual([[null]]);
+  });
+
   it('hands the arrows and the screen-reader steps to onStep, keeping Page Up by value', async () => {
     Platform.OS = 'web';
     const onStep = jest.fn();

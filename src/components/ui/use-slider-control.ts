@@ -139,14 +139,16 @@ export function useSliderControl({
     onActivate: () => {
       if (blocked) runOnJS(refuse)();
     },
+    // Only a drag that began live moves anything: one that began locked stays refused when
+    // the lock comes off under it (a second finger on the padlock).
     onUpdate: (e) => {
-      if (blocked || e.pointerType === KEY_POINTER) return;
+      if (blocked || !dragging.get() || e.pointerType === KEY_POINTER) return;
       dragFrac.set(fracAt(e.x));
       runOnJS(preview)(dragFrac.get());
     },
     onDeactivate: (e) => {
       // The scroll view or system may take over the drag. Finalize still clears the preview.
-      if (blocked || e.canceled || e.pointerType === KEY_POINTER) return;
+      if (blocked || !dragging.get() || e.canceled || e.pointerType === KEY_POINTER) return;
       const f = fracAt(e.x);
       posFrac.set(f); // hold at release, no snap-back before the prop catches up
       runOnJS(commit)(f);
