@@ -4791,6 +4791,9 @@ async function createService(): Promise<PlaybackService> {
   // the report being handled.
   const heldForAnother = engineHoldsOtherBook;
   const onReport = (raw: PlaybackSnapshot) => {
+    // The book shown failed before it loaded, and the engine is still being emptied of the one
+    // before it.
+    if (emptiedFor !== null && emptiedFor === usePlayer.getState().nowPlaying) return;
     // Named, or the phone's: no receiver holds a book with no name any more.
     if (receiverKeeps !== null && (svc.reportedBook?.() || !svc.isCasting?.())) {
       receiverKeeps = null;
@@ -5595,20 +5598,25 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
           // later save could overwrite the real place. Fail safe: surface a recoverable
           // error (the player offers Retry, which re-runs this lookup) instead of playing.
           resumeLookupFailed = true;
-          // Fully stop the previous book first: clear playback intent (so the error hold
-          // in `subscribe` isn't defeated by leftover `wantsPlayback`) and reset the engine
-          // (so the previous book's audio + ticks stop). Without this the old book keeps
-          // playing while the UI shows the new one, and its ticks save under the new path.
+          // The error shows at once, so a press from here is this book's (its Retry looks the
+          // place up again), or a later start's. The engine still holds the previous book: it is
+          // emptied (its audio + ticks stop), and what it says until then is not heard
+          // (`emptiedFor`), or its ticks would save under the new path.
           clearPlaybackIntent();
-          await svc.reset();
-          if (!current()) return;
           leftBook = null;
+          const failed = loadedBook();
+          emptiedFor = failed;
           set({
             rate: speed,
-            nowPlaying: loadedBook(),
+            nowPlaying: failed,
             snapshot: { ...INITIAL_SNAPSHOT, state: 'error', rate: speed },
           });
           restoreOutputGain(svc);
+          try {
+            await svc.reset();
+          } finally {
+            if (emptiedFor === failed) emptiedFor = null;
+          }
           return;
         }
         // kind 'empty' (server reachable, genuinely new) or 'failed' for a downloaded book

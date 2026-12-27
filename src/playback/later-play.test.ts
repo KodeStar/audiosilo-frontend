@@ -532,6 +532,63 @@ describe('the loaded book given back', () => {
   });
 });
 
+describe("a start whose place can't be read, while the engine is emptied for its error", () => {
+  const place = {
+    kind: 'progress',
+    progress: { position: 700, finished: false, version: 0, updated_at: '2026-01-01T00:00:00Z' },
+  };
+
+  // It showed the loaded book until then, whose play was lost: Q's error took the player after it,
+  // with a Retry that loaded Q at the loaded book's place.
+  it('is the book a press plays, at its own place', async () => {
+    await loadP('playing');
+    let emptied!: () => void;
+    mockSvc.reset.mockClear();
+    mockSvc.reset.mockImplementationOnce(() => new Promise<void>((r) => (emptied = r)));
+    mockPlace.mockResolvedValueOnce({ kind: 'failed' });
+    const q = startBookInPlace(at('Q'));
+    await flush();
+    expect(mockSvc.reset).toHaveBeenCalled();
+    expect(loaded()).toBe('Q');
+    expect(store().snapshot.state).toBe('error');
+    // P plays on until the engine is empty: nothing of it is Q's.
+    mockSave.mockClear();
+    report('playing', 55);
+    expect(store().snapshot).toMatchObject({ state: 'error', position: 0 });
+    let answer!: () => void;
+    mockPlace.mockImplementationOnce(() => new Promise((r) => (answer = () => r(place))));
+    const pressed = store().toggle();
+    await flush();
+    mockEngine.push({ state: 'idle', trackIndex: 0, position: 0, duration: 0, rate: 1 });
+    emptied();
+    await q;
+    answer();
+    await pressed;
+    expect(loaded()).toBe('Q');
+    expect(store().snapshot.state).toBe('playing');
+    expect(mockSvc.load.mock.calls.map((c) => c.slice(1, 3))).toEqual([[0, 700]]);
+    expect(mockSave).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ position: 55 }),
+    );
+  });
+
+  it('gives way to a later start, whose book stays', async () => {
+    await loadP();
+    let emptied!: () => void;
+    mockSvc.reset.mockImplementationOnce(() => new Promise<void>((r) => (emptied = r)));
+    mockPlace.mockResolvedValueOnce({ kind: 'failed' });
+    const q = startBookInPlace(at('Q'));
+    await flush();
+    const r = startBookInPlace(at('R'));
+    await flush();
+    emptied();
+    await Promise.all([q, r]);
+    expect(loaded()).toBe('R');
+    expect(store().snapshot.state).toBe('playing');
+  });
+});
+
 describe('a Retry whose place is still looked up', () => {
   const place = {
     kind: 'progress',
