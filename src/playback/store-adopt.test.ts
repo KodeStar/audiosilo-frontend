@@ -1413,6 +1413,36 @@ describe('adoptLoaded', () => {
         stopTelling();
       });
 
+      // The car's or a story's tap on the book, or Play again once the engine said it ended.
+      it.each([
+        ['told from outside the app', async () => playPressed()],
+        [
+          'on the button, the engine at its end again',
+          async () => {
+            pushSnapshot({ ...snap('ended', 1, 60), duration: 60 });
+            await flushMicrotasks();
+            await usePlayer.getState().toggle();
+          },
+        ],
+      ])('goes on past a play of the same book while it asks (%s)', async (_how, press) => {
+        const stopTelling = onPartialDownloadEnd(jest.fn());
+        await atPartialEnd();
+        const answers: ((c: ChaptersResponse) => void)[] = [];
+        mockFetchQuery.mockImplementation(
+          () => new Promise<ChaptersResponse>((resolve) => answers.push(resolve)),
+        );
+        const pressed = usePlayer.getState().toggle();
+        await flushMicrotasks();
+        const again = press();
+        await flushMicrotasks();
+        for (const answer of answers) answer(withB3);
+        await Promise.all([pressed, again]);
+        await flushMicrotasks();
+        expect((mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3))).toEqual([[2, 0]]);
+        stopTelling();
+        await usePlayer.getState().pause();
+      });
+
       it('plays on by itself when the engine reaches that end online', async () => {
         const told = jest.fn();
         const stopTelling = onPartialDownloadEnd(told);

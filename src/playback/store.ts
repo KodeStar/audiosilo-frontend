@@ -106,6 +106,7 @@ import {
   playerTakenAfter,
   playPressed,
   playReported,
+  startedAfter,
   startPressed,
   startReached,
   type StartPress,
@@ -7237,9 +7238,9 @@ async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<bool
     settle();
     return false;
   }
-  // Another start asked for, or a play from outside the app, since: that one has the player, and
-  // its failing must not leave this spinner.
-  if (overtaken(press)) {
+  // Another start asked for since: that one has the player, and its failing must not leave this
+  // spinner. A play of this book pressed meanwhile asks for just this.
+  if (startedAfter(press)) {
     settle();
     return true;
   }
@@ -7247,23 +7248,34 @@ async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<bool
   noteSuccess(np.connectionId);
   // By the file, not a book position: a file the server has not measured yet (duration 0)
   // shares its offset with the next, and a position there would start past it.
-  await usePlayer
-    .getState()
-    .playBook(
-      np.connectionId,
-      np.libraryId,
-      book,
-      served,
-      undefined,
-      at + 1,
-      undefined,
-      undefined,
-      undefined,
-      askedAt,
-      press,
-    )
-    .catch((err: unknown) => console.warn('[player] could not play on past the download', err));
-  // Ended by such a press before it loaded.
+  let own: StartPress;
+  do {
+    own = noPress();
+    await usePlayer
+      .getState()
+      .playBook(
+        np.connectionId,
+        np.libraryId,
+        book,
+        served,
+        undefined,
+        at + 1,
+        undefined,
+        undefined,
+        undefined,
+        askedAt,
+        own,
+      )
+      .catch((err: unknown) => console.warn('[player] could not play on past the download', err));
+    // A play of this book pressed before it loaded ended it, and asks for the same: again.
+  } while (
+    usePlayer.getState().nowPlaying === np &&
+    playedAfter(own) &&
+    !startedAfter(own) &&
+    atPartialEnd &&
+    due()
+  );
+  // Ended by another start before it loaded.
   if (usePlayer.getState().nowPlaying === np && !wantsPlayback) settle();
   return true;
 }

@@ -110,9 +110,12 @@ export function playReported(): void {
 /** Whether the listener played the loaded book after `press`. */
 export const playedAfter = (press: StartPress): boolean => lastPlay > press;
 
+/** Whether the listener asked for another start after `press`. */
+export const startedAfter = (press: StartPress): boolean => lastStart > press;
+
 /** Whether a start pressed at `press` is over: the listener played the loaded book, or asked for
  * another start, after it. */
-export const overtaken = (press: StartPress): boolean => playedAfter(press) || lastStart > press;
+export const overtaken = (press: StartPress): boolean => playedAfter(press) || startedAfter(press);
 
 /** A start not overtaken reached the store (`playBook`): it takes the player from those pressed
  * before it that are still reading there (`playerTakenAfter`). */
