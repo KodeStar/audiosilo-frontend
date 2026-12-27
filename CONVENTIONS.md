@@ -7080,7 +7080,8 @@ Route-driven side effects (search reset on leaving the Search tab, browse scroll
   `player-parts.tsx`, rules in `player-view-model.ts`): laid out by its MEASURED width (`playerLayout`).
   The cover washed into the background (`CoverWash` from the item's `cover_color`, else a neutral),
   breathing to 94% while paused; header (minimise, "Playing from <server>", series line, the seek lock's
-  padlock, overflow `DropdownMenu`); chapter title (tap: asks for `chapters`, which the sheet host shows as the
+  padlock, overflow `DropdownMenu`; on the web its buttons and gaps are px, not rem, so a large browser
+  font leaves the titles their room at 320 px); chapter title (tap: asks for `chapters`, which the sheet host shows as the
   companion's Chapters tab on desktop and phone, the chapter sheet on a tablet);
   `PlayerStatusLine` (`usePlaceSync`, % of the book, time left) that becomes the `UndoChip`, gives its
   slot to the sleep timer's `GraceCard` (`inline`: in the flow, never over the controls) and fades

@@ -155,6 +155,25 @@ describe('touch targets on native', () => {
   });
 });
 
+// At a 32 px browser font the rem buttons were 88 px wide each, and the padlock lay over the
+// title on a 320 px screen (fe#245). On the web the header's buttons and gaps are px.
+describe('PlayerHeader on the web', () => {
+  it('keeps its buttons and gaps the same size at every text size', async () => {
+    await mountWithPortal(<PlayerHeader onClose={jest.fn()} onChapters={jest.fn()} />);
+    for (const label of ['Minimise player', 'More']) {
+      expect(screen.getByLabelText(label)).toHaveProp(
+        'className',
+        expect.stringMatching(/web:h-\[44px\] web:w-\[44px\]/),
+      );
+    }
+    expect(screen.getByLabelText('Lock the seek controls')).toHaveStyle({ width: 44, height: 44 });
+    expect(screen.getByTestId('player-header')).toHaveProp(
+      'className',
+      expect.stringContaining('web:gap-[8px]'),
+    );
+  });
+});
+
 describe('CompanionChips', () => {
   afterEach(() => {
     mockTextShown = false;
