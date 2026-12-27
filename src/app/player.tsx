@@ -33,6 +33,7 @@ import { bookTitle, idParam, NO_PLAYER_PARAMS, segmentsToPath } from '@/lib/path
 import { quietly } from '@/lib/quietly';
 import { useRouteParams } from '@/lib/route-params';
 import { usePageTitle } from '@/lib/use-page-title';
+import { engineTimeout } from '@/playback/engine-ticks';
 import {
   cancelEpisodeFetchOf,
   cancelEpisodeFetchUnless,
@@ -252,8 +253,8 @@ export default function PlayerScreen() {
     // so it never streams a file that isn't there yet. They may never come (its server is
     // gone): the end of the loaded book doesn't wait for that.
     if (!onDevice && isAbsentEpisode(book) && podcastFetch === undefined) {
-      const timer = setTimeout(() => asked.start?.end(false), ROUTE_START_WAIT_MS);
-      return () => clearTimeout(timer);
+      const timer = engineTimeout(() => asked.start?.end(false), ROUTE_START_WAIT_MS);
+      return () => timer.cancel();
     }
     startedKeyRef.current = key;
     // The start below lands on the jump itself, so the book showing up as `nowPlaying`

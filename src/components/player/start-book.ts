@@ -7,6 +7,7 @@ import { contentKeyOf } from '@/lib/content-key';
 import type { BookPlace } from '@/lib/paths';
 import { isDeviceOnline, waitForDeviceOnline } from '@/lib/device-online';
 import { type BookSource, bookSourceOf, fetchBookSource } from '@/playback/book-source';
+import { engineTimeout } from '@/playback/engine-ticks';
 import {
   overtaken,
   pausedAfter,
@@ -258,19 +259,20 @@ export function routeStartPressed(book: string): RouteStart {
 }
 
 /** How long a tap's start stands without the player route taking it, or while the route waits
- * for something that may never come (its server's flags): the end credits wait for it. */
+ * for something that may never come (its server's flags): the end credits and the next book wait
+ * for it. Timed by `engineTimeout`: Android stops a plain timer with the screen off, while the
+ * loaded book plays on to its end. */
 export const ROUTE_START_WAIT_MS = 10_000;
 
 // A phone's tap opens the player route, which starts the book once it is on screen: another
 // press, or the end of the loaded book, can come in between.
-let opening: { book: string; start: RouteStart; timer: ReturnType<typeof setTimeout> } | null =
-  null;
+let opening: { book: string; start: RouteStart; timer: { cancel(): void } } | null = null;
 
 /** `book` (its content key) was asked to start by opening the player route. */
 export function rememberRouteStart(book: string): void {
   dropRouteStart();
   const start = routeStartPressed(book);
-  const timer = setTimeout(() => start.end(false), ROUTE_START_WAIT_MS);
+  const timer = engineTimeout(() => start.end(false), ROUTE_START_WAIT_MS);
   opening = { book, start, timer };
 }
 
@@ -282,7 +284,7 @@ export function takeRouteStart(book: string): RouteStart | undefined {
     return undefined;
   }
   const { start, timer } = opening;
-  clearTimeout(timer);
+  timer.cancel();
   opening = null;
   return start;
 }
@@ -290,7 +292,7 @@ export function takeRouteStart(book: string): RouteStart | undefined {
 /** No route starts the book tapped last. */
 export function dropRouteStart(): void {
   if (!opening) return;
-  clearTimeout(opening.timer);
+  opening.timer.cancel();
   opening.start.end(false);
   opening = null;
 }

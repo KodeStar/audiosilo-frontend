@@ -103,6 +103,7 @@ import {
   startUnderWay,
 } from '@/components/player/start-book';
 import { setConnectionAliases } from '@/lib/connection-id';
+import { engineTick } from '@/playback/engine-ticks';
 import {
   overtaken,
   pausedAfter,
@@ -389,7 +390,9 @@ describe('the player route', () => {
         mockBookQuery = null;
         await render(<PlayerScreen />);
         expect(startUnderWay()).toBe(true);
-        await act(async () => jest.advanceTimersByTime(ROUTE_START_WAIT_MS));
+        // By an engine event: Android stops the timers with the screen off.
+        jest.setSystemTime(Date.now() + ROUTE_START_WAIT_MS);
+        await act(async () => engineTick());
         expect(startUnderWay()).toBe(false);
       } finally {
         jest.useRealTimers();

@@ -69,6 +69,7 @@ import { useDownloads } from '@/downloads/store';
 import type { DownloadEntry } from '@/downloads/types';
 import { resetProfilesForTests, useProfiles } from '@/stores/profiles';
 
+import { engineTick } from '@/playback/engine-ticks';
 import { overtaken, pausePressed, playPressed } from '@/playback/latest-press';
 import {
   FRESH_SOURCE_WAIT_MS,
@@ -829,6 +830,24 @@ describe('a start through the player route', () => {
       jest.advanceTimersByTime(ROUTE_START_WAIT_MS - 1);
       expect(startUnderWay()).toBe(true);
       jest.advanceTimersByTime(1);
+      expect(startUnderWay()).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // Android stops JS timers with the screen off, while the loaded book plays on to its end: the
+  // next book waited for a start that never ended.
+  it('is over at an engine event past the wait, with the timers stopped', () => {
+    jest.useFakeTimers();
+    try {
+      rememberRouteStart('c:1:Q');
+      const pressed = Date.now();
+      jest.setSystemTime(pressed + ROUTE_START_WAIT_MS - 1);
+      engineTick();
+      expect(startUnderWay()).toBe(true);
+      jest.setSystemTime(pressed + ROUTE_START_WAIT_MS);
+      engineTick();
       expect(startUnderWay()).toBe(false);
     } finally {
       jest.useRealTimers();
