@@ -648,11 +648,16 @@ export function placeBehind(
   return place.trackIndex > mark.trackIndex ? -Infinity : Infinity;
 }
 
+/** This near a file's start (seconds) a skip back leaves it even when the length of the file
+ * before is unknown: the native skip's rule (`TransportReports.atStart`, `SkipPlace.AT_START_MS`). */
+const AT_FILE_START_S = 1;
+
 /**
  * Where a skip of `delta` seconds from second `position` of file `trackIndex` lands, in play
  * order. Across files of known length it is the whole-book skip (held to the book's ends); a
  * file of unknown length is never skipped over: forward the place stays in it (it plays on
- * past the next file's start), and back it stops at the start of the file after it.
+ * past the next file's start), and back it stops at the start of the file after it, or, from
+ * that start, goes to its start, so no press is stuck there (fe#724).
  */
 export function skipPlace(
   queue: FileLengths & { offsets: readonly number[]; total: number },
@@ -662,11 +667,15 @@ export function skipPlace(
 ): { index: number; positionInTrack: number } {
   const last = queue.offsets.length - 1;
   const lengthOf = (i: number) => timelineLength(queue, i);
-  let index = Math.max(0, Math.min(trackIndex, last));
+  const from = Math.max(0, Math.min(trackIndex, last));
+  let index = from;
   let at = position + delta;
   while (at < 0 && index > 0) {
     const before = lengthOf(index - 1);
-    if (!(before > 0)) return { index, positionInTrack: 0 };
+    if (!(before > 0)) {
+      const leaves = index === from && position <= AT_FILE_START_S;
+      return { index: leaves ? index - 1 : index, positionInTrack: 0 };
+    }
     index--;
     at += before;
   }

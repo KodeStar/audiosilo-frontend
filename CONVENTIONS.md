@@ -3018,7 +3018,9 @@ media GETs only.
   A chapter that maps to no file steps where a seek to its
   whole-book start lands (`locate`, the playing file among files sharing it). A skip goes in
   play order too (`skipPlace`, the watches' `Timeline.skipPlace`): never over a file of
-  unknown length, forward it stays in it, back it stops at the start of the file after it.
+  unknown length, forward it stays in it, back it stops at the start of the file after it. A
+  skip back made within a second of that start goes on to the start of the file before
+  (fe#724, the native skip's rule below; not the watches' yet).
   A move behind in play order is `moved_back` (`placeBehind`, the watches' too). On the
   watches Now Playing's chapter length in such a book runs to the next chapter in its own
   file, else its own end, else its file's known end, else it shows none

@@ -574,6 +574,28 @@ describe('timeline math', () => {
     }
   });
 
+  // fe#724: the native skip's rule (`TransportReports.skipPlace`, `SkipPlace.kt`).
+  it('skipPlace leaves a file from its start though the length before it is unknown', () => {
+    const queue = {
+      tracks: [{ duration: 0 }, { duration: 5 }, { duration: 60 }, { duration: 0 }, {}],
+      offsets: [0, 0, 5, 65, 65],
+      total: 65,
+    };
+    const back = (index: number, position: number) => {
+      const to = skipPlace(queue, index, position, -15);
+      return [to.index, to.positionInTrack];
+    };
+    // Past the start it stops there; the next press, from there, goes on.
+    expect(back(1, 3)).toEqual([1, 0]);
+    expect(back(1, 1.1)).toEqual([1, 0]);
+    expect(back(1, 1)).toEqual([0, 0]);
+    expect(back(1, 0)).toEqual([0, 0]);
+    expect(back(4, 0)).toEqual([3, 0]);
+    // One press never both crosses a known file and leaves the one it lands in.
+    expect(back(2, 0)).toEqual([1, 0]);
+    expect(back(0, 0)).toEqual([0, 0]);
+  });
+
   it('filePlaceIn never puts a place before its file starts', () => {
     // A chapter tap carries its raw in-file start, which bad metadata can put below 0.
     const queue = {
