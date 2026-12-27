@@ -35,12 +35,8 @@ import { resolveClient } from '@/api/connection-clients';
 import { qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
 import { engine } from '@/downloads/engine';
-import {
-  runKeepAhead,
-  SETTLE_MS,
-  startKeepAhead,
-  useKeepAhead,
-} from '@/downloads/keep-ahead-controller';
+import { runKeepAhead, startKeepAhead, useKeepAhead } from '@/downloads/keep-ahead-controller';
+import { SETTLE_MS } from '@/downloads/plan-runner';
 import { isDeclined, useDownloads } from '@/downloads/store';
 import { canAutoDownload } from '@/lib/network';
 import { resolveNextBook } from '@/playback/next-book';
@@ -114,6 +110,7 @@ beforeEach(() => {
     supported: true,
     hydrated: true,
     entries,
+    elsewhere: {},
     download,
   }));
   (engine.storageEstimate as jest.Mock).mockResolvedValue({
@@ -269,6 +266,7 @@ describe('runKeepAhead', () => {
       supported: true,
       hydrated: true,
       entries: { 'c1:1:B2': { status: 'downloaded', bytes: 1, totalBytes: 1, manifest: {} } },
+      elsewhere: {},
       download,
     }));
     await runKeepAhead();
@@ -329,6 +327,33 @@ describe('runKeepAhead', () => {
     entries = { 'c1:1:Other': { status: 'downloaded', bytes: 1, totalBytes: 1, manifest: {} } };
     await runKeepAhead();
     expect(queued()).toEqual(['Q8:keep-ahead']);
+  });
+
+  it('plans a next book past queued episodes, which make way for it', async () => {
+    // 1 GB of room after the reserve, and 1 GB of kept episodes waiting their turn.
+    (engine.storageEstimate as jest.Mock).mockResolvedValue({
+      scope: 'device',
+      capacity: 64 * GB,
+      free: 7.4 * GB,
+    });
+    const waiting = (origin: string) => ({
+      'c1:7:Show/1.mp3': {
+        status: 'queued',
+        origin,
+        bytes: 0,
+        totalBytes: 0,
+        manifest: { book: book('Show/1.mp3', { size: GB }) },
+      },
+    });
+    entries = waiting('episodes');
+    await runKeepAhead();
+    expect(queued()).toEqual(['B2:keep-ahead', 'B3:keep-ahead']);
+    // The listener's own download keeps its room.
+    download.mockClear();
+    entries = waiting('listener');
+    await runKeepAhead();
+    expect(queued()).toEqual([]);
+    expect(useKeepAhead.getState().status).toBe('no-space');
   });
 
   it('is idle with nothing loaded', async () => {

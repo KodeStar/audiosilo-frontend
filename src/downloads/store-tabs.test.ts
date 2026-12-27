@@ -112,7 +112,10 @@ jest.mock('@/api/provider', () => ({
     fetchQuery: () => Promise.reject(new Error('not mocked')),
   },
 }));
-jest.mock('@/api/podcast-cache', () => ({ markEpisodeOnServer: () => {} }));
+jest.mock('@/api/podcast-cache', () => ({
+  markEpisodeGone: () => {},
+  markEpisodeOnServer: () => {},
+}));
 jest.mock('@/api/hooks', () => ({
   useSavedProgress: () => undefined,
   cachedCapability: () => undefined,
@@ -616,6 +619,24 @@ describe('a download running in another tab (web, Web Locks)', () => {
     b.followStoredRegistry(await rawStored());
     expect(entryOf(b, 'X/Book')).toBeUndefined();
     expect(b.useDownloads.getState().elsewhere).toEqual({});
+  });
+
+  it('a tab whose listener removed a download has every tab leave it alone', async () => {
+    const [a, b] = [await launchTab(), await launchTab()];
+    finish();
+    const inB = (origin: 'keep-ahead' | 'episodes' | 'listener') =>
+      b.useDownloads.getState().download('c1', 2, book('X/Book'), undefined, origin);
+    await inB('keep-ahead');
+    await settle();
+    a.followStoredRegistry(await rawStored());
+    expect(entryOf(a, 'X/Book')?.status).toBe('downloaded');
+    await a.useDownloads.getState().remove('c1', 2, 'X/Book');
+    b.followStoredRegistry(await rawStored());
+    await settle();
+    expect(b.isDeclined('c1', 2, 'X/Book')).toBe(true);
+    await expect(inB('episodes')).resolves.toBe('declined');
+    // The listener asking again, in either tab, still gets it.
+    await expect(inB('listener')).resolves.toBe('queued');
   });
 
   it('Remove there asks the tab running it too', async () => {

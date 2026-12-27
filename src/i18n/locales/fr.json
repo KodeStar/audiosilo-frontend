@@ -1237,6 +1237,18 @@
         "declined": "Les prochains livres restent tels quels : vous les avez supprimés.",
         "unavailable": "Ce navigateur ne peut pas garder les prochains livres hors ligne."
       },
+      "keepEpisodes": {
+        "label": "Garder les derniers épisodes",
+        "hint": "Garde sur cet appareil ce nombre d’épisodes parmi les plus récents de chaque émission que vous suivez, dès que votre serveur les a. Les anciens et les terminés téléchargés ainsi sont supprimés. Désactiver ce réglage ne supprime rien."
+      },
+      "keepEpisodesStatus": {
+        "idle": "Démarre quand les émissions que vous suivez ont des épisodes sur votre serveur.",
+        "working": "Préparation des derniers épisodes.",
+        "ready": "Les derniers épisodes sont prêts hors ligne.",
+        "failed": "Le téléchargement d’un des derniers épisodes s’est arrêté. Réessayez dans Téléchargements.",
+        "declined": "Les derniers épisodes restent tels quels : vous les avez supprimés.",
+        "unavailable": "Ce navigateur ne peut pas garder les derniers épisodes hors ligne."
+      },
       "episodes": {
         "label": "Télécharger les épisodes de podcast quand vous les lancez",
         "hint": "Suit la même règle réseau que les livres. Un épisode pas encore sur votre serveur y est d’abord récupéré."
@@ -1264,6 +1276,7 @@
       "waitingWifi": "En attente du Wi-Fi",
       "noSpace": "Il faut plus d’espace libre",
       "keptAhead": "Préparé d’avance",
+      "keptEpisode": "Gardé automatiquement",
       "stoppedAt": "Arrêté à {{percent}} %",
       "cancel": "Annuler",
       "cancelLabel": "Annuler le téléchargement de {{title}}",

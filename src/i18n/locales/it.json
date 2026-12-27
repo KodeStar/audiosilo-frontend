@@ -1237,6 +1237,18 @@
         "declined": "I prossimi libri restano come sono: li hai rimossi.",
         "unavailable": "Questo browser non può tenere offline i prossimi libri."
       },
+      "keepEpisodes": {
+        "label": "Conserva gli ultimi episodi",
+        "hint": "Tiene su questo dispositivo questo numero di episodi più recenti di ogni programma che segui, quando il tuo server li ha. Rimuove quelli più vecchi e quelli finiti che ha scaricato. Disattivarlo non rimuove nulla."
+      },
+      "keepEpisodesStatus": {
+        "idle": "Parte quando i programmi che segui hanno episodi sul tuo server.",
+        "working": "Preparazione degli ultimi episodi.",
+        "ready": "Gli ultimi episodi sono pronti offline.",
+        "failed": "Il download di uno degli ultimi episodi si è interrotto. Riprova in Download.",
+        "declined": "Gli ultimi episodi restano come sono: li hai rimossi.",
+        "unavailable": "Questo browser non può tenere offline gli ultimi episodi."
+      },
       "episodes": {
         "label": "Scarica gli episodi dei podcast quando li avvii",
         "hint": "Segue la stessa regola di rete dei libri. Un episodio non ancora sul tuo server viene prima recuperato lì."
@@ -1264,6 +1276,7 @@
       "waitingWifi": "In attesa del Wi-Fi",
       "noSpace": "Serve più spazio libero",
       "keptAhead": "Preparato in anticipo",
+      "keptEpisode": "Conservato automaticamente",
       "stoppedAt": "Interrotto al {{percent}}%",
       "cancel": "Annulla",
       "cancelLabel": "Annulla il download di {{title}}",

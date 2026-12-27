@@ -4539,6 +4539,24 @@ describe('auto-download on start', () => {
     downloadSpy.mockRestore();
   });
 
+  it('asks again for a next book that still waits its turn, so it moves up', async () => {
+    useSettings.setState({ autoDownloadNext: 'always' });
+    mockCanAutoDownload.mockResolvedValue(true);
+    const book = makeBook();
+    const waiting = { status: 'queued', origin: 'keep-ahead', manifest: { book } };
+    useDownloads.setState({
+      entries: { [`c1:2:${book.rel_path}`]: waiting as unknown as DownloadEntry },
+    });
+    const downloadSpy = jest
+      .spyOn(useDownloads.getState(), 'download')
+      .mockImplementation(async () => 'exists');
+    await startBook(book, 0);
+    await flushMicrotasks();
+    expect(downloadSpy).toHaveBeenCalledWith('c1', 2, book, undefined, 'auto');
+    downloadSpy.mockRestore();
+    useDownloads.setState({ entries: {} });
+  });
+
   // Phase 3 (decision 7: each store change has its own regression test). The rules live
   // in the downloads store's `download()` (automatic origins); these prove the book you
   // start goes through them, against the real downloads store.

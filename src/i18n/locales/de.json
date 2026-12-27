@@ -1237,6 +1237,18 @@
         "declined": "Die nächsten Bücher bleiben unberührt: Du hast sie entfernt.",
         "unavailable": "Dieser Browser kann die nächsten Bücher nicht offline bereithalten."
       },
+      "keepEpisodes": {
+        "label": "Die neuesten Folgen behalten",
+        "hint": "Hält so viele der neuesten Folgen jeder Sendung, der du folgst, auf diesem Gerät bereit, sobald dein Server sie hat. Ältere und beendete Folgen, die so geladen wurden, werden entfernt. Beim Ausschalten wird nichts entfernt."
+      },
+      "keepEpisodesStatus": {
+        "idle": "Startet, sobald es Folgen deiner Sendungen auf deinem Server gibt.",
+        "working": "Die neuesten Folgen werden bereitgestellt.",
+        "ready": "Die neuesten Folgen sind offline bereit.",
+        "failed": "Eine der neuesten Folgen wurde nicht fertig geladen. Versuche es unter Downloads erneut.",
+        "declined": "Die neuesten Folgen bleiben unberührt: Du hast sie entfernt.",
+        "unavailable": "Dieser Browser kann die neuesten Folgen nicht offline bereithalten."
+      },
       "episodes": {
         "label": "Podcast-Folgen herunterladen, wenn du sie startest",
         "hint": "Es gilt dieselbe Netzwerkregel wie für Bücher. Eine Folge, die noch nicht auf deinem Server ist, wird zuerst dorthin geholt."
@@ -1264,6 +1276,7 @@
       "waitingWifi": "Wartet auf WLAN",
       "noSpace": "Braucht mehr freien Speicher",
       "keptAhead": "Vorausgeladen",
+      "keptEpisode": "Automatisch behalten",
       "stoppedAt": "Bei {{percent}} % angehalten",
       "cancel": "Abbrechen",
       "cancelLabel": "Download von {{title}} abbrechen",

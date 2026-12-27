@@ -15,6 +15,9 @@ jest.mock('@/playback/drift-controller', () => ({
   },
 }));
 jest.mock('@/downloads/keep-ahead-controller', () => ({ startKeepAhead: service('keepAhead') }));
+jest.mock('@/downloads/latest-episodes-controller', () => ({
+  startLatestEpisodes: service('latestEpisodes'),
+}));
 jest.mock('@/downloads/store', () => ({
   startChapterRefresh: service('chapters'),
   startItemRefresh: service('item'),
@@ -72,6 +75,7 @@ describe('startRootServices', () => {
       'start autoSleep',
       'start drift',
       'start keepAhead',
+      'start latestEpisodes',
       'start chapters',
       'start item',
       'start jumpUndo',
@@ -95,6 +99,7 @@ describe('startRootServices', () => {
       'stop autoSleep',
       'stop drift',
       'stop keepAhead',
+      'stop latestEpisodes',
       'stop chapters',
       'stop item',
       'stop jumpUndo',

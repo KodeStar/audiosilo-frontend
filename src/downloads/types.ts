@@ -50,18 +50,49 @@ export type DownloadFailure = {
 };
 
 /** Who asked for a download: the listener (a button), the automatic download of the
- * book they start (`auto`, under the automatic-download rule) or "Keep the next books
- * ready". Only a listener's download lifts a cancel/remove mark from earlier in the
- * session (`isDeclined`); the Downloads page marks keep-ahead's ("Kept ahead") and shows
+ * book they start (`auto`, under the automatic-download rule), "Keep the next books
+ * ready" or "Keep the latest episodes" (`episodes`, fe#279: the only downloads that rule
+ * may prune; one the listener asks for too becomes theirs). Only a listener's download
+ * lifts a cancel/remove mark from earlier in the session (`isDeclined`); the Downloads page
+ * marks keep-ahead's ("Kept ahead") and the kept episodes ("Kept automatically"), and shows
  * `auto` like the listener's own (it is the book they chose to play). */
-export type DownloadOrigin = 'listener' | 'auto' | 'keep-ahead';
+export type DownloadOrigin = 'listener' | 'auto' | 'keep-ahead' | 'episodes';
+
+/** Whether a download is one the app planned ahead of any listening (the next books, the
+ * latest episodes) rather than one somebody asked for or started: it makes way for the book
+ * being started, and one cut short is dropped and planned again, never left to retry. */
+export function isPlannedAhead(origin: DownloadOrigin | undefined): boolean {
+  return origin === 'keep-ahead' || origin === 'episodes';
+}
+
+const TURN: Record<DownloadOrigin, number> = { auto: 0, listener: 1, 'keep-ahead': 2, episodes: 3 };
+
+/** Whose waiting download goes first, lowest first: the book being started, what the
+ * listener asked for, the next books, then the latest episodes. */
+export const turnOf = (origin: DownloadOrigin | undefined): number => TURN[origin ?? 'listener'];
+
+/** Whether a download (`held`) makes way for one that `asking` wants when there is not room
+ * for both: one planned ahead that still waits its turn, for whatever goes before it. Not
+ * another tab's (`elsewhere`): this one cannot take its download off its queue. */
+export function makesWay(
+  held: Pick<DownloadEntry, 'origin' | 'status'>,
+  asking: DownloadOrigin,
+  elsewhere: boolean,
+): boolean {
+  return (
+    held.status === 'queued' &&
+    !elsewhere &&
+    isPlannedAhead(held.origin) &&
+    turnOf(asking) < turnOf(held.origin)
+  );
+}
 
 /** What `download` did with a request: `queued` it, or why not - `exists` (already
  * queued, downloading or on the device), `unsupported` (no offline storage here),
  * `transcoded` (web: this browser plays the book through the server's transcoder, so its
  * raw files would not play offline), `declined` (an automatic download of a book the
- * listener cancelled or removed this session) or `no-space` (an automatic download that
- * would eat into the reserve). */
+ * listener cancelled or removed this session, or of a latest episode its server does not
+ * hold) or `no-space` (an automatic download that would eat into the reserve). */
 export type DownloadOutcome =
   'queued' | 'exists' | 'unsupported' | 'transcoded' | 'declined' | 'no-space';
 

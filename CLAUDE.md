@@ -265,6 +265,7 @@ keep this index in step (one line per topic).
   - A tab page's scroller is `TabPageScroll`
   - Every page names the browser tab (web)
   - Keep the next books ready
+  - Keep the latest episodes
   - The session decline mark
   - One choke point
   - Kept files

@@ -1237,6 +1237,18 @@
         "declined": "Os próximos livros ficam como estão: removeu-os.",
         "unavailable": "Este navegador não consegue manter os próximos livros offline."
       },
+      "keepEpisodes": {
+        "label": "Manter os episódios mais recentes",
+        "hint": "Mantém neste dispositivo este número de episódios mais recentes de cada programa que segues, quando o teu servidor os tem. Remove os mais antigos e os terminados que transferiu. Desativar isto não remove nada."
+      },
+      "keepEpisodesStatus": {
+        "idle": "Começa quando os programas que segues têm episódios no teu servidor.",
+        "working": "A preparar os episódios mais recentes.",
+        "ready": "Os episódios mais recentes estão prontos offline.",
+        "failed": "O download de um dos episódios mais recentes parou. Tenta de novo em Transferências.",
+        "declined": "Os episódios mais recentes ficam como estão: removeste-os.",
+        "unavailable": "Este navegador não consegue manter os episódios mais recentes offline."
+      },
       "episodes": {
         "label": "Transferir episódios de podcast quando os inicias",
         "hint": "Segue a mesma regra de rede dos livros. Um episódio que ainda não está no teu servidor é transferido lá primeiro."
@@ -1264,6 +1276,7 @@
       "waitingWifi": "À espera do Wi-Fi",
       "noSpace": "Precisa de mais espaço livre",
       "keptAhead": "Preparado",
+      "keptEpisode": "Mantido automaticamente",
       "stoppedAt": "Parou em {{percent}}%",
       "cancel": "Cancelar",
       "cancelLabel": "Cancelar o download de {{title}}",

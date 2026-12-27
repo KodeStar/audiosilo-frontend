@@ -14,7 +14,7 @@ import { bytesToGo, entryBytes } from '@/downloads/downloads-view';
 import type { AheadBook, SlotState } from '@/downloads/keep-ahead';
 import { failureText } from '@/downloads/failure';
 import { useDownloadElsewhere, useDownloadEntry } from '@/downloads/store';
-import type { DownloadEntry } from '@/downloads/types';
+import type { DownloadEntry, DownloadOrigin } from '@/downloads/types';
 import { formatBytes } from '@/lib/format';
 import { useLayout } from '@/lib/layout';
 import { cn } from '@/lib/utils';
@@ -80,9 +80,20 @@ export function RowFrame({
   );
 }
 
-export function sizeMeta(t: TFunction, server: string, bytes: number, keptAhead: boolean): string {
+/** What a row says of a download nobody asked for: the next books and the latest episodes. */
+function originMark(t: TFunction, origin: DownloadOrigin | undefined): string | null {
+  if (origin === 'keep-ahead') return t('downloads.row.keptAhead');
+  return origin === 'episodes' ? t('downloads.row.keptEpisode') : null;
+}
+
+export function sizeMeta(
+  t: TFunction,
+  server: string,
+  bytes: number,
+  origin?: DownloadOrigin,
+): string {
   const parts = [
-    keptAhead ? t('downloads.row.keptAhead') : null,
+    originMark(t, origin),
     bytes > 0 ? t('downloads.row.meta', { server, size: formatBytes(bytes) }) : server,
   ];
   return parts.filter(Boolean).join(' · ');
@@ -172,7 +183,7 @@ export function ActiveRow({
       }
       title={entry.title}
       meta={[
-        sizeMeta(t, server, total, entry.origin === 'keep-ahead'),
+        sizeMeta(t, server, total, entry.origin),
         elsewhere ? t('library.download.otherTab') : null,
       ]
         .filter(Boolean)
@@ -265,7 +276,7 @@ export function PlannedRow({
         />
       }
       title={book.title}
-      meta={sizeMeta(t, server, book.size, true)}
+      meta={sizeMeta(t, server, book.size, 'keep-ahead')}
       status={
         <Text variant="caption" className={cn(state === 'no-space' && 'text-warning')}>
           {label}
@@ -315,7 +326,7 @@ export function ReadyRow({
     byline ?? entry.manifest.book.author,
     progressLabel,
     phone ? size : null,
-    entry.origin === 'keep-ahead' ? t('downloads.row.keptAhead') : null,
+    originMark(t, entry.origin),
   ]
     .filter(Boolean)
     .join(' · ');

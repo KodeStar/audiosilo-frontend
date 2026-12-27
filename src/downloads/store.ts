@@ -2,6 +2,7 @@ import { AppState, Platform } from 'react-native';
 import { create } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 
+import type { ApiClient } from '@/api/client';
 import { resolveClient } from '@/api/connection-clients';
 import {
   bookKeyParts,
@@ -13,7 +14,7 @@ import {
   itemQuery,
   qk,
 } from '@/api/hooks';
-import { markEpisodeOnServer } from '@/api/podcast-cache';
+import { markEpisodeGone, markEpisodeOnServer } from '@/api/podcast-cache';
 import { queryClient } from '@/api/provider';
 import {
   saveServerSnapshot,
@@ -87,15 +88,18 @@ import {
   tabsShareDownloads,
   whenDownloadLeft,
 } from './tab-owner';
-import type {
-  DownloadedFile,
-  DownloadEntry,
-  DownloadFailure,
-  DownloadManifest,
-  DownloadOrigin,
-  DownloadOutcome,
-  DownloadStatus,
-  StorageEstimate,
+import {
+  type DownloadedFile,
+  type DownloadEntry,
+  type DownloadFailure,
+  type DownloadManifest,
+  type DownloadOrigin,
+  type DownloadOutcome,
+  type DownloadStatus,
+  isPlannedAhead,
+  makesWay,
+  type StorageEstimate,
+  turnOf,
 } from './types';
 
 export const downloadKey = contentKey;
@@ -190,6 +194,11 @@ type DownloadsState = {
   ) => Promise<DownloadOutcome>;
   cancel: (connectionId: string, libraryId: number, path: string) => void;
   remove: (connectionId: string, libraryId: number, path: string) => Promise<void>;
+  /** Take away an episode "Keep the latest episodes" downloaded and no longer keeps: like
+   * `remove`, without the session's decline mark (the listener didn't remove it; a larger
+   * number downloads it again). Refused, by the entry as it is now, for any other origin, one
+   * being transferred, and one another tab runs. Resolves whether it went. */
+  prune: (connectionId: string, libraryId: number, path: string) => Promise<boolean>;
 };
 
 export const useDownloads = create<DownloadsState>()((set, get) => ({
@@ -325,7 +334,7 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
     // download waiting for the read gives up on the book.
     void (async () => {
       if (hydrating) await hydrating;
-      if (askOwnerToStop(key, { connectionId, libraryId, path, remove: false })) return;
+      if (tellTabs(key, { connectionId, libraryId, path })) return;
       stopRun(key);
       void engine.removeBook(connectionId, libraryId, path);
       void removeEntry(key);
@@ -338,16 +347,18 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
     // An entry the launch is still reading would come back from its merge, its files gone.
     if (hydrating) await hydrating;
     declined.add(key);
-    if (askOwnerToStop(key, { connectionId, libraryId, path, remove: true })) return;
-    stopRun(key);
-    // Tell the loaded player while its files are still there. Another web tab playing this
-    // book hears of it only from the stored registry (its `storage` event), so the save
-    // lands before the files go.
-    const saved = removeEntry(key);
-    await saved.catch(() => undefined);
-    await engine.removeBook(connectionId, libraryId, path);
-    releaseOfflineBook(connectionId, libraryId, path);
-    await saved;
+    if (tellTabs(key, { connectionId, libraryId, path })) return;
+    await dropDownload(key, connectionId, libraryId, path);
+  },
+
+  prune: async (connectionId, libraryId, path) => {
+    const key = downloadKey(connectionId, libraryId, path);
+    const { entries, elsewhere } = get();
+    const entry = entries[key];
+    if (hydrating || entry?.origin !== 'episodes') return false;
+    if (entry.status === 'downloading' || elsewhere[key]) return false;
+    await dropDownload(key, connectionId, libraryId, path);
+    return true;
   },
 }));
 
@@ -564,8 +575,6 @@ async function readStoredWithOwners(): Promise<{ saved: Registry; away: Set<stri
   }
 }
 
-/** Put a book on the one-at-a-time queue (`download` decided it may go). An errored
- * entry is retried, keeping the files its failed attempt finished. */
 /** Whether a book's playability in this browser is unknown: on web, neither the book nor
  * its chapters carry `direct_playable` (the list shape). */
 function lacksPlayability(book: Book, chapterData?: ChaptersResponse): boolean {
@@ -595,15 +604,32 @@ function queueBook(
   // Downloads page's row for an earlier download of it that failed).
   if (webTranscodeFromCache(connectionId, book, chapterData)) return done('transcoded');
   const key = downloadKey(connectionId, libraryId, book.rel_path);
-  const existing = useDownloads.getState().entries[key];
-  if (existing && existing.status !== 'error') return done('exists'); // queued/downloading/done
+  // "Keep the latest episodes" keeps only what the server holds: asking for the rest would
+  // have the server fetch it (`begin`).
+  if (origin === 'episodes' && isAbsentEpisode(book)) return done('declined');
+  const { entries: held, elsewhere: away } = useDownloads.getState();
+  const existing = held[key];
+  if (existing && existing.status !== 'error') {
+    // One the app keeps by itself that the listener asks for is theirs from now on: never
+    // pruned. (Another tab's running one is that tab's to save.)
+    // A next book still waiting that they start goes as the book they started (`turnOf`).
+    const taken =
+      origin === 'listener'
+        ? existing.origin === 'episodes'
+        : origin === 'auto' && existing.origin === 'keep-ahead' && existing.status === 'queued';
+    if (taken && !away[key]) {
+      patchEntry(key, { origin });
+      void persist();
+    }
+    return done('exists'); // queued/downloading/done
+  }
   if (origin === 'listener') {
     declined.delete(key);
     begin(key, connectionId, libraryId, book, chapterData, origin);
     return done('queued');
   }
-  // An automatic download (the book you start, keep-ahead) never takes back a book
-  // the listener cancelled or removed this session, and never eats into the reserve
+  // An automatic download (the book you start, keep-ahead, the latest episodes) never takes
+  // back a book the listener cancelled or removed this session, and never eats into the reserve
   // (`roomLeft`; an unknowable room lets it start, one at a time).
   if (declined.has(key)) return done('declined');
   return (async (): Promise<DownloadOutcome> => {
@@ -616,17 +642,14 @@ function queueBook(
     const need = estimateBytes(book);
     const entries = Object.entries(useDownloads.getState().entries);
     const room = roomLeft(storage, pendingBytes(entries.map(([, e]) => e)));
-    // The book being listened to outranks keep-ahead's books still waiting their turn:
-    // if only they stand in its way, they step aside (keep-ahead plans them again
-    // around it, when they still fit). One already downloading finishes.
+    // The book being listened to outranks what was planned ahead and still waits its turn, and
+    // the next books the latest episodes (`makesWay`): if only that stands in its way, it steps
+    // aside (planned again around the book, when it still fits). One already downloading
+    // finishes.
     let yielding: string[] = [];
     if (room !== null && need > room) {
-      if (origin !== 'auto') return 'no-space';
-      // Not another tab's: this one cannot take its download off its queue.
       const { elsewhere } = useDownloads.getState();
-      yielding = entries
-        .filter(([k, e]) => e.origin === 'keep-ahead' && e.status === 'queued' && !elsewhere[k])
-        .map(([k]) => k);
+      yielding = entries.filter(([k, e]) => makesWay(e, origin, !!elsewhere[k])).map(([k]) => k);
       const others = entries.filter(([k]) => !yielding.includes(k)).map(([, e]) => e);
       const without = roomLeft(storage, pendingBytes(others));
       if (without !== null && need > without) return 'no-space';
@@ -729,8 +752,8 @@ function enqueue(
 ) {
   putEntry(key, connectionId, libraryId, book, chapterData, origin);
   if (!queue.includes(key)) {
-    // The book you start goes next, ahead of keep-ahead's books still waiting (the
-    // download running now is off the queue).
+    // Of the books you started, the latest goes next (`takeNext` puts them before the rest;
+    // the download running now is off the queue).
     if (origin === 'auto' && running) queue.unshift(key);
     else queue.push(key);
   }
@@ -801,7 +824,7 @@ function watchEpisode(
  * `reviveEntry`) waits again, from the stream, under the per-server cap. One whose connection
  * has no client now (it is gone), or in a browser that can't play a download offline (the
  * launch's check, which `download` refuses on), is a download the app cut short, as before:
- * a row to retry, or gone with its folder where `reviveEntry` drops it (keep-ahead's).
+ * a row to retry, or gone with its folder where `reviveEntry` drops it (planned ahead).
  */
 function resumeEpisodeWaits() {
   const { entries, elsewhere, supported } = useDownloads.getState();
@@ -938,9 +961,9 @@ async function episodeWaitEnded(key: string, end: EpisodeWaitEnd): Promise<void>
   enqueue(key, connectionId, libraryId, book, chapters, entry.origin ?? 'listener');
 }
 
-/** Take a waiting automatic download off the queue for the book you start, without the
- * session's decline mark (the listener didn't cancel it): keep-ahead plans it again. A
- * waiting keep-ahead download has no files yet (keep-ahead never retries a failure). */
+/** Take a waiting automatic download off the queue for one that goes before it, without the
+ * session's decline mark (the listener didn't cancel it): its planner plans it again. A
+ * waiting one planned ahead has no files yet (a planner never retries a failure). */
 function stepAside(key: string) {
   const idx = queue.indexOf(key);
   if (idx >= 0) queue.splice(idx, 1);
@@ -953,9 +976,9 @@ function stepAside(key: string) {
  * - a downloaded book stays downloaded while every file is there;
  * - a downloaded book with some of its files gone (the system or the listener deleted
  *   them) stays as a failure keeping the files still there (`missing`), so Retry fetches
- *   only the rest instead of the whole book being dropped (fe#158). A keep-ahead one is
- *   dropped with its folder instead, as before: keep-ahead never retries a failure, and
- *   plans a dropped book again;
+ *   only the rest instead of the whole book being dropped (fe#158). One planned ahead
+ *   (`isPlannedAhead`: keep-ahead, the latest episodes) is dropped with its folder instead:
+ *   a planner never retries a failure, and plans a dropped book again;
  * - an episode waiting for its server stays waiting (`resumeEpisodeWaits` asks again), unless
  *   files a failed attempt finished are gone;
  * - a failed download, or one the app closed mid-way (still `queued` / `downloading`:
@@ -967,8 +990,7 @@ function stepAside(key: string) {
  *   v2.5.1 PLAYER-03);
  * - a failed or cut-short download with no file left (most books are ONE file) stays too,
  *   as a row to retry from the start (v2.5.1 PLAYER-04), its folder emptied by the caller;
- *   a keep-ahead one is dropped instead (keep-ahead plans it again, and never retries a
- *   failure);
+ *   one planned ahead is dropped instead (planned again, a failure never retried);
  * - a downloaded entry with no file there at all is dropped (and its folder deleted by the
  *   caller).
  * The kept share is recomputed from the files, so it is what is really on the device.
@@ -989,10 +1011,10 @@ export function reviveEntry(
   const owed = saved.serverFetch?.refetch ? REFETCH : {};
   if (e.status === 'downloaded') {
     if (allPresent) return e;
-    if (files.length === 0 || e.origin === 'keep-ahead') return null;
+    if (files.length === 0 || isPlannedAhead(e.origin)) return null;
   }
   if (files.length === 0) {
-    if (e.origin === 'keep-ahead') return null;
+    if (isPlannedAhead(e.origin)) return null;
     return {
       ...e,
       status: 'error',
@@ -1793,53 +1815,49 @@ async function ownerLeft(key: string): Promise<void> {
   if (revived?.serverFetch) resumeEpisodeWaits();
 }
 
-/** What a tab asks the tab running a download to do with it (`askOwnerToStop`). */
-type StopRequest = { connectionId: string; libraryId: number; path: string; remove: boolean };
-
-/** The channel a tab asks another to stop its download on. */
+/** The channel a tab tells the others of a stopped download on (`tellTabs`). */
 const STOP_CHANNEL = 'audiosilo-download-stop';
-let stopTabs: TabChannel<StopRequest> | null | undefined;
+let stopTabs: TabChannel<BookRef> | null | undefined;
 let stopListening: (() => void) | null = null;
 /** The channel, opened on first use (null off the web). */
 const stopChannel = () =>
-  stopTabs === undefined ? (stopTabs = tabChannel<StopRequest>(STOP_CHANNEL)) : stopTabs;
+  stopTabs === undefined ? (stopTabs = tabChannel<BookRef>(STOP_CHANNEL)) : stopTabs;
 
-/** Test-only: the channel `askOwnerToStop` and `listenForStops` use. */
+/** Test-only: the channel `tellTabs` and `listenForStops` use. */
 export function setDownloadStopChannelForTests(
-  channel: TabChannel<StopRequest> | null | undefined,
+  channel: TabChannel<BookRef> | null | undefined,
 ): void {
   stopListening?.();
   stopListening = null;
   stopTabs = channel;
 }
 
-/** Hear the other tabs' requests to stop a download this one runs (once, from the launch). */
+/** Hear of the downloads other tabs stopped (once, from the launch). */
 function listenForStops(): void {
-  if (!stopListening) stopListening = stopChannel()?.subscribe(stopAsked) ?? null;
+  if (!stopListening) stopListening = stopChannel()?.subscribe(stoppedElsewhere) ?? null;
 }
 
-/** A cancel or remove of a download another tab is running (`elsewhere`): that tab is asked
- * to do it, since only it can stop its transfer, and its removal shows here as it is saved
- * (`followStored`). Whether `key` was one. */
-function askOwnerToStop(key: string, ask: StopRequest): boolean {
-  if (!useDownloads.getState().elsewhere[key]) return false;
-  stopChannel()?.post(ask);
-  return true;
+/** The listener cancelled or removed a download: every tab marks it declined, or another
+ * one's automatic downloads would fetch it again. One another tab is running (`elsewhere`) is
+ * that tab's to stop, since only it can stop its transfer, and its removal shows here as it is
+ * saved (`followStored`). Whether `key` was one. */
+function tellTabs(key: string, stopped: BookRef): boolean {
+  stopChannel()?.post(stopped);
+  return !!useDownloads.getState().elsewhere[key];
 }
 
-/** Another tab asked for a download to be stopped: done when this tab is running it. */
-function stopAsked(ask: StopRequest): void {
-  if (
-    typeof ask?.connectionId !== 'string' ||
-    typeof ask.path !== 'string' ||
-    typeof ask.libraryId !== 'number'
-  )
+/** Another tab's listener stopped a download: declined here too, and stopped when this tab
+ * is running it. */
+function stoppedElsewhere(stopped: BookRef): void {
+  const { connectionId, libraryId, path } = stopped ?? {};
+  if (typeof connectionId !== 'string' || typeof path !== 'string' || typeof libraryId !== 'number')
     return;
-  const state = useDownloads.getState();
-  const key = downloadKey(ask.connectionId, ask.libraryId, ask.path);
-  if (!inProgress(state.entries[key]) || state.elsewhere[key]) return;
-  if (ask.remove) void state.remove(ask.connectionId, ask.libraryId, ask.path).catch(() => {});
-  else state.cancel(ask.connectionId, ask.libraryId, ask.path);
+  const { entries, elsewhere } = useDownloads.getState();
+  const key = downloadKey(connectionId, libraryId, path);
+  noteStopped(key);
+  declined.add(key);
+  if (!inProgress(entries[key]) || elsewhere[key]) return;
+  void dropDownload(key, connectionId, libraryId, path).catch(() => {});
 }
 
 // Web: this tab holds the lock of each download it runs, from queued to its end, and lets
@@ -1952,6 +1970,20 @@ function patchEntry(key: string, patch: Partial<DownloadEntry>) {
   useDownloads.setState({
     entries: { ...useDownloads.getState().entries, [key]: { ...cur, ...patch } },
   });
+}
+
+/** Take a download off the device (`remove`, `prune`): its run stopped, its entry out of the
+ * registry, then its files. */
+async function dropDownload(key: string, connectionId: string, libraryId: number, path: string) {
+  stopRun(key);
+  // Tell the loaded player while its files are still there. Another web tab playing this
+  // book hears of it only from the stored registry (its `storage` event), so the save
+  // lands before the files go.
+  const saved = removeEntry(key);
+  await saved.catch(() => undefined);
+  await engine.removeBook(connectionId, libraryId, path);
+  releaseOfflineBook(connectionId, libraryId, path);
+  await saved;
 }
 
 /** Take a book's entry out, and save the registry (resolves once saved). */
@@ -2327,6 +2359,15 @@ function retryPlan(
   };
 }
 
+/** Take the download whose turn it is off the queue (`turnOf`, then the order they came in),
+ * by who wants each now: a kept episode the listener asks for meanwhile moves up. */
+function takeNext(): string | undefined {
+  const { entries } = useDownloads.getState();
+  const turn = (key: string) => turnOf(entries[key]?.origin);
+  const first = queue.reduce((best, key, i) => (turn(key) < turn(queue[best]) ? i : best), 0);
+  return queue.splice(first, 1)[0];
+}
+
 async function runQueue() {
   if (running) return;
   running = true;
@@ -2334,9 +2375,10 @@ async function runQueue() {
     // Taken off before it runs: the same book queued again while it runs (a cancel, then
     // Download) waits its own turn instead of being taken off with it.
     let key: string | undefined;
-    while ((key = queue.shift()) !== undefined) {
+    // The first one starts as it is queued; those after it waited for their turn.
+    for (let waited = false; (key = takeNext()) !== undefined; waited = true) {
       const entry = useDownloads.getState().entries[key];
-      if (entry && entry.status !== 'downloaded') await runOne(key);
+      if (entry && entry.status !== 'downloaded') await runOne(key, waited);
     }
   } finally {
     running = false;
@@ -2362,7 +2404,37 @@ async function keepCachedServerPlace(
   await writeMirror(progressToSave(connectionId, libraryId, path, row)).catch(() => {});
 }
 
-async function runOne(key: string) {
+/**
+ * Whether a latest episode whose turn came may still be fetched. It can wait for long, many
+ * of them in the queue: meanwhile the setting can be turned off or the device leave Wi-Fi, and
+ * its server drop the file (it keeps its own newest ones). Streaming it then would have the
+ * server fetch it again, which only a listener may ask for, so one whose item can't be read
+ * now is not fetched either. `itemAge`: how old a cached item may be, in ms. One found gone is
+ * marked so in the cached lists, or its planner would ask for it again (as in `startOne`).
+ */
+async function latestMayRun(
+  api: ApiClient,
+  { connectionId, libraryId, path }: BookRef,
+  itemAge: number,
+) {
+  const { keepEpisodes, autoDownloadNext } = useSettings.getState();
+  if (keepEpisodes === 0 || !(await canAutoDownload(autoDownloadNext))) return false;
+  const item = await fetchFailFast({
+    ...itemQuery(connectionId, api, libraryId, path),
+    staleTime: itemAge,
+  }).catch(() => null);
+  if (!item) return false;
+  if (!item.episode || !isAbsentEpisode(item)) return true;
+  markEpisodeGone(queryClient, connectionId, libraryId, item.episode.show_path, path);
+  return false;
+}
+
+/** How old the item may be for a latest episode that starts as it is queued: its planner read
+ * it a moment ago (`startOne`), so it is not read twice in a row. */
+const JUST_READ_MS = 5_000;
+
+/** Run the download of `key`; `waited`: it was in the queue behind another. */
+async function runOne(key: string, waited: boolean) {
   const entry = useDownloads.getState().entries[key];
   if (!entry) return;
   // Resolve the download's OWN server client, so two servers' queued downloads never
@@ -2409,7 +2481,20 @@ async function runOne(key: string) {
   const earlier = entry.manifest.files;
   let plan: ReturnType<typeof retryPlan> | null = null;
   const handled = new Set<string>();
+  // Whether the run ends here, as a latest episode that may not be fetched (`latestMayRun`) or
+  // one stopped while that was asked. Dropped unmarked: its planner plans it again once it may.
+  // Only while it is this rule's own (a listener who asks for it meanwhile gets their download).
+  const latestEnds = async (itemAge: number) => {
+    const isLatest = () => useDownloads.getState().entries[key]?.origin === 'episodes';
+    if (!isLatest()) return false;
+    const mayRun = await latestMayRun(api, entry, itemAge);
+    if (!live()) return true;
+    if (mayRun || !isLatest()) return false;
+    void removeEntry(key);
+    return true;
+  };
   try {
+    if (await latestEnds(waited ? 0 : JUST_READ_MS)) return;
     const specs = bookFileSpecs(entry.manifest.book, entry.manifest.chapters ?? undefined);
     fileCount = specs.length;
     plan = retryPlan(
@@ -2644,6 +2729,10 @@ async function runOne(key: string) {
       }
       const kept = fileCount > 0 ? Math.min(1, held.length / fileCount) : 0;
       const failure: DownloadFailure = { ...classifyDownloadError(e), kept };
+      // A latest episode whose file went between its check and its stream: dropped like one
+      // found gone at its turn. One its server still lists stays a failure, never retried.
+      const refused = failure.status === 404 || failure.status === 503;
+      if (refused && (await latestEnds(0))) return;
       const cur = useDownloads.getState().entries[key];
       patchEntry(key, {
         status: 'error',
@@ -2758,6 +2847,12 @@ async function purgeWhenLeft(key: string, removedAt: string): Promise<void> {
 }
 
 // --- selectors -------------------------------------------------------------
+
+/** Whether this device offers downloads: known once the registry is read, and false in a
+ * browser that can't play one offline. What the settings of the planned downloads show by. */
+export function useDownloadsOffered(): boolean {
+  return useDownloads((s) => s.hydrated && s.supported);
+}
 
 /** Web: whether the book's download is on its way in another tab of this browser. */
 export function useDownloadElsewhere(

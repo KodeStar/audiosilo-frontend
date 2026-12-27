@@ -246,7 +246,7 @@ const WatchBookRow = memo(
           />
         }
         title={row.title}
-        meta={sizeMeta(t, server, row.phase === 'ready' ? (row.bytes ?? 0) : 0, false)}
+        meta={sizeMeta(t, server, row.phase === 'ready' ? (row.bytes ?? 0) : 0)}
         status={
           <>
             <Text variant="caption" className={cn(PHASE_TONE[row.phase])}>

@@ -8,14 +8,47 @@ import { Text } from '@/components/ui/text';
 import { SegmentedControl, type SegmentedOption } from '@/components/ui/toggle-group';
 import type { KeepAheadStatus } from '@/downloads/keep-ahead';
 import { useKeepAhead } from '@/downloads/keep-ahead-controller';
+import { useLatestEpisodes } from '@/downloads/latest-episodes-controller';
+import { useDownloadsOffered } from '@/downloads/store';
 import {
   KEEP_AHEAD_CHOICES,
+  KEEP_EPISODES_CHOICES,
   useSettings,
   type AutoDownloadMode,
-  type KeepAhead,
 } from '@/stores/settings';
 
-type KeepAheadValue = `${KeepAhead}`;
+/** A setting of how many to keep downloaded, Off first, as one segmented control. */
+function CountControl<N extends number>({
+  choices,
+  value,
+  onChange,
+  label,
+  grow,
+  className,
+}: {
+  choices: readonly N[];
+  value: N;
+  onChange: (count: N) => void;
+  label: string;
+  grow?: boolean;
+  className?: string;
+}) {
+  const { t } = useTranslation();
+  return (
+    <SegmentedControl
+      options={choices.map((n) => ({
+        value: `${n}`,
+        label: n === 0 ? t('downloads.rules.keepAhead.off') : String(n),
+      }))}
+      value={`${value}`}
+      // The options are the choices, so the value is one of them.
+      onChange={(v) => onChange(Number(v) as N)}
+      grow={grow}
+      accessibilityLabel={label}
+      className={className}
+    />
+  );
+}
 
 /**
  * "Keep the next books ready": Off / 1 / 2 / 3, bound to the one `keepAhead` setting.
@@ -25,19 +58,31 @@ export function KeepAheadControl({ grow, className }: { grow?: boolean; classNam
   const { t } = useTranslation();
   const keepAhead = useSettings((s) => s.keepAhead);
   const setKeepAhead = useSettings((s) => s.setKeepAhead);
-  const options = KEEP_AHEAD_CHOICES.map((n) => ({
-    value: `${n}` as KeepAheadValue,
-    label: n === 0 ? t('downloads.rules.keepAhead.off') : String(n),
-  }));
   return (
-    <SegmentedControl
-      options={options}
-      value={`${keepAhead}`}
-      // The options are the choices, so the value is one of them.
-      onChange={(v) => setKeepAhead(Number(v) as KeepAhead)}
+    <CountControl
+      choices={KEEP_AHEAD_CHOICES}
+      value={keepAhead}
+      onChange={setKeepAhead}
+      label={t('downloads.rules.keepAhead.label')}
       grow={grow}
-      accessibilityLabel={t('downloads.rules.keepAhead.label')}
       className={className}
+    />
+  );
+}
+
+/** "Keep the latest episodes": Off / 1 / 3 / 5, bound to the one `keepEpisodes` setting
+ * (fe#279). The rules card and Settings show it, only where this device can download. */
+export function KeepEpisodesControl({ grow }: { grow?: boolean }) {
+  const { t } = useTranslation();
+  const keepEpisodes = useSettings((s) => s.keepEpisodes);
+  const setKeepEpisodes = useSettings((s) => s.setKeepEpisodes);
+  return (
+    <CountControl
+      choices={KEEP_EPISODES_CHOICES}
+      value={keepEpisodes}
+      onChange={setKeepEpisodes}
+      label={t('downloads.rules.keepEpisodes.label')}
+      grow={grow}
     />
   );
 }
@@ -82,16 +127,47 @@ const STATUS_KEY = {
   unavailable: 'downloads.rules.keepAheadStatus.unavailable',
 } as const satisfies Record<KeepAheadStatus, string | null>;
 
+/** The same for the latest episodes. The lines not listed read the same as the books'. */
+const EPISODES_STATUS_KEY = {
+  ...STATUS_KEY,
+  idle: 'downloads.rules.keepEpisodesStatus.idle',
+  working: 'downloads.rules.keepEpisodesStatus.working',
+  ready: 'downloads.rules.keepEpisodesStatus.ready',
+  failed: 'downloads.rules.keepEpisodesStatus.failed',
+  declined: 'downloads.rules.keepEpisodesStatus.declined',
+  unavailable: 'downloads.rules.keepEpisodesStatus.unavailable',
+} as const satisfies Record<KeepAheadStatus, string | null>;
+
 /** One line on what "Keep the next books ready" is doing right now, from the controller
- * (`useKeepAhead`). `never` wins over a stale plan: automatic downloads are off. */
+ * (`useKeepAhead`). */
 export function KeepAheadStatusLine() {
-  const { t } = useTranslation();
   const status = useKeepAhead((s) => s.status);
   const count = useSettings((s) => s.keepAhead);
+  return <PlanStatusLine status={status} count={count} keys={STATUS_KEY} />;
+}
+
+/** The same for "Keep the latest episodes" (`useLatestEpisodes`). */
+export function KeepEpisodesStatusLine() {
+  const status = useLatestEpisodes((s) => s.status);
+  const count = useSettings((s) => s.keepEpisodes);
+  return <PlanStatusLine status={status} count={count} keys={EPISODES_STATUS_KEY} />;
+}
+
+/** A planner's status in words. `never` wins over a stale plan: automatic downloads are off. */
+function PlanStatusLine({
+  status,
+  count,
+  keys,
+}: {
+  status: KeepAheadStatus;
+  count: number;
+  keys: typeof STATUS_KEY | typeof EPISODES_STATUS_KEY;
+}) {
+  const { t } = useTranslation();
   const mode = useSettings((s) => s.autoDownloadNext);
   const shown: KeepAheadStatus =
     count === 0 ? 'off' : mode === 'never' ? 'never' : status === 'off' ? 'idle' : status;
-  const key = STATUS_KEY[shown];
+  const key = keys[shown];
   if (!key) return null;
   return (
     <Text
@@ -118,8 +194,9 @@ function Row({ label, hint, children }: { label: string; hint?: ReactNode; child
 
 /**
  * "Automatic downloads": the network rule (`autoDownloadNext`), "Download podcast episodes
- * when you start them" (`autoDownloadEpisodes`, fe#166), "Keep the next books ready"
- * (`keepAhead`) and "Remove a download when you finish the book" (`autoDeleteFinished`).
+ * when you start them" (`autoDownloadEpisodes`, fe#166), "Keep the latest episodes"
+ * (`keepEpisodes`, fe#279), "Keep the next books ready" (`keepAhead`) and "Remove a
+ * download when you finish the book" (`autoDeleteFinished`).
  * The same settings as the Settings screen's Downloads section, read and written through
  * the one store.
  */
@@ -132,6 +209,7 @@ export function RulesCard({ className }: { className?: string }) {
   const episodes = useSettings((s) => s.autoDownloadEpisodes);
   const setEpisodes = useSettings((s) => s.setAutoDownloadEpisodes);
 
+  const offered = useDownloadsOffered();
   const modes = useAutoDownloadModes();
 
   return (
@@ -159,6 +237,19 @@ export function RulesCard({ className }: { className?: string }) {
           accessibilityLabel={t('downloads.rules.episodes.label')}
         />
       </Row>
+      {offered ? (
+        <Row
+          label={t('downloads.rules.keepEpisodes.label')}
+          hint={
+            <>
+              <Text variant="caption">{t('downloads.rules.keepEpisodes.hint')}</Text>
+              <KeepEpisodesStatusLine />
+            </>
+          }
+        >
+          <KeepEpisodesControl />
+        </Row>
+      ) : null}
       <Row
         label={t('downloads.rules.keepAhead.label')}
         hint={

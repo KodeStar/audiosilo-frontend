@@ -1,5 +1,4 @@
 import { contentKeyOf } from '@/lib/content-key';
-import type { KeepAhead } from '@/stores/settings';
 
 import type { DownloadStatus, StorageEstimate } from './types';
 
@@ -7,8 +6,9 @@ import type { DownloadStatus, StorageEstimate } from './types';
  * "Keep the next books ready": the pure rules. Given what comes after the book that is
  * loaded (the Up next queue, then the series), what is already on the device and the
  * room left, decide which books to download now. The controller
- * (`keep-ahead-controller.ts`) gathers the inputs and acts on the plan; everything that
- * decides lives here so it is tested without a device.
+ * (`keep-ahead-controller.ts`) gathers the inputs and `plan-runner.ts` acts on the plan;
+ * everything that decides lives here so it is tested without a device. "Keep the latest
+ * episodes" (`latest-episodes.ts`) plans its own window with the same `planKeepAhead`.
  *
  * It downloads on its own, so every rule leans towards doing less:
  * - only the next `count` books (the WINDOW) are considered, never further;
@@ -26,7 +26,8 @@ import type { DownloadStatus, StorageEstimate } from './types';
  *   downloads at a time (the controller plans again when it finishes).
  */
 
-/** A book after the current one, from the queue or the series. */
+/** A book after the current one, from the queue or the series, or one of a followed show's
+ * latest episodes (`show`). */
 export type AheadBook = {
   connectionId: string;
   libraryId: number;
@@ -36,7 +37,7 @@ export type AheadBook = {
   size: number;
   /** Seconds when known, else 0. */
   duration: number;
-  source: 'queue' | 'series';
+  source: 'queue' | 'series' | 'show';
 };
 
 /** What the network rule allows right now: `never` (automatic downloads are off),
@@ -159,9 +160,10 @@ export function aheadWindow(opts: {
 }
 
 export type KeepAheadInput = {
-  count: KeepAhead;
+  /** The setting's count; 0 is off. */
+  count: number;
   network: NetworkGate;
-  /** The window (`aheadWindow`); empty when nothing is loaded. */
+  /** The window (`aheadWindow`, `latestWindow`); empty when there is nothing to keep. */
   window: readonly AheadBook[];
   /** The registry's status per `contentKeyOf`. */
   entries: ReadonlyMap<string, DownloadStatus>;

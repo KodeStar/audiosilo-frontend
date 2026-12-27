@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { KeepAheadControl, KeepAheadStatusLine } from '@/components/downloads/rules-card';
 import { Card } from '@/components/ui/card';
 import { Text } from '@/components/ui/text';
-import { useDownloads } from '@/downloads/store';
+import { useDownloadsOffered } from '@/downloads/store';
 
 /**
  * The series page's "Keep ahead offline" shortcut: the SAME `keepAhead` setting the
@@ -14,8 +14,7 @@ import { useDownloads } from '@/downloads/store';
  */
 export function KeepAheadCard() {
   const { t } = useTranslation();
-  const available = useDownloads((s) => s.hydrated && s.supported);
-  if (!available) return null;
+  if (!useDownloadsOffered()) return null;
   return (
     <Card testID="series-keep-ahead" className="mt-4 gap-2.5 p-4">
       <Text variant="eyebrow">{t('series.keepAhead')}</Text>

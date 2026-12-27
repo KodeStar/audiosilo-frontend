@@ -8,6 +8,7 @@ import { BookEndedRoute, startBookEndWatch } from '@/components/player/book-ende
 import { CompanionRevealListener } from '@/components/player/companion/reveal-listener';
 import { ShakeToExtendListener } from '@/components/player/shake-to-extend-listener';
 import { startKeepAhead } from '@/downloads/keep-ahead-controller';
+import { startLatestEpisodes } from '@/downloads/latest-episodes-controller';
 import { startChapterRefresh, startItemRefresh } from '@/downloads/store';
 import { startBookmarkSync } from '@/playback/annotation-outbox';
 import { startAutoSleep } from '@/playback/auto-sleep-controller';
@@ -42,6 +43,9 @@ export function startRootServices({ late = false }: { late?: boolean } = {}): ()
     // "Keep the next books ready" (downloads the books after the loaded one when the
     // listener opted in); see the controller.
     startKeepAhead(),
+    // "Keep the latest episodes" (the newest episodes of the followed shows on this device,
+    // when the listener opted in); see the controller.
+    startLatestEpisodes(),
     // A downloaded book takes the server's changed chapters (a rescan, community chapters)
     // whenever they arrive online, while its audio files are unchanged; see the store.
     startChapterRefresh(),
