@@ -161,7 +161,9 @@ export function mapOnAudio(
   const place = (t: number, { from, to, length }: PlacedFile): number => {
     const inFile = Math.max(0, t - from);
     const seconds = to + (length > 0 ? Math.min(inFile, length) : inFile);
-    return Math.round(seconds * 1000) / 1000;
+    // Never rounded to just before the file: played from there, a file's first sentence is the
+    // end of the file before (and named by its chapter).
+    return Math.max(to, Math.round(seconds * 1000) / 1000);
   };
   const placed: MapSections = {
     sections: map.sections.map(({ href, spans }) => ({

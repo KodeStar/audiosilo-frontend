@@ -1,3 +1,5 @@
+import { locate } from '@/playback/book-queue';
+
 import {
   cfiAt,
   checkReadalongSpan,
@@ -184,6 +186,16 @@ describe('mapOnAudio (fe#725)', () => {
       [8, 9.5],
       [11.5, 19.5],
     ]);
+  });
+
+  // Rounded down, it was played from the end of the file before, and named by its chapter.
+  it("puts a file's first sentence in that file, whatever its start's decimals", () => {
+    const lengths = hundred(599.955918);
+    const audio = audioOf(lengths);
+    const first = lengths.map((_, i) => span(i * 600, i * 600 + 2));
+    const placed = times(mapOnAudio(mapOf(hundred(600), first), audio));
+    const starts = audio.files.map((f) => f.start);
+    expect(placed.map(([start]) => locate(starts, start).index)).toEqual(lengths.map((_, i) => i));
   });
 
   it('places every sentence whatever order the map lists them in', () => {
