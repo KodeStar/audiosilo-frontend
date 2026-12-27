@@ -6734,6 +6734,10 @@ async function switchCurrentBookSource() {
   if (!nowPlaying) return;
   const toStream = !downloadedEntryOf(nowPlaying);
   if (toStream && !nowPlaying.queue.tracks.some((t) => t.local)) return;
+  // Its place is still to be read, and the engine holds nothing of it: the download would be
+  // loaded at 0:00, where a play from the lock screen starts and saves it. Retry looks the place
+  // up and plays the download, as does a play once the listener chose a place.
+  if (!toStream && placeUnread(state)) return;
   // A load holding the store (a start, an adoption's reload: `loadingBook`) leaves the
   // snapshot the PREVIOUS place until it lands, and so does a start of this same book at
   // another place, which holds nothing (`startsInFlight`): the swap runs once they are
