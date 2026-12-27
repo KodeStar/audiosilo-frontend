@@ -117,6 +117,9 @@ export type PlaybackSettings = {
   /** Voice Boost: compress and lift speech (native, and the web outside Safari).
    * Device-wide, not per book. */
   voiceBoost: boolean;
+  /** The player's padlock (fe#245): its seek controls answer with a hint and move nothing
+   * (`seek-lock.tsx`). Kept until the listener unlocks them. */
+  seekLocked: boolean;
   /** How authors and narrators are pictured (an appearance setting kept with these: one
    * document per device, never synced). */
   portraitStyle: PortraitChoice;
@@ -149,6 +152,7 @@ const DEFAULTS: PlaybackSettings = {
   shakeSensitivity: 'medium',
   smartSpeed: false,
   voiceBoost: false,
+  seekLocked: false,
   portraitStyle: 'painted',
 };
 
@@ -232,6 +236,7 @@ type SettingsState = PlaybackSettings & {
   setShakeSensitivity: (sensitivity: ShakeSensitivity) => void;
   setSmartSpeed: (on: boolean) => void;
   setVoiceBoost: (on: boolean) => void;
+  setSeekLocked: (locked: boolean) => void;
   setPortraitStyle: (style: PortraitChoice) => void;
 };
 
@@ -265,6 +270,7 @@ export const useSettings = create<SettingsState>()((set, get) => {
           smartSpeed: doc.smartSpeed === true,
           autoDownloadEpisodes: doc.autoDownloadEpisodes === true,
           voiceBoost: doc.voiceBoost === true,
+          seekLocked: doc.seekLocked === true,
           portraitStyle: toPortraitChoice(doc.portraitStyle),
         }),
       );
@@ -288,6 +294,7 @@ export const useSettings = create<SettingsState>()((set, get) => {
     setShakeSensitivity: (shakeSensitivity) => update({ shakeSensitivity }),
     setSmartSpeed: (smartSpeed) => update({ smartSpeed }),
     setVoiceBoost: (voiceBoost) => update({ voiceBoost }),
+    setSeekLocked: (seekLocked) => update({ seekLocked }),
     setPortraitStyle: (portraitStyle) => update({ portraitStyle }),
   };
 });

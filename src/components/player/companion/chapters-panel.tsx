@@ -18,7 +18,6 @@ import {
   type ViewInstance,
 } from 'react-native';
 
-import { AnimatedPressable } from '@/components/ui/animated-pressable';
 import { Icon } from '@/components/ui/icon';
 import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
 import { chapterLabel } from '@/lib/chapter-label';
@@ -36,6 +35,7 @@ import { tabularNums } from '@/theme/tabular-nums';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
 import { type PageScroll, usePageScroll } from '../page-scroll';
+import { SeekPressable } from '../seek-lock';
 import { trackLabel } from '../transport';
 import { chapterRows, type ChapterRow } from './companion-model';
 
@@ -176,9 +176,10 @@ const Row = memo(function Row({ index, label, state, side, height, wrap, onPress
   const current = state === 'current';
   const past = state === 'past';
   return (
-    <AnimatedPressable
+    <SeekPressable
       onPress={() => onPress(index)}
-      accessibilityRole="button"
+      // Still a list to read while the seek controls are locked.
+      dim={false}
       accessibilityState={{ selected: current }}
       accessibilityLabel={
         current
@@ -226,14 +227,15 @@ const Row = memo(function Row({ index, label, state, side, height, wrap, onPress
           {side}
         </Text>
       ) : null}
-    </AnimatedPressable>
+    </SeekPressable>
   );
 });
 
 /**
  * The companion's chapter list for the playing book (STYLEGUIDE section 8: the current
  * chapter marked, the ones behind ticked, the later ones "in 2h 4m" at the listener's
- * speed). A tap seeks there: a jump, so the Undo chip follows. A book without a
+ * speed). A tap seeks there: a jump, so the Undo chip follows; while the seek controls are
+ * locked it shows the hint instead (and a sheet stays open). A book without a
  * whole-book timeline lists its files instead. `virtualized` (in a sheet, or as the
  * desktop column's own scroller) opens on the current chapter; inline in a scrolling
  * page it is a plain list, drawn only near the visible part of the page when it is long

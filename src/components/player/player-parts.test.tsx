@@ -141,6 +141,7 @@ describe('touch targets on native', () => {
     );
     for (const label of [
       'Minimise player',
+      'Lock the seek controls',
       'More',
       'Playback speed, 1.25×',
       'Add a bookmark',

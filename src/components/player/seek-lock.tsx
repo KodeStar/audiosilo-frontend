@@ -1,0 +1,147 @@
+import type { TFunction } from 'i18next';
+import { type ReactNode, useEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Platform, type StyleProp, View, type ViewInstance, type ViewStyle } from 'react-native';
+
+import { AnimatedPressable, type AnimatedPressableProps } from '@/components/ui/animated-pressable';
+import { Icon } from '@/components/ui/icon';
+import { dismissToast, toast } from '@/components/ui/toast';
+import { cn } from '@/lib/utils';
+import { useSettings } from '@/stores/settings';
+import { useThemeColors } from '@/theme/use-theme-colors';
+
+import { pillClass } from './control-pill';
+
+/**
+ * The player's seek lock (fe#245): with the padlock on, the controls that move the place
+ * (the seek bars, the skip buttons, previous / next chapter, the chapter list) show a hint
+ * and move nothing, on every player surface. Play, speed, the sleep timer and the volume
+ * stay live, and so do the web's keys and the lock screen, a headset or the car: the lock is
+ * against a touch nobody meant.
+ *
+ * The rule lives here once: a slider takes `useSeekLock`'s `onBlocked` and `label`, a button
+ * is a `SeekPressable`.
+ */
+
+/** The hint on screen, so another blocked press replaces it instead of stacking up. */
+let hint: number | null = null;
+
+function showLockedHint(t: TFunction): void {
+  if (hint !== null) dismissToast(hint);
+  hint = toast({ title: t('player.lock.hintTitle'), description: t('player.lock.hint') });
+}
+
+/** The lock as a seek control reads it: `onBlocked` (undefined while unlocked) is what a
+ * try at it does, `label` adds "locked" to its name for a screen reader. */
+export function useSeekLock(): {
+  locked: boolean;
+  onBlocked: (() => void) | undefined;
+  label: (name: string) => string;
+} {
+  const { t } = useTranslation();
+  const locked = useSettings((s) => s.seekLocked);
+  return {
+    locked,
+    onBlocked: locked ? () => showLockedHint(t) : undefined,
+    label: (name) => (locked ? t('player.lock.control', { label: name }) : name),
+  };
+}
+
+/** How a locked button looks, unless it is a row that still has to be read (`dim`). */
+const LOCKED_OPACITY = 0.45;
+
+/**
+ * A button that moves the place: an `AnimatedPressable` the seek lock can hold. Locked, a
+ * press shows the hint, and it is dimmed and announced as disabled, with why. It is never
+ * really `disabled`: that would swallow the press and its hint. On the web the attribute is
+ * set on the element, since react-native-web turns `aria-disabled` on a button into a real
+ * `disabled`, which takes no click.
+ */
+export function SeekPressable({
+  onPress,
+  accessibilityLabel,
+  accessibilityState,
+  className,
+  dim = true,
+  children,
+  ...props
+}: Omit<AnimatedPressableProps, 'onPress' | 'accessibilityLabel' | 'children'> & {
+  onPress: () => void;
+  accessibilityLabel: string;
+  children?: ReactNode;
+  /** Dimmed while locked (default). */
+  dim?: boolean;
+}) {
+  const { locked, onBlocked, label } = useSeekLock();
+  const ref = useRef<ViewInstance>(null);
+  useEffect(() => {
+    if (Platform.OS !== 'web') return;
+    const el = ref.current as unknown as HTMLElement | null;
+    if (locked) el?.setAttribute?.('aria-disabled', 'true');
+    else el?.removeAttribute?.('aria-disabled');
+  }, [locked]);
+  return (
+    <AnimatedPressable
+      ref={ref}
+      accessibilityRole="button"
+      {...props}
+      onPress={onBlocked ?? onPress}
+      accessibilityLabel={label(accessibilityLabel)}
+      accessibilityState={locked ? { ...accessibilityState, disabled: true } : accessibilityState}
+      className={cn(className, locked && Platform.select({ web: 'cursor-not-allowed' }))}
+    >
+      {/* The content is dimmed, not the button: a press on the web animates its opacity, and
+          leaves it at 1. */}
+      {locked && dim ? <View style={{ opacity: LOCKED_OPACITY }}>{children}</View> : children}
+    </AnimatedPressable>
+  );
+}
+
+/**
+ * The padlock: a toggle, closed on brand-soft while the seek controls are locked. In the
+ * full player's header and beside the dock's transport; the caller sizes it (`size`, px).
+ */
+export function SeekLockButton({
+  size,
+  iconSize,
+  hitSlop,
+  style,
+  testID,
+}: {
+  size: number;
+  iconSize: number;
+  hitSlop?: AnimatedPressableProps['hitSlop'];
+  style?: StyleProp<ViewStyle>;
+  testID?: string;
+}) {
+  const { t } = useTranslation();
+  const themed = useThemeColors();
+  const locked = useSettings((s) => s.seekLocked);
+  const setSeekLocked = useSettings((s) => s.setSeekLocked);
+  return (
+    <AnimatedPressable
+      testID={testID}
+      onPress={() => {
+        if (hint !== null) dismissToast(hint);
+        hint = null;
+        setSeekLocked(!locked);
+      }}
+      hitSlop={hitSlop}
+      accessibilityLabel={t('player.lock.toggle')}
+      {...(Platform.OS === 'web'
+        ? { accessibilityRole: 'button' as const, 'aria-pressed': locked }
+        : {
+            accessibilityRole: 'togglebutton' as const,
+            accessibilityState: { checked: locked },
+          })}
+      className={pillClass(locked ? 'active' : 'ghost')}
+      style={[{ width: size, height: size }, style]}
+    >
+      <Icon
+        name={locked ? 'lock' : 'lock-open'}
+        size={iconSize}
+        color={locked ? themed.brandInk : themed.foreground}
+      />
+    </AnimatedPressable>
+  );
+}

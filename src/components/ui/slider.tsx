@@ -34,6 +34,9 @@ export type SliderProps = {
   /** `ink` (default) is the Stacks slider fill; `brand` is for progress (the seek bar). */
   tone?: 'ink' | 'brand';
   disabled?: boolean;
+  /** Locked: moves nothing, and a try at it calls this (`useSliderControl`). Not dimmed: it
+   * still shows the place. */
+  onBlocked?: () => void;
   className?: string;
 };
 
@@ -59,6 +62,7 @@ export function Slider({
   valueText,
   tone = 'ink',
   disabled = false,
+  onBlocked,
   className,
 }: SliderProps) {
   const themed = useThemeColors();
@@ -73,6 +77,7 @@ export function Slider({
     accessibilityLabel,
     valueText,
     disabled,
+    onBlocked,
   });
 
   const fillStyle = useAnimatedStyle(() => {
@@ -100,6 +105,7 @@ export function Slider({
             web: `cursor-pointer rounded-full ${FOCUS_RING_CLASS}`,
           }),
           disabled && 'opacity-50',
+          onBlocked && Platform.select({ web: 'cursor-not-allowed' }),
           className,
         )}
         {...controlProps}

@@ -94,4 +94,7 @@ export const GLYPHS = [
   ['target', 'light', 'faBullseyeArrow'],
   ['gauge', 'light', 'faGauge'],
   ['watch', 'light', 'faWatch'],
+  // The seek lock (fe#245).
+  ['lock', 'light', 'faLock'],
+  ['lock-open', 'light', 'faLockOpen'],
 ];

@@ -19,6 +19,7 @@ import { tabularNums } from '@/theme/tabular-nums';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
 import { headFraction, Playhead, ScrubTip, useWebHoverFraction } from './scrub-parts';
+import { useSeekLock } from './seek-lock';
 import { barCountFor, barsPath, seekBars } from './seek-texture';
 import { CONTROL_MAX_SCALE } from './transport-controls';
 import {
@@ -91,6 +92,8 @@ export type SeekBarProps = {
   /** Screen-reader increment/decrement and the web arrow keys: forward/back. Defaults
    * to moving by the skip lengths inside the segment. */
   onStep?: (direction: 1 | -1) => void;
+  /** The seek lock is on (`useSeekLock`): the bar shows the place and moves nothing. */
+  onBlocked?: () => void;
   /** The accessible name ("Position in chapter"). */
   accessibilityLabel?: string;
   /** A fixed bar count; default, from the measured width (56 on a phone, 96 max). */
@@ -126,6 +129,7 @@ export function SeekBar({
   bookmarks,
   bookOffset,
   onStep,
+  onBlocked,
   accessibilityLabel,
   bars,
   scale = 1,
@@ -139,7 +143,7 @@ export function SeekBar({
   const length = Math.max(0, duration);
   const [width, setWidth] = useState(0);
   const [scrub, setScrub] = useState<number | null>(null);
-  const { hover, hoverProps } = useWebHoverFraction(true);
+  const { hover, hoverProps } = useWebHoverFraction(!onBlocked);
 
   const control = useSliderControl({
     value: Math.max(0, Math.min(length, position)),
@@ -159,6 +163,7 @@ export function SeekBar({
     accessibilityLabel: accessibilityLabel ?? t('player.seek.label'),
     valueText: (v) =>
       t('player.seek.value', { position: formatClock(v), duration: formatClock(length) }),
+    onBlocked,
   });
   const { gesture, controlProps, track } = control;
 
@@ -194,6 +199,7 @@ export function SeekBar({
         style={{ height: PIN_H + barH }}
         className={cn(
           Platform.select({ web: `cursor-pointer rounded-md ${FOCUS_RING_CLASS}` }),
+          onBlocked && Platform.select({ web: 'cursor-not-allowed' }),
           className,
         )}
       >
@@ -400,6 +406,7 @@ export function PlayerSeekBar({
   const trackIndex = usePlayer((s) => s.snapshot.trackIndex);
   const rate = usePlayer((s) => s.rate);
   const onStep = useSkipStep();
+  const lock = useSeekLock();
   const [scrub, setScrub] = useState<number | null>(null);
   const {
     segment,
@@ -425,7 +432,8 @@ export function PlayerSeekBar({
         bookmarks={inSegment}
         bookOffset={segment.perTrack ? undefined : segment.start}
         onStep={onStep}
-        accessibilityLabel={t(SEGMENT_LABEL[kind])}
+        onBlocked={lock.onBlocked}
+        accessibilityLabel={lock.label(t(SEGMENT_LABEL[kind]))}
         bars={bars}
         scale={scale}
       />

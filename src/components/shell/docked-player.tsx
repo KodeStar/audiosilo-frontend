@@ -17,10 +17,12 @@ import {
   sleepPillClass,
   SleepTimerButton,
 } from '@/components/player/sleep-timer-button';
+import { SeekLockButton, useSeekLock } from '@/components/player/seek-lock';
 import {
   controlScale,
   scaledTransportWidth,
   TransportControls,
+  transportDims,
 } from '@/components/player/transport-controls';
 import { UNDO_CHIP_HEIGHT, UndoChip, useUndoVisible } from '@/components/player/undo-chip';
 import { usePlayingPins } from '@/components/player/use-playing-pins';
@@ -35,6 +37,7 @@ import { AnimatedPressable } from '@/components/ui/animated-pressable';
 import { Icon } from '@/components/ui/icon';
 import { Slider } from '@/components/ui/slider';
 import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
+import { slopForPx } from '@/components/ui/touch-target';
 import { UP_NEXT_SQUARE, UpNextButton } from '@/components/upnext/up-next-button';
 import { formatClock, formatSpeed } from '@/lib/format';
 import { useLayout } from '@/lib/layout';
@@ -268,6 +271,7 @@ function ChapterScrubber({
   const { t } = useTranslation();
   const left = usePlayingTimeLeft();
   const onStep = useSkipStep();
+  const lock = useSeekLock();
   const [scrub, setScrub] = useState<number | null>(null);
   const {
     segment,
@@ -307,7 +311,8 @@ function ChapterScrubber({
         tone="ink"
         onValueCommit={onSeek}
         onPreview={setScrub}
-        accessibilityLabel={t(SEGMENT_LABEL[kind])}
+        onBlocked={lock.onBlocked}
+        accessibilityLabel={lock.label(t(SEGMENT_LABEL[kind]))}
         valueText={(v) =>
           t('player.seek.value', {
             position: formatClock(v),
@@ -348,6 +353,32 @@ function ChapterScrubber({
       ) : null}
     </View>
   );
+}
+
+/** The least the dock's padlock is drawn at; with less room there is none. */
+const LOCK_MIN = 32;
+
+/**
+ * Where the padlock sits in the middle column, `centre` wide: just past next chapter, in
+ * the room the centred transport leaves at its side (36 at the narrowest scrubber row and
+ * the default text), so it moves nothing and no width in `dockLayout` counts it. `null`
+ * where that room is too small: below 800, where the transport is the whole column; the
+ * full player has it.
+ */
+export function dockLockBox(
+  centre: number,
+  fontScale: number,
+): { size: number; left: number; top: number } | null {
+  const scale = controlScale('sm', fontScale, centre);
+  const { button, play, gap } = transportDims('sm', scale);
+  const side = Math.floor((centre - scaledTransportWidth('sm', scale)) / 2);
+  const size = Math.min(button, side);
+  if (size < LOCK_MIN) return null;
+  return {
+    size,
+    left: centre - side + Math.min(gap, side - size),
+    top: (play - size) / 2,
+  };
 }
 
 /** Where the place lives (`usePlaceSync`, the full player's status line says the same).
@@ -493,7 +524,8 @@ function DockActionsProbe({
  * desktop, whenever a book is loaded: a 3 px whole-book progress line along the top; the
  * cover, chapter, book · author and the sync state on the left (tap for the full player);
  * the transport over a chapter scrubber (bookmark ticks, the time left in the book at the
- * listener's speed) centred on the bar; on the right speed, sleep, bookmark, output (where
+ * listener's speed) centred on the bar, the seek lock's padlock beside the transport
+ * (`dockLockBox`); on the right speed, sleep, bookmark, output (where
  * the engine can pick one), Up next and expand. After a jump the Undo chip floats above
  * the bar, over the transport. What fits is decided by the bar's measured width and its
  * measured actions (`dockLayout`, `DockActionsProbe`); everything hidden is in the full
@@ -581,6 +613,7 @@ export function DockedPlayer() {
     fontScale,
     sideWidths,
   );
+  const lockBox = dockLockBox(centre, fontScale);
   const onMeasure = (set: keyof DockSides, width: number) =>
     setSides((was) => (was[set] === width ? was : { ...was, [set]: width }));
   // Off the centre the chip moves over the transport (its centre from the row's). Stacked,
@@ -643,6 +676,20 @@ export function DockedPlayer() {
       className="shrink-0 justify-center"
     >
       <TransportControls size="sm" room={centre} />
+      {lockBox ? (
+        <SeekLockButton
+          testID="dock-seek-lock"
+          size={lockBox.size}
+          iconSize={Math.round(lockBox.size * 0.4)}
+          // To 44 away from next chapter, whose own target ends beside it.
+          hitSlop={{
+            top: slopForPx(lockBox.size),
+            bottom: slopForPx(lockBox.size),
+            right: 2 * slopForPx(lockBox.size),
+          }}
+          style={{ position: 'absolute', left: lockBox.left, top: lockBox.top }}
+        />
+      ) : null}
       {scrubber ? <ChapterScrubber bookmarks={pins.bookmarks} labelsBelow={labelsBelow} /> : null}
     </View>
   );

@@ -1808,6 +1808,12 @@
       "skipBack": "Back {{seconds}} seconds",
       "skipForward": "Forward {{seconds}} seconds"
     },
+    "lock": {
+      "toggle": "Lock the seek controls",
+      "control": "{{label}}, locked",
+      "hintTitle": "Seek controls locked",
+      "hint": "Tap the padlock in the player to unlock them."
+    },
     "chapters": {
       "chaptersTitle": "Chapters",
       "filesTitle": "Files",

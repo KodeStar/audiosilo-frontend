@@ -7022,11 +7022,26 @@ expires. Speed and sleep open through `usePlayerSheets`; the dock mounts no shee
 one `PlayerSheetHost` does).
 Route-driven side effects (search reset on leaving the Search tab, browse scroll memory) are
 `useShellEffects`.
+- **Seek lock** (fe#245, `seek-lock.tsx`; `seekLocked` in `src/stores/settings.ts`, kept): the
+  padlock (`SeekLockButton`) is in the full player's header and, on a dock with the scrubber row,
+  beside its transport (`dockLockBox`: absolutely placed in the room the centred transport leaves in
+  the middle column, so `dockLayout`'s widths don't know it; none below 800). While it is on, what
+  moves the place shows one hint toast and moves nothing, on every player surface: both seek bars,
+  the timeline, the skip and chapter buttons, the companion's chapter list. The rule is in that file
+  only: a button that moves the place is a `SeekPressable`, a slider takes `useSeekLock`'s
+  `onBlocked` and `label` (`useSliderControl` then previews and commits nothing). **A new control
+  that moves the player's place must use one of the two.** Locked, a control is announced as
+  disabled with ", locked" in its name, but is never really `disabled`, which would swallow the
+  press and its hint; on the web the attribute is set on the element (react-native-web turns
+  `aria-disabled` on a button into `disabled`). Live meanwhile: play, speed, sleep, volume, the Undo
+  chip, a jump to a bookmark or note, the book page's own chapter list, the web's keys (`ownsArrows`
+  gives them back the arrows over a locked slider), the lock screen, headphones and the car. Kids
+  mode's player has no padlock and ignores the lock.
 - **Full player** (`src/app/player.tsx` thin, `src/components/player/player-view.tsx`, pieces in
   `player-parts.tsx`, rules in `player-view-model.ts`): laid out by its MEASURED width (`playerLayout`).
   The cover washed into the background (`CoverWash` from the item's `cover_color`, else a neutral),
-  breathing to 94% while paused; header (minimise, "Playing from <server>", series line, overflow
-  `DropdownMenu`); chapter title (tap: asks for `chapters`, which the sheet host shows as the
+  breathing to 94% while paused; header (minimise, "Playing from <server>", series line, the seek lock's
+  padlock, overflow `DropdownMenu`); chapter title (tap: asks for `chapters`, which the sheet host shows as the
   companion's Chapters tab on desktop and phone, the chapter sheet on a tablet);
   `PlayerStatusLine` (`usePlaceSync`, % of the book, time left) that becomes the `UndoChip`, gives its
   slot to the sleep timer's `GraceCard` (`inline`: in the flow, never over the controls) and fades

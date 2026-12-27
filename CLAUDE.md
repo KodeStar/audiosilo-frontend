@@ -273,6 +273,7 @@ keep this index in step (one line per topic).
   - Changed chapters
   - Read-along offline
   - Offline companion
+  - Seek lock (the padlock: every control that moves the player's place goes through `seek-lock.tsx`)
   - Full player
   - Previously on
   - Command palette (web only)

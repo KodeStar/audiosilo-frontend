@@ -1808,6 +1808,12 @@
       "skipBack": "Indietro di {{seconds}} secondi",
       "skipForward": "Avanti di {{seconds}} secondi"
     },
+    "lock": {
+      "toggle": "Blocca i comandi di spostamento",
+      "control": "{{label}}, bloccato",
+      "hintTitle": "Comandi di spostamento bloccati",
+      "hint": "Tocca il lucchetto nel lettore per sbloccarli."
+    },
     "chapters": {
       "chaptersTitle": "Capitoli",
       "filesTitle": "File",

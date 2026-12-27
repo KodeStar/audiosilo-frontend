@@ -1808,6 +1808,12 @@
       "skipBack": "{{seconds}} Sekunden zurück",
       "skipForward": "{{seconds}} Sekunden vor"
     },
+    "lock": {
+      "toggle": "Spultasten sperren",
+      "control": "{{label}}, gesperrt",
+      "hintTitle": "Spultasten gesperrt",
+      "hint": "Tippe im Player auf das Schloss, um sie zu entsperren."
+    },
     "chapters": {
       "chaptersTitle": "Kapitel",
       "filesTitle": "Dateien",

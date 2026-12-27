@@ -38,6 +38,7 @@ import { usePlaceSync } from './place-sync';
 import { usePlayingTarget } from './playing-target';
 import { addBookmarkHere } from './player-shortcuts';
 import { usePlayerSheets } from './player-sheets';
+import { SeekLockButton } from './seek-lock';
 import { playerContext } from './player-view-model';
 import { UNDO_CHIP_HEIGHT, UndoChip, useUndoVisible } from './undo-chip';
 import type { PlayTarget } from './use-play-book';
@@ -48,12 +49,15 @@ import { usePlayingTimeLeft } from './use-time-left';
  * `ROUND_SLOP` makes the target 44 pt. */
 const ROUND = 'h-11 w-11';
 const ROUND_SLOP = slopTo44(2.75);
+/** The padlock's box, px at every text size: a rem circle more would leave the titles
+ * between them too little of a phone's width at a doubled browser font. */
+const LOCK_SIZE = 44;
 
 /**
  * The full player's top row: minimise on the left; "Playing from <server>" over the
- * book's place in its series (or its library) in the middle; the overflow menu on the
- * right (View book details, Chapters, View credits, Mark as finished, and Keyboard
- * shortcuts on the web).
+ * book's place in its series (or its library) in the middle; on the right the seek lock's
+ * padlock and the overflow menu (View book details, Chapters, View credits, Mark as
+ * finished, and Keyboard shortcuts on the web).
  */
 export function PlayerHeader({
   book,
@@ -128,6 +132,7 @@ export function PlayerHeader({
           </Text>
         ) : null}
       </View>
+      <SeekLockButton testID="player-seek-lock" size={LOCK_SIZE} iconSize={19} />
       <DropdownMenu>
         <DropdownMenuTrigger
           accessibilityLabel={t('player.menu.label')}

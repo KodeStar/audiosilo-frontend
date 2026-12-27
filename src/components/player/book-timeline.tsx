@@ -35,6 +35,7 @@ import {
   timelineRuns,
 } from './book-timeline-model';
 import { Playhead, ScrubTip, useWebHoverFraction } from './scrub-parts';
+import { useSeekLock } from './seek-lock';
 import { scrubTarget, stepSegment } from './transport';
 import type { BookPins } from './use-playing-pins';
 
@@ -155,6 +156,10 @@ export type BookTimelineProps = {
   onSeek: (bookPosition: number) => void;
   /** Increment/decrement and the web arrow keys: next/previous chapter. */
   onStep: (direction: 1 | -1) => void;
+  /** The seek lock is on (`useSeekLock`): the timeline shows the place and moves nothing. */
+  onBlocked?: () => void;
+  /** The accessible name (default "Whole-book timeline"). */
+  accessibilityLabel?: string;
   /** Whether the scrub (or web hover) tip is showing: it floats over whatever sits just
    * above (the seek bar's times row), which the caller can make way for. */
   onTip?: (showing: boolean) => void;
@@ -183,6 +188,8 @@ export function BookTimeline({
   notes,
   onSeek,
   onStep,
+  onBlocked,
+  accessibilityLabel,
   onTip,
   className,
 }: BookTimelineProps) {
@@ -240,7 +247,7 @@ export function BookTimeline({
     onValueCommit: onSeek,
     onPreview: setScrub,
     snapTap: snapToPin,
-    accessibilityLabel: t('player.timeline.label'),
+    accessibilityLabel: accessibilityLabel ?? t('player.timeline.label'),
     valueText: (v) =>
       [
         nameAt(v),
@@ -253,6 +260,7 @@ export function BookTimeline({
         .filter(Boolean)
         .join(', '),
     disabled: !known,
+    onBlocked,
   });
 
   if (!known) return null;
@@ -274,7 +282,10 @@ export function BookTimeline({
           {...control.controlProps}
           {...hoverProps}
           onLayout={onLayout}
-          className={cn(Platform.select({ web: `cursor-pointer rounded-md ${FOCUS_RING_CLASS}` }))}
+          className={cn(
+            Platform.select({ web: `cursor-pointer rounded-md ${FOCUS_RING_CLASS}` }),
+            onBlocked && Platform.select({ web: 'cursor-not-allowed' }),
+          )}
         >
           <View style={{ height: top + TRACK_H + HEAD_OVER }}>
             {pins.bookmarks.map((f, i) => (
@@ -350,6 +361,7 @@ export function PlayerBookTimeline({
   const queue = usePlayer((s) => s.nowPlaying?.queue ?? null);
   const total = queue?.total ?? 0;
   const seekBook = usePlayer((s) => s.seekBook);
+  const lock = useSeekLock();
   const chapters = queue?.chapters;
   const { starts, titles } = useMemo(
     () => ({
@@ -384,6 +396,8 @@ export function PlayerBookTimeline({
       notes={pins?.notes}
       onSeek={(p) => quietly(seekBook(scrubTarget(p, total)))}
       onStep={(dir) => stepSegment(usePlayer.getState(), dir)}
+      onBlocked={lock.onBlocked}
+      accessibilityLabel={lock.label(t('player.timeline.label'))}
       onTip={onTip}
       className={className}
     />

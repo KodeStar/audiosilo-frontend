@@ -410,7 +410,8 @@ Phone: cover and title side by side, buttons full width.
 At default text size, an 84 tall translucent bar with a 3 px whole-book progress line along its top edge. Left: cover, chapter title,
 book · author, sync state. Centre: previous chapter, skip back, play, skip forward, next chapter; chapter
 scrubber with bookmark ticks and time left in the book at your speed, centred on the bar (the left and right
-columns are equal; a bar narrower than 732 has no room for that, so there the right column is as wide as its
+columns are equal; the seek lock's padlock sits just past next chapter, inside that centre column, and
+changes no width; a bar narrower than 732 has no room for that, so there the right column is as wide as its
 actions, never narrower than with the sleep pill at its widest, so the transport stays put as a timer
 runs, and the transport sits off the centre). Right: speed, sleep (shows its countdown and turns
 `--brand-soft` while running), bookmark, output, Up next, expand; speed, bookmark, output and cast only
@@ -430,7 +431,8 @@ card above the navigation bar. Chapter title, book · time left (sleep countdown
 and a 2.5 px chapter progress line.
 
 ### Full player *custom, signature*
-Rises over the current page (route `#player`). Cover washed into the background; the cover "breathes" (94%
+Rises over the current page (route `#player`). Header: minimise, where it plays from, the **padlock** (a
+toggle: open at rest, closed on `--brand-soft` while the seek controls are locked) and the overflow menu. Cover washed into the background; the cover "breathes" (94%
 when paused). Chapter title (tap for the chapter list), book · author, a status line ("Synced just now · 38% of
 the book · 22h 27m left at 1.25x") that becomes the **Undo chip** after a jump, the **chapter-relative waveform
 seek bar** with live scrub preview ("41:12 · 17:26:50 in the book"), "21m left in the chapter · ends 22:01", the
@@ -447,6 +449,10 @@ Seek bar: 96 bars (56 phone) of a deterministic speech-like envelope; played bar
 reads "41:12 of 1:17:48". Timeline: one segment per chapter placed by time (2 px gaps cut from each segment's end), past ink 35%, current
 pink 25% with the played part solid pink, chapters ahead in the track colour, playhead; bookmark pins (ink) and note pins (`--community`) on stems
 above; hover tooltip names the chapter; click seeks (with Undo).
+
+While the seek controls are locked the seek bar and timeline keep their full colour (they still show the place)
+without a hover tip on the bar, the skip and chapter buttons dim to 45%, and a tap on any of them toasts "Seek
+controls locked · Tap the padlock in the player to unlock them." and moves nothing.
 
 ### Undo jump chip *custom*
 Ink pill: undo icon, "Back to 17:26:50", and a ring that empties over 10 s. Appears after any jump over 60 s
@@ -702,7 +708,7 @@ explains browser storage honestly: secure context only, the browser may evict, S
 
 Space or K play/pause · J or ← back · L or → forward · Shift+←/→ previous/next chapter · [ and ] speed -/+ 0.05 ·
 B bookmark · P full player · Q Up next · Z sleep · ⌘K or / palette · ? shortcuts overlay · Esc closes the top
-layer. Shortcuts never fire while typing.
+layer. Shortcuts never fire while typing. They stay live while the seek controls are locked.
 
 ---
 

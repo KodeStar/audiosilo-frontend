@@ -1808,6 +1808,12 @@
       "skipBack": "Retroceder {{seconds}} segundos",
       "skipForward": "Avançar {{seconds}} segundos"
     },
+    "lock": {
+      "toggle": "Bloquear os controlos de avanço",
+      "control": "{{label}}, bloqueado",
+      "hintTitle": "Controlos de avanço bloqueados",
+      "hint": "Toque no cadeado do leitor para os desbloquear."
+    },
     "chapters": {
       "chaptersTitle": "Capítulos",
       "filesTitle": "Ficheiros",

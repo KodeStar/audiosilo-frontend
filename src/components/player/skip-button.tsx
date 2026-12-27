@@ -1,8 +1,9 @@
 import { Text as RNText, type StyleProp, type ViewStyle } from 'react-native';
 
-import { AnimatedPressable } from '@/components/ui/animated-pressable';
 import { SLOT_TEXT_MAX_SCALE, scaleCapped, useFontScale } from '@/lib/text-scale';
 import { tabularNums } from '@/theme/tabular-nums';
+
+import { SeekPressable } from './seek-lock';
 
 /** How far the label follows the text size inside a compact button (the mini player's
  * pill, the iOS accessory pill): "-15s" still fits at this. */
@@ -19,7 +20,7 @@ export const SKIP_PILL_BOX = 'h-10 min-w-10 px-1';
  * the seconds and read as clutter. The label uses semibold Figtree (`font-sans-semibold`) and the
  * caller-provided color; callers own the tap-target size (via `className`), the label
  * `fontSize` (mini player passes a smaller value, the full transport a larger one),
- * and the accessibility label.
+ * and the accessibility label. The seek lock holds it on every surface (`SeekPressable`).
  *
  * The label follows the text size (fe#267) up to `maxFontScale`, through the shared
  * text scale (`@/lib/text-scale`) so the web follows the browser's font size the same
@@ -55,12 +56,11 @@ export function SkipButton({
   const label = `${direction === 'back' ? '-' : '+'}${seconds}s`;
   const size = scaleCapped(fontSize, useFontScale(), maxFontScale);
   return (
-    <AnimatedPressable
+    <SeekPressable
       onPress={onPress}
       hitSlop={hitSlop}
       className={className}
       style={style}
-      accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
     >
       <RNText
@@ -72,6 +72,6 @@ export function SkipButton({
       >
         {label}
       </RNText>
-    </AnimatedPressable>
+    </SeekPressable>
   );
 }
