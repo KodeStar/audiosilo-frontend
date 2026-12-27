@@ -68,7 +68,7 @@ enum TransportReports {
   static func queueEnded(told: ClipTarget?, index: Int, duration: Double,
                          send: (String, [String: Any]) -> Void) {
     if let told, duration.isFinite, duration > 0,
-       told.fileIndex != index || duration - told.position > landsBehind {
+       told.fileIndex != index || abs(duration - told.position) > landsBehind {
       let end: [String: Any] = ["trackIndex": index, "position": duration, "duration": duration]
       send("onRemoteMove", end)
       send("onProgress", end)

@@ -402,6 +402,7 @@ do {
         "a remote skip off the queue told its place as it was made: the last file's end is not told twice")
   check(ended(told: 60) == toEnd && ended(told: 70) == toEnd && ended(told: 73, file: 0) == toEnd,
         "one told elsewhere moves to the last file's end, then ended")
+  check(ended(told: 100) == toEnd, "so does one told past the end, the length not known yet as it was made")
   check(ended(told: nil) == ["onState=ended"], "a natural end tells ended alone")
   check(ended(told: 60, duration: 0) == ["onState=ended"],
         "with no known length there is no end to move to: ended alone")
