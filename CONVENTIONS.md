@@ -6417,6 +6417,11 @@ tokens, type and components; its section 17 maps them onto these files.
     Trigger, and the alert's focus-in only to its own Cancel part, neither of which callers
     use). A new full-page root that can sit
     behind a sheet, or that opens a Dialog, Select or menu of its own, spreads the props too.
+  - **Exploring by touch on Android** (fe#724): a `pointerEvents="none"` view under the finger
+    keeps TalkBack from focusing the control around it (Android's `ViewGroup` leaves the hover
+    report to its child, which React Native never hands it). So what is drawn inside a slider (the
+    bars, playhead, pins, thumb) takes `drawingPointerEvents()` (`use-slider-control.ts`), never a
+    plain `none`; the slider's gestures get the touch either way.
   - **Toasts** (`toast.tsx`, `toastDuration`): with a screen reader on
     (`src/lib/screen-reader.ts`), a toast with an action stays until dismissed and a
     plain one stays three times as long; on the web pointer hover and focus pause it.

@@ -143,6 +143,22 @@ describe('SeekBar', () => {
     expect(screen.getAllByTestId('seek-bookmark')).toHaveLength(2);
   });
 
+  // fe#724: a `none` view under the finger kept TalkBack from focusing the slider.
+  it.each([
+    ['android', false],
+    ['ios', true],
+  ] as const)('on %s, layers drawn inside it are `none`: %s', async (os, none) => {
+    const was = Platform.OS;
+    Platform.OS = os;
+    try {
+      await render(<SeekBar {...bar({ bookmarks: [100] })} />);
+      await layout();
+      expect(JSON.stringify(screen.toJSON()).includes('"pointerEvents":"none"')).toBe(none);
+    } finally {
+      Platform.OS = was;
+    }
+  });
+
   it('previews a drag with a tip in the chapter and the book, and commits on release', async () => {
     const p = bar({ bookOffset: 60_000, onScrub: jest.fn() });
     await render(<SeekBar {...p} />);
