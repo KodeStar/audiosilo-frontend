@@ -3138,7 +3138,7 @@ media GETs only.
   are in `playBook`, the later press that got there has the player (`playerTakenAfter`: one only
   asked for can still fail its own reads). The player route waits for the start that won over its
   own (`startsSettled`), and with nothing loaded then it says the book couldn't start, with a
-  Retry. A start the player makes by itself (the next book
+  Retry and a Close. A start the player makes by itself (the next book
   after an end, `followPlayingBook`, a fetched episode, a retry) takes no press (`noPress`): it
   ends no start, a press after it ends it, and the next book and the address move stand back
   while a start is on its way (`startUnderWay`; the credits don't open over one, nor does an
@@ -3164,7 +3164,10 @@ media GETs only.
   (`switchBook`), so a play of that book first gives it back (`leaveLoaded`,
   `takeBackLoaded`): its failed lookup, its pick-up check, its next span's reason, its saves.
   Add what a start clears there too, and tell of a press before the snapshot shows the book
-  playing, as `takeBackLoaded` reads it. A Retry of a failed lookup leaves the book the same way
+  playing, as `takeBackLoaded` reads it. A move made in the book since stands (`keepMovesSince`,
+  by `localMoves`), never the other tab's place from before it. A start whose place can't be read
+  shows its error before it empties the engine, whose reports are not heard meanwhile
+  (`emptiedFor`): a press from there is that book's. A Retry of a failed lookup leaves the book the same way
   (`resumeLookupFailed` stands until `switchBook`), so a second press looks the place up again.
 - **Never navigate while the app is in the background.** `/player` and `/finished` are
   root `fullScreenModal`s and iOS cannot present one from the background (a book that

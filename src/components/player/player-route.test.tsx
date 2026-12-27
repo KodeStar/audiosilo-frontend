@@ -324,6 +324,20 @@ describe('the player route', () => {
       expect(overtaken(mockPlayBook.mock.calls[0][10] as number)).toBe(false);
     });
 
+    // A full-screen modal: on an iPhone nothing else leaves it.
+    it('can be closed from there', async () => {
+      const { r, later, fail } = await laterStart();
+      await act(async () => {
+        fail(new Error('offline'));
+        await later;
+      });
+      await r.findByText(COULD_NOT);
+      mockRouter.canGoBack.mockReturnValueOnce(true);
+      mockRouter.back.mockClear();
+      await fireEvent.press(r.getByText('Close'));
+      expect(mockRouter.back).toHaveBeenCalledTimes(1);
+    });
+
     it('shows the other book once it plays, with no word of this one', async () => {
       const { r, later, answer } = await laterStart();
       mockPlayBook.mockImplementation(async () => setNowPlaying(LATER));

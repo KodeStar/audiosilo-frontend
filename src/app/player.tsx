@@ -16,8 +16,10 @@ import { selectIsLoaded } from '@/components/player/playing-target';
 import { startsSettled } from '@/components/player/start-book';
 import { dismissBookmarkToast } from '@/components/player/player-shortcuts';
 import { EpisodeFetchPanel } from '@/components/podcasts/episode-fetch-panel';
+import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { useIsDownloaded } from '@/downloads/store';
+import { backOrHome } from '@/lib/back-or-home';
 import { sameConnection } from '@/lib/connection-id';
 import { contentKey } from '@/lib/content-key';
 import { bookTitle, idParam, segmentsToPath } from '@/lib/paths';
@@ -320,12 +322,14 @@ export default function PlayerScreen() {
         {missing ? (
           <NotInLibraryState kind={libParam ? 'book' : 'nothing'} modal />
         ) : unstarted ? (
-          <View className="flex-1 justify-center p-4">
+          <View className="flex-1 justify-center gap-4 p-4">
             <LoadFailedNote
               cid={cid}
               message={t('library.bookActions.playFailed')}
               onRetry={startAgain}
             />
+            {/* Nothing else leaves a full-screen modal on iOS while Retry keeps failing. */}
+            <Button variant="secondary" title={t('common.close')} onPress={backOrHome} />
           </View>
         ) : bookQuery.isError ? (
           <View className="flex-1 justify-center p-4">
