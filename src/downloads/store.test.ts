@@ -5069,6 +5069,8 @@ describe('a next book whose turn comes on another network', () => {
     });
   const ask = (n: string, origin?: DownloadOrigin) =>
     useDownloads.getState().download('c1', 2, twoFiles(n), undefined, origin);
+  /** The books whose place the server was asked for. */
+  const placesAsked = () => mockFetchServerProgress.mock.calls.map((call: unknown[]) => call[3]);
   /** The audio files fetched, in order. */
   let streamed: string[];
   /** Ends the first book's transfer, which the others wait behind. */
@@ -5089,6 +5091,7 @@ describe('a next book whose turn comes on another network', () => {
   };
   beforeEach(() => {
     streamed = [];
+    mockFetchServerProgress.mockClear();
     useSettings.setState({ autoDownloadNext: 'wifi' });
     mockCanAutoDownload.mockReset().mockResolvedValue(true);
     mockResolveClient.mockReturnValue({
@@ -5116,6 +5119,7 @@ describe('a next book whose turn comes on another network', () => {
     expect(at('First 2')?.status).toBe('downloaded');
     expect(at('Ahead 2')).toBeUndefined();
     expect(streamed.filter((url) => url.startsWith(path('Ahead 2')))).toEqual([]);
+    expect(placesAsked()).toEqual([path('First 2')]);
     expect(isDeclined('c1', 2, path('Ahead 2'))).toBe(false);
     // Wi-Fi again: its planner asks for it again.
     mockCanAutoDownload.mockResolvedValue(true);

@@ -2410,9 +2410,10 @@ const networkAllows = (): Promise<boolean> =>
   canAutoDownload(useSettings.getState().autoDownloadNext);
 
 /**
- * Whether a latest episode whose turn came may still be fetched. It can wait for long, many
- * of them in the queue: meanwhile the setting can be turned off or the device leave Wi-Fi, and
- * its server drop the file (it keeps its own newest ones). Streaming it then would have the
+ * Whether a latest episode whose turn came may still be fetched, the network rule aside
+ * (`turnedAway` asks that of every planned one). It can wait for long, many of them in the
+ * queue: meanwhile the setting can be turned off, and its server drop the file (it keeps its
+ * own newest ones). Streaming it then would have the
  * server fetch it again, which only a listener may ask for, so one whose item can't be read
  * now is not fetched either. `itemAge`: how old a cached item may be, in ms. One found gone is
  * marked so in the cached lists, or its planner would ask for it again (as in `startOne`).
@@ -2422,7 +2423,7 @@ async function latestMayRun(
   { connectionId, libraryId, path }: BookRef,
   itemAge: number,
 ) {
-  if (useSettings.getState().keepEpisodes === 0 || !(await networkAllows())) return false;
+  if (useSettings.getState().keepEpisodes === 0) return false;
   const item = await fetchFailFast({
     ...itemQuery(connectionId, api, libraryId, path),
     staleTime: itemAge,
@@ -2467,15 +2468,6 @@ async function runOne(key: string, waited: boolean) {
   const dropFiles = () => engine.removeBook(connectionId, libraryId, path).catch(() => {});
   patch({ status: 'downloading', progress: 0, bytes: 0 });
   void persist();
-  // Beside the transfer, the place the download opens at offline (v2.5.1 PLAYER-01): the
-  // book has a downloads entry now, so the server's answer goes into the progress mirror, and
-  // the book's first offline save starts there instead of at 0 over the server's place. A
-  // server with no record leaves the mirror as it is. A read that fails (the progress route
-  // erring or timing out while the files still download) keeps the answer the app has
-  // cached instead (`keepCachedServerPlace`).
-  void fetchServerProgress(api, connectionId, libraryId, path, ctrl.signal).catch(() =>
-    ctrl.signal.aborted ? undefined : keepCachedServerPlace(connectionId, libraryId, path),
-  );
 
   // The files that finished, so a failure can keep them, and how many there are.
   const files: DownloadedFile[] = [];
@@ -2494,9 +2486,9 @@ async function runOne(key: string, waited: boolean) {
   const turnedAway = async (itemAge: number) => {
     const origin = originNow();
     if (!isPlannedAhead(origin)) return false;
-    const mayRun = await (origin === 'episodes'
-      ? latestMayRun(api, entry, itemAge)
-      : networkAllows());
+    const mayRun =
+      (await networkAllows()) &&
+      (origin !== 'episodes' || (await latestMayRun(api, entry, itemAge)));
     if (!live()) return true;
     if (mayRun || !isPlannedAhead(originNow())) return false;
     void removeEntry(key);
@@ -2504,6 +2496,15 @@ async function runOne(key: string, waited: boolean) {
   };
   try {
     if (await turnedAway(waited ? 0 : JUST_READ_MS)) return;
+    // Beside the transfer, the place the download opens at offline (v2.5.1 PLAYER-01): the
+    // book has a downloads entry now, so the server's answer goes into the progress mirror, and
+    // the book's first offline save starts there instead of at 0 over the server's place. A
+    // server with no record leaves the mirror as it is. A read that fails (the progress route
+    // erring or timing out while the files still download) keeps the answer the app has
+    // cached instead (`keepCachedServerPlace`).
+    void fetchServerProgress(api, connectionId, libraryId, path, ctrl.signal).catch(() =>
+      ctrl.signal.aborted ? undefined : keepCachedServerPlace(connectionId, libraryId, path),
+    );
     const specs = bookFileSpecs(entry.manifest.book, entry.manifest.chapters ?? undefined);
     fileCount = specs.length;
     plan = retryPlan(

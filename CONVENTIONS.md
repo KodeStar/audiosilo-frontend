@@ -6818,8 +6818,8 @@ are asked, at most 10,000 rows.
   fe#279; the rules card and Settings, only under `useDownloadsOffered`). Each followed show's newest
   N episodes that are ON their server are kept here; the app never asks a server to fetch one for it
   (the store's `download` refuses an absent episode for the origin `episodes`, and streaming an absent
-  file starts a fetch). As its turn comes, `turnedAway` asks more of an episode (`latestMayRun`):
-  the setting, the network rule and the item (one that can't be read counts as absent),
+  file starts a fetch). As its turn comes, `turnedAway` asks more of an episode than the network
+  rule (`latestMayRun`): the setting and the item (one that can't be read counts as absent),
   always read afresh for one that waited behind another; one that starts as it is queued goes on
   the item its planner just read. A no drops it unmarked, and it is planned again once it may go.
   A 404 or 503 from its stream asks once more, for a file that went in between. The pure rules are
