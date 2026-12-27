@@ -831,7 +831,7 @@ class AppModel private constructor(private val context: Context) {
     if (storageRetry?.isActive == true) return
     storageRetry = scope.launch {
       delay(WorkRequests.RETRY_MS)
-      expedites.cancelled()
+      expedites.unscheduled()
       backstopOn = null
       schedule(SyncSchedule.Trigger.TIMER)
     }

@@ -150,6 +150,24 @@ class SyncScheduleTest {
     assertEquals("cancelled after: enqueue afresh", ExpediteGate.Enqueue.APPEND, signedOut.ask("b"))
   }
 
+  // fe#459: an ask let go because its enqueue may not have been made (a full disk) takes the place of
+  // the one still waiting for room, so it must replace the failed chain too.
+  @Test
+  fun anAskLetGoBeforeItReplacedTheFailedChainLeavesThatToTheNext() {
+    val gate = ExpediteGate()
+    assertEquals(ExpediteGate.Enqueue.APPEND, gate.ask("a"))
+    gate.unscheduled()
+    assertEquals("nothing failed: appended", ExpediteGate.Enqueue.APPEND, gate.ask("b"))
+    assertTrue(gate.failed("b"))
+    gate.unscheduled()
+    assertEquals("no ask since b threw", ExpediteGate.Enqueue.REPLACE, gate.ask("c"))
+    gate.unscheduled()
+    assertEquals("c's replacement may not have been enqueued", ExpediteGate.Enqueue.REPLACE, gate.ask("d"))
+    gate.started("d")
+    gate.unscheduled()
+    assertEquals("d started the new chain", ExpediteGate.Enqueue.APPEND, gate.ask("e"))
+  }
+
   // A run that will never start (behind an older build's run, which carries no ask, that threw) no
   // longer holds every expedite back once WorkManager holds no run still to finish; a newer ask stays.
   @Test

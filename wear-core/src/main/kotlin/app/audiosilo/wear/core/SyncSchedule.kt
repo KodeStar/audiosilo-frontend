@@ -130,14 +130,17 @@ class ExpediteGate {
   /** The chain failed with a run: the next ask starts a new one. */
   private var chainFailed = false
 
+  /** The waiting ask's run replaces the chain (`REPLACE`). */
+  private var replacing = false
+
   /** An expedite under the ask `id`: how to enqueue its run, or null when a run waiting sends it. */
   @Synchronized
   fun ask(id: String): Enqueue? {
     if (waiting != null) return null
     waiting = id
-    val how = if (chainFailed) Enqueue.REPLACE else Enqueue.APPEND
+    replacing = chainFailed
     chainFailed = false
-    return how
+    return if (replacing) Enqueue.REPLACE else Enqueue.APPEND
   }
 
   /**
@@ -179,9 +182,17 @@ class ExpediteGate {
   }
 
   /**
-   * The runs were cancelled (signed out), or an enqueue may not have been made (storage): nothing
-   * waits to start, and the next expedite enqueues afresh.
+   * The waiting ask's enqueue may not have been made (storage): the next expedite enqueues again. One
+   * that was to replace a failed chain leaves that to the next: appended, its run would wait behind
+   * the failed one for as long as a full disk kept WorkManager from recording the failure.
    */
+  @Synchronized
+  fun unscheduled() {
+    if (waiting != null && replacing) chainFailed = true
+    waiting = null
+  }
+
+  /** The runs were cancelled (signed out): nothing waits to start, and the next expedite enqueues afresh. */
   @Synchronized
   fun cancelled() {
     waiting = null

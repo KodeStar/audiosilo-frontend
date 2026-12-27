@@ -5630,7 +5630,8 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   `sync-periodic`), a cancellation goes ahead of the enqueues waiting and on a full volume too once
   WorkManager runs, and one sync request of each kind waits at most. One WorkManager refuses for
   another reason is not tried again; the model then takes neither the ask nor the backstop as
-  scheduled and asks again (`AppModel.askSyncAgain`).
+  scheduled and asks again (`AppModel.askSyncAgain`), as `REPLACE` still where the ask let go was to
+  replace a failed chain (`ExpediteGate.unscheduled`).
   The configured task executor and initialization handler also catch storage failures during
   job cleanup and launch reconciliation. Sign out stops playback and tries to send the
   final span on the same tap. If listening still waits, the screen shows the count and offers
