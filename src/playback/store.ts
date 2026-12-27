@@ -6154,7 +6154,9 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     if (!Number.isFinite(positionInTrack)) return;
     const svc = service ?? (await ensureService());
     const { nowPlaying: np, snapshot } = get();
-    const trackIndex = seekOf(np)?.trackIndex ?? snapshot.trackIndex;
+    // The file the screens show (`atShownPlace`), not the snapshot's: they differ on a book whose
+    // place could not be read.
+    const { trackIndex } = get().landingPlace();
     const dur =
       trackIndex === snapshot.trackIndex
         ? snapshot.duration

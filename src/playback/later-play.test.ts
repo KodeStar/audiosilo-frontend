@@ -643,6 +643,33 @@ describe("a start whose place can't be read, of a book this device has a row of"
     expect(store().landingPlace()).toEqual({ trackIndex: 0, position: 700 });
   });
 
+  // Previous over files sharing a start, a skip and the scrubber without a whole-book length.
+  it('is the file a move within the file goes to', async () => {
+    const file = (n: number, duration: number) => ({
+      rel_path: `P/${n}.mp3`,
+      seq: n,
+      duration,
+      format: 'mp3',
+      size: 1,
+    });
+    const chapters = {
+      library_id: 2,
+      path: 'P',
+      duration: 1000,
+      is_folder: true,
+      files: [file(1, 600), file(2, 400)],
+      chapters: [],
+    };
+    queryClient.setQueryDefaults(['progress'], { gcTime: Infinity });
+    queryClient.setQueryData(qk.allProgress('c1'), [row]);
+    mockPlace.mockResolvedValueOnce({ kind: 'failed' });
+    await store().playBook('c1', 2, book('P'), chapters);
+    expect(store().landingPlace()).toEqual({ trackIndex: 1, position: 100 });
+    await store().seekInTrack(0);
+    expect(store().landingPlace()).toEqual({ trackIndex: 1, position: 0 });
+    expect(shown()).toBe(600);
+  });
+
   it('is none for a finished book, or one never started', async () => {
     queryClient.setQueryData(qk.allProgress('c1'), [{ ...row, finished: true }]);
     await failP();
