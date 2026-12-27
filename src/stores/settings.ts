@@ -49,8 +49,8 @@ export function toShakeSensitivity(value: unknown): ShakeSensitivity {
     : 'medium';
 }
 
-/** What a next / previous track press from headphones, the lock screen or a keyboard's
- * media keys does (fe#247): `skip` by the skip lengths, or step by `chapter`. */
+/** What a next / previous track press does (fe#247; whose, at `headphoneKeys` below): `skip` by
+ * the skip lengths, or step by `chapter`. */
 export type HeadphoneKeys = 'skip' | 'chapter';
 export const HEADPHONE_KEYS: readonly HeadphoneKeys[] = ['skip', 'chapter'];
 

@@ -6524,7 +6524,7 @@ describe("the book's identity goes to the engine with every load", () => {
 
 // fe#247: the choice reaches the engine like any tunable, and decides the web's own presses.
 describe('the headphone buttons', () => {
-  afterEach(() => useSettings.setState({ headphoneKeys: 'skip' }));
+  afterEach(() => useSettings.setState({ headphoneKeys: 'skip', seekLocked: false }));
 
   it('are told to the engine at once', async () => {
     await startBook(makeBook(), 10);
@@ -6537,7 +6537,9 @@ describe('the headphone buttons', () => {
     });
   });
 
-  it("on the web go through the store's own skip, so the place is saved", async () => {
+  // Locked: the seek lock is against a touch, the buttons in the ear stay live.
+  it("on the web go through the store's own skip, so the place is saved, seek lock or not", async () => {
+    useSettings.setState({ seekLocked: true });
     await startBook(makeBook({ duration: 1000 }), 100);
     pushSnapshot(snap('playing', 100, { duration: 1000 }));
     trackKey!(1);

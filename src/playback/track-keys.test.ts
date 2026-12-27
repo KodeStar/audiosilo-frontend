@@ -36,12 +36,3 @@ it('steps by chapter where the listener chose it', () => {
   expect(p.seekBook.mock.calls).toEqual([[1200], [600]]);
   expect(p.skipSeconds).not.toHaveBeenCalled();
 });
-
-// The seek lock is against a touch: the buttons in the ear stay live.
-it('works while the seek controls are locked', () => {
-  useSettings.setState({ seekLocked: true });
-  const p = player();
-  runTrackKey(p, 1);
-  expect(p.skipSeconds).toHaveBeenCalledWith(30);
-  useSettings.setState({ seekLocked: false });
-});
