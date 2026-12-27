@@ -109,8 +109,9 @@ internal class LibraryCallback(private val service: AudiosiloPlayerService) : Me
       }
       return false
     }
-    if (!firstDown) return PlayerConfig.trackKeysSkip
-    return player?.trackKey(forward = press == TrackKeys.Press.NEXT) ?: false
+    if (player == null || !player.takesTrackKeys) return false
+    if (firstDown) player.trackKey(forward = press == TrackKeys.Press.NEXT)
+    return true
   }
 
   override fun onCustomCommand(

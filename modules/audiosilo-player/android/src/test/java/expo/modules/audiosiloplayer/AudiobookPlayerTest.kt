@@ -68,6 +68,7 @@ class AudiobookPlayerTest {
 
   private object Hooks : AudiobookPlayerHooks {
     override fun isRemoteRequest() = false
+    override fun isHeadphoneRequest() = false
     override fun onRemoteMove() = Unit
     override fun onRemoteRate(rate: Float) = Unit
   }
@@ -234,28 +235,29 @@ class AudiobookPlayerTest {
     }
   }
 
-  /** Whether each of a next and a previous key was taken, and the engine's calls. */
-  private fun keys(items: Int, sender: Sender = Sender(remote = false)): Pair<List<Boolean>, List<String>> {
-    val engine = Engine().apply { this.items = items }
-    val player = AudiobookPlayer(engine.player, sender)
-    val taken = listOf(player.trackKey(forward = true), player.trackKey(forward = false))
-    return Pair(taken, engine.calls)
-  }
+  /** Whether a book of this many items takes track keys. */
+  private fun takesKeys(items: Int) =
+    AudiobookPlayer(Engine().apply { this.items = items }.player, Hooks).takesTrackKeys
 
   @Test fun aTrackKeySkipsEvenInABookOfOneItem() {
     configure(trackKeysSkip = true)
     // No request is in progress for a key, and it still counts as the listener's, once each.
     val none = Sender(remote = false)
-    assertEquals(Pair(listOf(true, true), skips), keys(items = 1, sender = none))
+    val engine = Engine().apply { items = 1 }
+    val player = AudiobookPlayer(engine.player, none)
+    assertTrue(player.takesTrackKeys)
+    player.trackKey(forward = true)
+    player.trackKey(forward = false)
+    assertEquals(skips, engine.calls)
     assertEquals(2, none.moves)
-    assertEquals(Pair(listOf(true, true), skips), keys(items = 3))
   }
 
   @Test fun aTrackKeyIsMedia3sWhereChaptersAreChosenOrNothingIsLoaded() {
     configure(trackKeysSkip = false)
-    assertEquals(Pair(listOf(false, false), emptyList<String>()), keys(items = 3))
+    assertFalse(takesKeys(items = 3))
     configure(trackKeysSkip = true)
-    assertEquals(Pair(listOf(false, false), emptyList<String>()), keys(items = 0))
+    assertTrue(takesKeys(items = 3))
+    assertFalse(takesKeys(items = 0))
   }
 
   @Test fun aHeadsetsDoubleTapFollowsTheChoiceAndTheNextCommandAfterItDoesNot() {

@@ -15,7 +15,7 @@ interface AudiobookPlayerHooks {
   fun isRemoteRequest(): Boolean
 
   /** True when the Player call in progress is a press on headphones ([TrackKeys.fromHeadphones]). */
-  fun isHeadphoneRequest(): Boolean = false
+  fun isHeadphoneRequest(): Boolean
 
   /** A remote seek/skip/chapter jump just landed (the player's position is already the new one). */
   fun onRemoteMove()
@@ -183,16 +183,15 @@ class AudiobookPlayer(
     PlayerConfig.trackKeysSkip && (playPauseKeyInProgress || hooks.isHeadphoneRequest())
 
   /**
-   * A next ([forward]) or previous track KEY from headphones or a keyboard, taken before Media3
-   * sees it: Media3 drops one the player has no next item for (a book of one item, the last
-   * chapter). False = not taken (chapters are the choice, or nothing is loaded): Media3 handles
-   * it as ever.
+   * Whether a next / previous track KEY from headphones or a keyboard is taken before Media3 sees
+   * it ([trackKey]): Media3 drops one the player has no next item for (a book of one item, the
+   * last chapter). False (chapters are the choice, or nothing is loaded) = Media3's, as ever.
    */
-  fun trackKey(forward: Boolean): Boolean {
-    if (!PlayerConfig.trackKeysSkip || mediaItemCount == 0) return false
-    withOrigin(remote = true) { if (forward) seekForward() else seekBack() }
-    return true
-  }
+  val takesTrackKeys: Boolean
+    get() = PlayerConfig.trackKeysSkip && mediaItemCount > 0
+
+  /** Such a key's press: a skip, [forward] or back. */
+  fun trackKey(forward: Boolean) = withOrigin(remote = true) { if (forward) seekForward() else seekBack() }
 
   override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
     val remote = isRemote()
