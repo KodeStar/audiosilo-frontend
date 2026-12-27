@@ -875,26 +875,47 @@ type LeftBook = {
   nextStart: ListeningStart;
   lastSpanEnd: typeof lastSpanEnd;
   unfinishDue: boolean;
+  /** `localMoves` once it was left: a later count is a move made in it since (`keepMovesSince`). */
+  moves: number;
 };
 let leftBook: LeftBook | null = null;
+/** The book shown in error for a place that can't be read, while the engine is emptied of the one
+ * before it (`playBook`). */
+let emptiedFor: NowPlaying | null = null;
 
-/** Keep what a start is about to clear of the loaded book. A second start made while the first
- * is still on its way finds it cleared already: the first one's copy stands. */
-function leaveLoaded() {
+/** Leave the loaded book for the start `request` (`switchBook`), keeping what that clears of it. A
+ * second start made while the first is still on its way finds it cleared already: the first one's
+ * copy stands. */
+function leaveLoaded(request: PlayRequest) {
   const np = usePlayer.getState().nowPlaying;
-  if (leftBook || !np) return;
-  leftBook = {
-    np,
-    request: lastPlayRequest,
-    lookupFailed: resumeLookupFailed,
-    pausedAt,
-    pickUpDue,
-    otherTab: otherTabPlayed,
-    placeChosen,
-    nextStart,
-    lastSpanEnd,
-    unfinishDue,
-  };
+  if (leftBook) keepMovesSince(leftBook);
+  else if (np) {
+    leftBook = {
+      np,
+      request: lastPlayRequest,
+      lookupFailed: resumeLookupFailed,
+      pausedAt,
+      pickUpDue,
+      otherTab: otherTabPlayed,
+      placeChosen,
+      nextStart,
+      lastSpanEnd,
+      unfinishDue,
+      moves: localMoves,
+    };
+  }
+  switchBook(request);
+  if (leftBook) leftBook.moves = localMoves;
+}
+
+/** The loaded book was moved since a start left it (a scrub while that start looks its book up):
+ * that place stands, not where another tab had played on to before. */
+function keepMovesSince(left: LeftBook) {
+  if (localMoves === left.moves) return;
+  left.otherTab = otherTabPlayed;
+  left.placeChosen = placeChosen;
+  left.nextStart = nextStart;
+  left.lastSpanEnd = lastSpanEnd;
 }
 
 /** The loaded book was played while a start was on its way: that start loads nothing now
@@ -914,6 +935,7 @@ function takeBackLoaded() {
     startSaveLoop();
     return;
   }
+  keepMovesSince(left);
   // Paused while the start was on its way: that later pause stands.
   pausedAt ??= left.pausedAt;
   pickUpDue = left.pickUpDue;
@@ -5408,8 +5430,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       // does (`switchBook` drops the seek).
       void persist({ leaving: true });
       const request = { connectionId, libraryId, book, chapterData };
-      leaveLoaded();
-      switchBook(request);
+      leaveLoaded(request);
       // Called off (a car play its native side gave up on) with another start made since
       // (the play that took its place, the listener's own tap), or for a play native made in
       // its place (`superseded`: the car's tap on the loaded book, fe#350): that one owns the

@@ -1634,6 +1634,25 @@ describe.each([
       ]);
     });
 
+    // fe#716: the play ends that start, and the book has back what the start cleared of it.
+    it('never leaves a place chosen while another start was on its way', async () => {
+      await playedPast(a, b);
+      let answer!: () => void;
+      mockLoadProgress.mockImplementationOnce(
+        () => new Promise((resolve) => (answer = () => resolve({ kind: 'empty' }))),
+      );
+      const start = a.open(other);
+      await until(() => mockLoadProgress.mock.calls.length > 0 && !!answer, 'the lookup');
+      await a.player().seekBook(500);
+      b.engine.at(95);
+      await b.save();
+      await a.player().toggle();
+      answer();
+      await start;
+      expect(a.player().nowPlaying?.path).toBe('B/Long');
+      expect(a.player().snapshot).toMatchObject({ state: 'playing', position: 500 });
+    });
+
     it('a play from the OS media controls moves there as it plays, its span from there', async () => {
       await playedPast(a, b);
       b.engine.at(90);
