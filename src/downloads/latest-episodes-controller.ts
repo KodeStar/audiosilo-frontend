@@ -216,17 +216,13 @@ export async function runLatestEpisodes(active = () => true): Promise<void> {
   if (!current()) return;
   if (network === 'never') return publish('never');
   try {
-    let unread = false;
+    // Null: nothing to follow there; undefined: it could not be read.
     const answers = await Promise.all(
-      profileConnectionIds().map((cid) =>
-        readFollowed(cid).catch(() => {
-          unread = true;
-          return null;
-        }),
-      ),
+      profileConnectionIds().map((cid) => readFollowed(cid).catch(() => undefined)),
     );
-    const read = answers.filter((a): a is Followed => a !== null);
-    unread ||= read.some((r) => r.shows.some((s) => s.episodes === null));
+    const read = answers.filter((a): a is Followed => !!a);
+    const unread =
+      answers.includes(undefined) || read.some((r) => r.shows.some((s) => s.episodes === null));
     const placeAtStart = await placesIn(read);
     const shows = latestByShow(
       read.flatMap((r) => r.shows),

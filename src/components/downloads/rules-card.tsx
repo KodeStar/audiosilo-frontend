@@ -155,8 +155,8 @@ export function KeepEpisodesStatusLine() {
 }
 
 /** A planner's status in words, or nothing while it is not known. `never` wins over a stale
- * plan: automatic downloads are off. A planner still saying `off` or `never` once the settings
- * don't has yet to plan. */
+ * plan: automatic downloads are off. A planner still saying `never` once they are on has yet
+ * to plan. */
 function PlanStatusLine({
   status,
   count,
@@ -169,13 +169,7 @@ function PlanStatusLine({
   const { t } = useTranslation();
   const mode = useSettings((s) => s.autoDownloadNext);
   const shown: KeepAheadStatus =
-    count === 0
-      ? 'off'
-      : mode === 'never'
-        ? 'never'
-        : status === 'off' || status === 'never'
-          ? 'unknown'
-          : status;
+    count === 0 ? 'off' : mode === 'never' ? 'never' : status === 'never' ? 'unknown' : status;
   const key = keys[shown];
   if (!key) return null;
   return (

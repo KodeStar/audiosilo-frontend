@@ -1573,8 +1573,7 @@ function invalidateProgressLists() {
  * player hot-swaps to the local copy the moment a download finishes
  * (`switchCurrentBookSource`), downloading on start covers a whole series - the next book
  * downloads as soon as "Play next" starts it. Honours the `autoDownloadNext` preference
- * and the network policy (`canAutoDownload`; asked once, here: a next book kept ready is asked
- * about again by `keep-ahead-controller.ts`, `askStarted`), a podcast episode only with
+ * and the network policy (`canAutoDownload`), a podcast episode only with
  * `autoDownloadEpisodes` on too (fe#166, D4b: off by default; one not on its server yet
  * waits there first, `episode-ready.ts`), and skips a book already downloaded or
  * queued/downloading (only an errored entry may be retried, matching the downloads store's

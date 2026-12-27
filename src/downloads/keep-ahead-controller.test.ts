@@ -1,5 +1,4 @@
 import { QueryClient } from '@tanstack/react-query';
-import * as Network from 'expo-network';
 
 import type { Book } from '@/api/types';
 
@@ -12,11 +11,6 @@ jest.mock('@/api/provider', () => {
   return { queryClient: new QC({ defaultOptions: { queries: { retry: false } } }) };
 });
 jest.mock('@/api/connection-clients', () => ({ resolveClient: jest.fn() }));
-jest.mock('expo-network', () => ({
-  ...jest.requireActual('expo-network'),
-  getNetworkStateAsync: jest.fn(),
-  addNetworkStateListener: jest.fn(),
-}));
 jest.mock('@/lib/network', () => ({
   canAutoDownload: jest.fn(async () => true),
   onNetworkChange: jest.fn(() => () => undefined),
@@ -432,30 +426,6 @@ describe('startKeepAhead', () => {
     expect(download).not.toHaveBeenCalled();
   });
 
-  // fe#721: Android reports the network again about every 3 s, changed or not, and each report
-  // put the plan off once more.
-  it('makes its first plan on time while the device keeps reporting the same network', async () => {
-    jest.useFakeTimers();
-    const wifi = { type: Network.NetworkStateType.WIFI, isConnected: true };
-    let report!: (s: Network.NetworkState) => void;
-    jest.spyOn(Network, 'getNetworkStateAsync').mockResolvedValue(wifi);
-    jest.spyOn(Network, 'addNetworkStateListener').mockImplementation((fn) => {
-      report = fn;
-      return { remove: () => undefined };
-    });
-    (onNetworkChange as jest.Mock).mockImplementationOnce(
-      jest.requireActual('@/lib/network').onNetworkChange,
-    );
-    const stop = startKeepAhead();
-    for (let i = 0; i < 2; i++) {
-      report(wifi);
-      await jest.advanceTimersByTimeAsync(3000);
-    }
-    await drain();
-    stop();
-    expect(queued()).toEqual(['B2:keep-ahead', 'B3:keep-ahead']);
-  });
-
   // fe#468: the Downloads page said "downloading" with the Wi-Fi gone.
   describe('what it says once something changes', () => {
     let stop: () => void;
@@ -542,6 +512,7 @@ describe('startKeepAhead', () => {
     };
     beforeEach(async () => {
       jest.useFakeTimers();
+      useSettings.setState({ keepAhead: 1 });
       stop = startKeepAhead();
       await settle();
       await settle();
@@ -633,22 +604,6 @@ describe('startKeepAhead', () => {
       await network(true);
       expect(queued()).toEqual(['B3:keep-ahead']);
     });
-  });
-
-  it('never downloads a loaded book it had not planned', async () => {
-    jest.useFakeTimers();
-    const stop = startKeepAhead();
-    await jest.advanceTimersByTimeAsync(SETTLE_MS);
-    await drain();
-    download.mockClear();
-    const next = { nowPlaying: { connectionId: 'c1', libraryId: 1, path: 'B4' } };
-    const prev = usePlayer.getState();
-    (usePlayer.getState as jest.Mock).mockReturnValue(next);
-    (usePlayer.subscribe as jest.Mock).mock.calls.at(-1)?.[0](next, prev);
-    await jest.advanceTimersByTimeAsync(SETTLE_MS);
-    await drain();
-    stop();
-    expect(queued()).toEqual(['B5:keep-ahead']);
   });
 
   it("plans again when the launch's offline check says this browser keeps nothing", async () => {

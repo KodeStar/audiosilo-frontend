@@ -37,6 +37,7 @@ import {
   startOne,
 } from './plan-runner';
 import { isDeclined, useDownloads } from './store';
+import { inProgress } from './types';
 
 /**
  * "Keep the next books ready", acting on the pure plan (`keep-ahead.ts`) through the runner
@@ -56,8 +57,8 @@ import { isDeclined, useDownloads } from './store';
  * the book changes before planning. With the setting off (the default) nothing here
  * downloads anything, so the app behaves as before.
  *
- * One book it plans is the loaded one: a next book it had planned, started where the network
- * rule held its download back (`askStarted`). The store asked the rule once, as it started.
+ * One exception: a next book it had planned, started where the network rule held its download
+ * back, is asked for again here (`askStarted`).
  *
  * Framework-free, started once from `src/app/_layout.tsx` like `startAutoSleep`.
  */
@@ -77,8 +78,8 @@ const publish = (status: KeepAheadStatus, slots: KeepAheadSlot[] = []) =>
 let planned: { after: string; window: readonly AheadBook[] } | null = null;
 let restated = 0;
 
-/** The loaded book, when it was one of the next books planned before it was started, until its
- * download is settled (`askStarted`). */
+/** The loaded book, when it was a planned next book, until its download is settled
+ * (`askStarted`). */
 let started: AheadBook | null = null;
 
 /** Another book was loaded: was it one of the next books? The same one loaded again, or
@@ -91,10 +92,9 @@ function noteStarted(): void {
 
 /**
  * Get the next book the listener started on mobile data, now the network rule allows it
- * (fe#732): its turn in the queue passed it by, or it was never queued, and the store asked the
- * rule only as it started. It stays a next book (`keep-ahead`), so the rule is asked again at its
- * turn and a turn that passes it by asks here once more. Settled for good by its download, by one
- * that failed, by the listener's cancel or removal, or by the store turning it away.
+ * (fe#732): the store asked the rule only as it started. It stays a `keep-ahead` download, so
+ * its turn asks the rule again, and one passed by is asked for here once more. Any other end
+ * settles it: here, failed, finished, cancelled, removed, or turned away by the store.
  */
 async function askStarted(
   finished: ReadonlySet<string>,
@@ -107,13 +107,12 @@ async function askStarted(
     if (started === book) started = null;
   };
   const held = useDownloads.getState().entries[key];
-  const onItsWay = held?.status === 'queued' || held?.status === 'downloading';
-  if (onItsWay && held.origin === 'keep-ahead') return;
+  if (inProgress(held) && held.origin === 'keep-ahead') return;
   if (held || finished.has(key) || isDeclined(book.connectionId, book.libraryId, book.path))
     return settled();
   try {
     const outcome = await startOne(book, 'keep-ahead', currentPlan);
-    if (outcome === 'unsupported' || outcome === 'transcoded' || outcome === 'no-space') settled();
+    if (outcome === 'transcoded' || outcome === 'no-space') settled();
   } catch {
     // Its item didn't load: the next plan asks again.
   }
@@ -256,10 +255,7 @@ export async function runKeepAhead(active = () => true): Promise<void> {
       finishedKeys(client, current.connectionId),
     ]);
     if (!currentPlan()) return;
-    if (network === 'allowed') {
-      await askStarted(finished, currentPlan);
-      if (!currentPlan()) return;
-    }
+    if (network === 'allowed') await askStarted(finished, currentPlan);
     // The series only fills what the queue leaves.
     const fromQueue = aheadWindow({ count, current, queue, series: [], finished });
     const series =
