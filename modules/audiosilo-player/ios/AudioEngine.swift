@@ -960,7 +960,7 @@ final class AudioEngine: NSObject {
       info[MPMediaItemPropertyArtist] = t.artist ?? ""
       info[MPMediaItemPropertyAlbumTitle] = t.album ?? t.title
       info[MPMediaItemPropertyPlaybackDuration] = fileDuration
-      info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = player.currentTime().seconds
+      info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = pos
       info[MPNowPlayingInfoPropertyChapterNumber] = nil
       info[MPNowPlayingInfoPropertyChapterCount] = nil
       setNowPlayingClip(nil)
