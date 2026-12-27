@@ -127,6 +127,16 @@ internal fun removeDownload(ref: BookRef, downloads: DownloadIndex, files: Files
 }
 
 /**
+ * Forget every book (the account was left) and hand their folders to `delete`: all there are, told
+ * apart under the index's lock, so none is a later account's however late it goes. An index that
+ * can't be removed never keeps them, as it does from `dropOrphans`: their room may be what the
+ * sign-out's removals wait for.
+ */
+internal fun removeDownloads(downloads: DownloadIndex, books: File, delete: (List<File>) -> Unit) {
+  downloads.removeAll { delete(books.listFiles().orEmpty().toList()) }
+}
+
+/**
  * Whether a signed-out launch finds listening of an account that left: a kill cut its sign-out's
  * removals short (`accountFiles`: the outbox's own too). With none there is nothing to forget, and
  * no writes and no wait for them on the main thread (fe#459).
@@ -1024,11 +1034,14 @@ class AppModel private constructor(private val context: Context) {
    * the player and clears the places and the offer, so a durable write per book would only lengthen
    * the sign-out's drain on the main thread. The files go at once, as the removals and the next
    * sign-in need their room on a full disk; at a launch that finishes a sign-out (`launching`) they
-   * are left to the launch's `dropOrphans`: here gigabytes would hold the first frame (fe#459).
+   * go off the main thread: here gigabytes would hold the first frame (fe#459).
    */
   private fun removeAllBooks(launching: Boolean) {
     BookWorker.cancelAll(context)
-    downloads.removeAll { if (!launching) files.books.deleteRecursively() }
+    removeDownloads(downloads, files.books) { folders ->
+      if (launching) scope.launch(Dispatchers.IO) { folders.forEach { it.deleteRecursively() } }
+      else folders.forEach { it.deleteRecursively() }
+    }
   }
 
   /** Book folders no record names go, off the main thread (a kill inside a removal left them). */
@@ -1489,8 +1502,6 @@ class AppModel private constructor(private val context: Context) {
     if (!downloads.saved) {
       durable.submit(JsonFile.writerKey(files.downloadsIndex)) {
         downloads.removeAll()
-        // An index still there kept the launch's `dropOrphans` from the folders.
-        if (launching) dropOrphans()
         downloads.saved
       }
     }

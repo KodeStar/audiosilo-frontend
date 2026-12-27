@@ -5484,7 +5484,7 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   An emptied `session.bin` records an interrupted sign-out before cleanup begins; once it is empty
   the sign-out stands, whether or not its sync answered (fe#459). The writer
   retries failed removals, and a launch that finds the marker resumes cleanup, the book folders off
-  the main thread (`DownloadIndex.dropOrphans`, which deletes off the index's lock). A signed-out
+  the main thread and even while the index can't be removed (`removeDownloads`). A signed-out
   launch forgets listening only where a file of it is left (`listeningLeft`). A replacement
   account waits for cleanup before it can sign in. An event that lands as the sign-out's wait ends
   is sent and waited for too (`AccountRules.awaitSignOut`).

@@ -1692,6 +1692,33 @@ class DownloadedPlaceTest {
       root.deleteRecursively()
     }
   }
+
+  // A launch that finishes a sign-out deletes the books off the main thread. An index that can't be
+  // removed (a folder in its place, for any user) keeps `dropOrphans` from them, but not this: left
+  // there, gigabytes would hold the room the sign-out waits for. A book queued since keeps its own.
+  @Test
+  fun leavingTheAccountTakesEveryBookFolderEvenWhenTheIndexStays() {
+    val root = NioFiles.createTempDirectory("wear-leaving").toFile()
+    try {
+      val files = Files(File(root, "files"), File(root, "no_backup"))
+      File(files.downloadsIndex, "kept").apply { parentFile!!.mkdirs() }.writeText("x")
+      val left = File(files.books, "folder-left").apply { mkdirs() }
+      File(left, "000.m4a").writeText("x")
+      val index = DownloadIndex(files.downloadsIndex)
+      var folders = emptyList<File>()
+      removeDownloads(index, files.books) { folders = it }
+      assertFalse("the index is still there", index.saved)
+      index.dropOrphans(files.books)
+      assertTrue(left.exists())
+      val ref = BookRef(1, "Author/Book")
+      index.enqueue(ref, "Book", null, Instant.EPOCH)
+      val queued = files.folder(index.record(ref)!!).apply { mkdirs() }
+      folders.forEach { it.deleteRecursively() }
+      assertEquals(listOf(queued), files.books.listFiles()!!.toList())
+    } finally {
+      root.deleteRecursively()
+    }
+  }
 }
 
 class StorageWaitTest {
