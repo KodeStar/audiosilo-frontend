@@ -21,6 +21,7 @@ import { startPlaceReconcile } from '@/playback/place-reconcile';
 import { startQueueReplays } from '@/playback/queue-replays';
 import { startRemovedInOtherTab } from '@/playback/removed-in-other-tab';
 import { startFinishChangesElsewhere } from '@/playback/finish-changes-elsewhere';
+import { followDownloadSettings } from '@/stores/settings';
 import { startWidgetSync } from '@/widgets/widget-sync';
 
 /**
@@ -40,6 +41,8 @@ export function startRootServices({ late = false }: { late?: boolean } = {}): ()
     // "Fell asleep": the bookmark and the "You drifted off" prompt after a sleep timer
     // stopped a book nobody was awake for.
     startDriftWatch({ late }),
+    // Web tabs share their downloads, so they follow each other's download settings.
+    followDownloadSettings(),
     // "Keep the next books ready" (downloads the books after the loaded one when the
     // listener opted in); see the controller.
     startKeepAhead(),

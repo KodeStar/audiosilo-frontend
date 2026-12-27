@@ -14,6 +14,7 @@ jest.mock('@/playback/drift-controller', () => ({
     return service('drift')();
   },
 }));
+jest.mock('@/stores/settings', () => ({ followDownloadSettings: service('downloadSettings') }));
 jest.mock('@/downloads/keep-ahead-controller', () => ({ startKeepAhead: service('keepAhead') }));
 jest.mock('@/downloads/latest-episodes-controller', () => ({
   startLatestEpisodes: service('latestEpisodes'),
@@ -74,6 +75,7 @@ describe('startRootServices', () => {
       'start bookEnd',
       'start autoSleep',
       'start drift',
+      'start downloadSettings',
       'start keepAhead',
       'start latestEpisodes',
       'start chapters',
@@ -98,6 +100,7 @@ describe('startRootServices', () => {
       'stop bookEnd',
       'stop autoSleep',
       'stop drift',
+      'stop downloadSettings',
       'stop keepAhead',
       'stop latestEpisodes',
       'stop chapters',
