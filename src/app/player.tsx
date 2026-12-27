@@ -347,7 +347,8 @@ export default function PlayerScreen() {
   ]);
   // The book can't be read (its server failed, or the device is offline and holds no copy): the
   // start is over. Said here when another book was loaded at the press, as this page is that
-  // book's player; a book that isn't in the library says so in its place.
+  // book's player; a book that isn't in the library says so in its place. Another book loaded
+  // since the press (the car's) has the page too.
   const unread = routeNamesBook && !gated && !book && bookQuery.fetchStatus !== 'fetching';
   const readError = bookQuery.error;
   useEffect(() => {
@@ -355,8 +356,8 @@ export default function PlayerScreen() {
     if (!unread || !asked?.start) return;
     asked.start.end(false);
     asked.start = null;
-    if (!asked.overAnother || isNotInLibraryError(readError)) return;
-    if (!overtaken(asked.press)) playFailedToast(readError);
+    if (isNotInLibraryError(readError)) return;
+    if (asked.overAnother && !overtaken(asked.press)) playFailedToast(readError);
     if (usePlayer.getState().nowPlaying) showLoaded();
   });
   // A press of its own.
