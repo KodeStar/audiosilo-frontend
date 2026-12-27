@@ -865,11 +865,12 @@ export function positionOn(
   return place.position;
 }
 
-/** A saved place on the timeline shown by Home and Up next. Once chapters are
- * known both its file position and the total come from the same edition. */
+/** A saved place on its book's timeline, as every percent of it is read. Once chapters are
+ * known both its file position and the total come from the same edition. The lists of saved
+ * places come with this done (`useOnSavedTimelines`). */
 export function savedTimeline(
   place: Pick<PlacedProgress, 'position' | 'duration' | 'file'> | undefined,
-  chapters: ChaptersResponse | undefined,
+  chapters: Pick<ChaptersResponse, 'duration' | 'files'> | undefined,
   bookDuration?: number,
 ): { position: number; total: number } {
   return {

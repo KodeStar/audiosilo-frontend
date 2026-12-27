@@ -122,6 +122,29 @@ it('says where the listener was: the newest book in progress, its chapter and pe
   });
 });
 
+it('says the percent once, on the timeline its chapters give', async () => {
+  mockClient.serverInfo.mockResolvedValue(caps(true));
+  mockClient.allProgress.mockResolvedValue([
+    {
+      library_id: 1,
+      path: 'kings',
+      position: 550,
+      duration: 1000,
+      finished: false,
+      updated_at: '2026-10-01T00:00:00Z',
+    },
+  ]);
+  mockClient.item.mockResolvedValue({ title: 'The Way of Kings', duration: 1000 });
+  let answer!: (chapters: object) => void;
+  mockClient.chapters.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  const result = await mount();
+  await waitFor(() => expect(mockClient.chapters).toHaveBeenCalled());
+  await waitFor(() => expect(result.current.books).toEqual([]));
+  expect(result.current.place).toBeNull();
+  answer({ duration: 1010, files: [], chapters: [] });
+  await waitFor(() => expect(result.current.place?.percent).toBe(54));
+});
+
 it("names the loaded book's chapter and percent from the same place, the player's", async () => {
   mockClient.serverInfo.mockResolvedValue(caps(true));
   mockClient.allProgress.mockResolvedValue([

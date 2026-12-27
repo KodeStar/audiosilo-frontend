@@ -1,0 +1,93 @@
+import { act, renderHook } from '@testing-library/react-native';
+
+import { queryClient } from '@/api/provider';
+import { qk } from '@/api/query-keys';
+import type { ChaptersResponse } from '@/api/types';
+import { percentHeard } from '@/lib/progress-view';
+import { notifyQueriesSynchronously } from '@/testing/query-notify';
+
+import { useOnSavedTimelines } from './use-saved-timelines';
+
+notifyQueriesSynchronously();
+
+const row = (path: string, position = 550, duration = 1000) => ({
+  library_id: 1,
+  path,
+  position,
+  duration,
+  finished: false,
+  playback_speed: 1,
+  version: 3,
+  device_id: 'tablet',
+  updated_at: '2026-01-01T00:00:00Z',
+  connectionId: 'c1',
+  connectionName: 'Home',
+});
+const chapters = (duration: number, files: ChaptersResponse['files'] = []) =>
+  ({
+    library_id: 1,
+    path: '',
+    is_folder: false,
+    duration,
+    files,
+    chapters: [],
+  }) as ChaptersResponse;
+const setChapters = (path: string, data: ChaptersResponse, cid = 'c1') =>
+  act(async () => void queryClient.setQueryData(qk.chapters(cid, 1, path), data));
+
+beforeEach(() => {
+  queryClient.clear();
+  queryClient.setQueryDefaults(['chapters'], { gcTime: Infinity });
+});
+
+const percents = (rows: readonly { position: number; duration: number; finished: boolean }[]) =>
+  rows.map((r) => percentHeard(r.position, r.duration, r.finished));
+
+describe('useOnSavedTimelines', () => {
+  it("reads each place on its book's cached chapters, and follows them", async () => {
+    await setChapters('A', chapters(1010));
+    const rows = [row('A'), row('B')];
+    const { result } = await renderHook(() => useOnSavedTimelines(rows));
+    expect(percents(result.current)).toEqual([54, 55]);
+    // The row nothing is known of is the list's own.
+    expect(result.current[1]).toBe(rows[1]);
+    const first = result.current[0];
+    await setChapters('B', chapters(1020));
+    expect(percents(result.current)).toEqual([54, 53]);
+    expect(result.current[0]).toBe(first);
+  });
+
+  it("another server's chapters, and another query, change nothing", async () => {
+    const rows = [row('A')];
+    const { result } = await renderHook(() => useOnSavedTimelines(rows));
+    const before = result.current;
+    await setChapters('A', chapters(2000), 'c2');
+    await act(async () => void queryClient.setQueryData(['book', 'c1', 1, 'A'], { duration: 9 }));
+    expect(result.current).toBe(before);
+  });
+
+  it('keeps the percent when the chapters leave the cache', async () => {
+    await setChapters('A', chapters(1010));
+    const rows = [row('A')];
+    const { result, rerender } = await renderHook(() => useOnSavedTimelines(rows));
+    await act(async () => queryClient.removeQueries({ queryKey: ['chapters'] }));
+    await setChapters('B', chapters(5));
+    await rerender(undefined);
+    expect(percents(result.current)).toEqual([54]);
+  });
+
+  it('counts a place saved in its file on the files, and leaves a finished book alone', async () => {
+    const files = [
+      { rel_path: 'A/2.mp3', duration: 500, seq: 1 },
+      { rel_path: 'A/1.mp3', duration: 500, seq: 2 },
+    ] as ChaptersResponse['files'];
+    await setChapters('A', chapters(1000, files));
+    const rows = [
+      { ...row('A', 100), file: { path: 'A/1.mp3', pos: 100 } },
+      { ...row('A', 1000, 1000), finished: true },
+    ];
+    const { result } = await renderHook(() => useOnSavedTimelines(rows as never));
+    expect(result.current[0].position).toBe(600);
+    expect(result.current[1]).toBe(rows[1]);
+  });
+});

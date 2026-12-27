@@ -2466,8 +2466,13 @@ answer's rows reach this cache the same way (`applyAnswer` stores `bookPlace` of
 never the row alone.
 The profile's progress lists and lookups share this overlay (`useAllProgressAll`,
 `useProgressLookup`, `useWithLocalPlaces`). List changes and bursts of outbox changes
-share one storage read. Home and Up next place a saved file on the cached chapters'
-timeline (`savedTimeline`). The Now card reads a loaded book on the player's own
+share one storage read. **A saved place has one percent**: those lists come on each book's own
+timeline (`savedTimeline`: the cached chapters' files and total, `useOnSavedTimelines`, never
+asking for them), so Up next, Home's tiles, Downloads and the palette say what the Now card
+says; never divide a row's raw `position` by another length. A screen that reads the chapters
+itself (the Now card, the "Your library is ready" place) holds its figures until they are in, so no
+other percent shows first. A cover tile's own bar (`useSavedProgress`) still reads the row. The Now
+card reads a loaded book on the player's own
 queue (its chapters and total; never its synthetic slices), so Home's percent is the
 player's after an offline run and after a server reorder. With
 no server answer it reads this device's records alone (the mirror and the offline queue)

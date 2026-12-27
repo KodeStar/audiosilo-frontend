@@ -18,6 +18,7 @@ import { adminConnection, adminConsoleUrl } from '@/lib/admin-console';
 import type { NamedChapter } from '@/lib/chapter-label';
 import { isPodcastLibrary } from '@/lib/library-kind';
 import { percentHeard } from '@/lib/progress-view';
+import { savedTimeline } from '@/playback/progress-sync';
 import { useSession } from '@/stores/session';
 
 import { bookTotal, latestPlace, readyLine, type ReadyLine } from './connect-model';
@@ -81,17 +82,22 @@ export function useReadySummary(connectionId: string): ReadySummary {
   const { data: book } = useBook(at?.library_id ?? 0, at?.path ?? '', connectionId, {
     enabled: !!at,
   });
-  const { data: chapters } = useChapters(at?.library_id ?? 0, at?.path ?? '', connectionId, {
-    enabled: !!at,
-  });
+  const { data: chapters, isLoading: chaptersLoading } = useChapters(
+    at?.library_id ?? 0,
+    at?.path ?? '',
+    connectionId,
+    { enabled: !!at },
+  );
   // The chapter and the percent from ONE place: the player's when this book is loaded
   // (a press plays it from there), else the saved one.
   const resumeAt = useResumePosition(target, at?.position, 60);
   const chapter = useChapterAt(target, resumeAt);
   const position = resumeAt ?? 0;
-  const total = chapters?.duration || at?.duration || book?.duration || 0;
+  const { total } = savedTimeline(at, chapters, book?.duration);
+  // Once its chapters are read (or won't be): said before, the percent changed under the
+  // reader's eyes.
   const place: ReadyPlace | null =
-    target && book
+    target && book && !chaptersLoading
       ? {
           book: target,
           title: book.title,

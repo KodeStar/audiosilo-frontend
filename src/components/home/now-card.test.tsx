@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
 
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
@@ -67,6 +67,7 @@ let mockDays: { date: string; listened: number }[] | null = null;
 let mockEpisode = false;
 let mockPodcastLibrary = false;
 let mockChapterCount = 3;
+let mockChaptersLoading = false;
 let mockFiles: { rel_path: string; duration: number; seq: number }[] = [];
 const mockChar = (name: string, chapter: number) => ({
   id: name,
@@ -98,29 +99,39 @@ jest.mock('@/api/hooks', () => ({
     },
   }),
   useChapters: () => ({
-    data: {
-      duration: 3000,
-      files: mockFiles,
-      chapters: [
-        { title: 'Prologue', book_offset: 0, file_index: 0, file_path: 'a', start: 0, end: 1000 },
-        {
-          title: mockSecondTitle,
-          book_offset: 1000,
-          file_index: 0,
-          file_path: 'a',
-          start: 1000,
-          end: 2000,
+    isLoading: mockChaptersLoading,
+    data: mockChaptersLoading
+      ? undefined
+      : {
+          duration: 3000,
+          files: mockFiles,
+          chapters: [
+            {
+              title: 'Prologue',
+              book_offset: 0,
+              file_index: 0,
+              file_path: 'a',
+              start: 0,
+              end: 1000,
+            },
+            {
+              title: mockSecondTitle,
+              book_offset: 1000,
+              file_index: 0,
+              file_path: 'a',
+              start: 1000,
+              end: 2000,
+            },
+            {
+              title: 'Bobbie',
+              book_offset: 2000,
+              file_index: 0,
+              file_path: 'a',
+              start: 2000,
+              end: 3000,
+            },
+          ].slice(0, mockChapterCount),
         },
-        {
-          title: 'Bobbie',
-          book_offset: 2000,
-          file_index: 0,
-          file_path: 'a',
-          start: 2000,
-          end: 3000,
-        },
-      ].slice(0, mockChapterCount),
-    },
   }),
   useBookmarks: () => ({ data: [{ position: 500 }] }),
   useBookMeta: (_lib: number, _path: string, enabled: boolean) => ({
@@ -169,6 +180,7 @@ beforeEach(() => {
   mockEpisode = false;
   mockPodcastLibrary = false;
   mockChapterCount = 3;
+  mockChaptersLoading = false;
   mockFiles = [];
   mockNowPlaying = null;
   mockLive = 0;
@@ -230,6 +242,33 @@ describe('NowCard', () => {
   });
 
   // fe#267: beside the chip a one-word chapter name broke mid-word at Android's 2.0.
+  // fe#716's follow-up: "55%" showed until the chapters said 54%.
+  it('holds its figures until the chapters they count on are read, but not for long', async () => {
+    jest.useFakeTimers();
+    try {
+      mockChaptersLoading = true;
+      const other = { ...saved, duration: 2700 };
+      const r = await render(<NowCard at={at} saved={other} playable />);
+      const held = () =>
+        r.getByTestId('now-card-figures', { includeHiddenElements: true }).props
+          .accessibilityElementsHidden;
+      expect(held()).toBe(true);
+      mockChaptersLoading = false;
+      await r.rerender(<NowCard at={at} saved={other} playable />);
+      expect(held()).toBe(false);
+      expect(r.getByText('50%')).toBeTruthy();
+      // A server that takes its time: the save's own figures, rather than none.
+      mockChaptersLoading = true;
+      await r.rerender(<NowCard at={at} saved={other} playable />);
+      expect(held()).toBe(true);
+      await act(async () => jest.advanceTimersByTime(2000));
+      expect(held()).toBe(false);
+      expect(r.getByText('55%')).toBeTruthy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('stacks the chapter chip over its name under large text', async () => {
     await render(<NowCard at={at} playable saved={saved} />);
     expect(String(screen.getByTestId('now-card-chapter').props.className)).toContain('flex-row');

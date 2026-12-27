@@ -41,6 +41,7 @@ import { percentHeard } from '@/lib/progress-view';
 import { linesFor, useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { bookSeriesNumber } from '@/lib/series-position';
+import { useDelayed } from '@/lib/use-delayed';
 import { useWidth } from '@/lib/use-width';
 import { fileOf } from '@/playback/book-queue';
 import { type PlacedProgress, savedTimeline } from '@/playback/progress-sync';
@@ -64,6 +65,9 @@ import {
 /** The live position is read in steps this long, so the card redraws every few
  * seconds rather than on every engine tick (its figures are minutes). */
 const LIVE_STEP_S = 10;
+
+/** How long the card's figures wait for the book's chapters. */
+const FIGURES_WAIT_MS = 2_000;
 
 /**
  * Home's hero (STYLEGUIDE section 8, "Now card"): the book the listener is on, on a card
@@ -105,7 +109,7 @@ function NowCardBody({ at, saved, playable }: NowCardProps) {
   // (the progress list carries no `episode`), so no "Resume chapter 1" flashes first.
   const podcastLibrary = useIsPodcastLibrary(libraryId, at.connectionId);
   const episode = !!book?.episode || podcastLibrary;
-  const { data: chapterData } = useChapters(libraryId, path);
+  const { data: chapterData, isLoading: chaptersLoading } = useChapters(libraryId, path);
   const { data: bookmarks } = useBookmarks(libraryId, path);
   // `book` can be a cached list's copy, which carries no `episode`: the library says so.
   const metaEnabled = metaEnabledFor(useCapability('metadata'), book) && !episode;
@@ -176,6 +180,11 @@ function NowCardBody({ at, saved, playable }: NowCardProps) {
 
   const savedPlace = savedTimeline(saved, chapterData, book?.duration);
   const total = queue?.total || savedPlace.total;
+  // The figures wait for the chapters they are counted on: shown from the save's own length,
+  // the percent changed as they landed. Not for long, on a server slow to answer.
+  const counting = chaptersLoading && !queue;
+  const waitedEnough = useDelayed(counting, FIGURES_WAIT_MS);
+  const holdFigures = counting && !waitedEnough;
   // While a book is still loading the player reports 0: keep the saved place until it
   // has really moved. The saved place as Resume plays it: this device's file place read on
   // these chapters' files (`savedTimeline`).
@@ -288,7 +297,13 @@ function NowCardBody({ at, saved, playable }: NowCardProps) {
   ) : null;
 
   const statsRow = (
-    <View className="mt-1 flex-row flex-wrap gap-x-[22px] gap-y-2">
+    <View
+      testID="now-card-figures"
+      className={cn('mt-1 flex-row flex-wrap gap-x-[22px] gap-y-2', holdFigures && 'opacity-0')}
+      accessibilityElementsHidden={holdFigures}
+      importantForAccessibility={holdFigures ? 'no-hide-descendants' : 'auto'}
+      aria-hidden={holdFigures}
+    >
       <Stat
         value={`${percent}%`}
         label={t(episode ? 'home.now.throughEpisode' : 'home.now.through')}
