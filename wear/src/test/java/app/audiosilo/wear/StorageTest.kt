@@ -144,6 +144,27 @@ class TokenStoreTest {
     assertNull(accountFile.read())
   }
 
+  // A session file that can't be emptied leaves the account file the only word on who is signed in:
+  // its removal waits for an address refresh between its look at that file and its write.
+  @Test
+  fun theAccountIsRemovedOnlyOnceNothingKeepsIt() {
+    val account = Account("server", "Home", 1, "reader", "https://home.invalid", signedInAt = Instant.EPOCH)
+    val accountFile = JsonFile(File(dir, "account.json"), Account.serializer())
+    val store = TokenStore(File(dir, "session.bin"), PlainCipher())
+    assertTrue(store.startSession(account, accountFile, "token"))
+    var removed = false
+    val remover = store.holding {
+      thread { removed = store.dropAccount(accountFile) }.also {
+        it.join(200)
+        assertEquals(account, accountFile.read())
+      }
+    }
+    remover.join(5_000)
+    assertTrue(removed)
+    assertFalse(store.keepAccount(account, accountFile))
+    assertNull(accountFile.read())
+  }
+
   // The main thread asks for the token at every play and send, also while an address refresh keeps
   // the account (a synced write under the store's lock).
   @Test

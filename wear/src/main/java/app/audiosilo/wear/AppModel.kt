@@ -1465,7 +1465,7 @@ class AppModel private constructor(private val context: Context) {
     val previousOwner = _account.value?.accountId ?: accountFile.read()?.accountId
     // A kill during removal must relaunch signed out. The empty session file distinguishes
     // explicit sign-out from a lost token whose owner can still re-pair and recover listening.
-    if (!tokens.beginSignOut() && !accountFile.write(null) && !revokeRecorded) return false
+    if (!tokens.beginSignOut() && !tokens.dropAccount(accountFile) && !revokeRecorded) return false
     // Definitely gone now (a blocked or failed replace never gets here): no titles of it stay.
     held.forget(previousOwner, Instant.now())
     removeAllBooks(launching)
@@ -1494,7 +1494,7 @@ class AppModel private constructor(private val context: Context) {
         downloads.saved
       }
     }
-    durable.submit(JsonFile.writerKey(files.account)) { accountFile.write(null) }
+    durable.submit(JsonFile.writerKey(files.account)) { tokens.dropAccount(accountFile) }
     durable.submit(JsonFile.writerKey(files.session)) { tokens.setToken(null) }
     _account.value = null
     return durable.drain()

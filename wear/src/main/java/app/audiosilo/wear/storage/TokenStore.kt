@@ -143,6 +143,10 @@ class TokenStore(
     return owner.sameSignIn(account) && accountFile.write(account)
   }
 
+  /** Remove the account file, never between `keepAccount`'s look at it and its write, which would put it back. */
+  @Synchronized
+  fun dropAccount(accountFile: JsonFile<Account>): Boolean = accountFile.write(null)
+
   /** The token, or null when there is none or it no longer opens (the key went with a reset). */
   fun token(): String? = (load() as? JsonLoad.Value)?.value
 
