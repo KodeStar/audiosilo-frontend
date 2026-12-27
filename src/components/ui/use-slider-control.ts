@@ -229,8 +229,10 @@ export function useSliderControl({
     accessibilityRole: 'adjustable' as const,
     accessibilityLabel,
     // The aria-* props, not `accessibilityState` and `accessibilityValue`: react-native maps
-    // both on native, but react-native-web reads only these.
-    'aria-disabled': inert || undefined,
+    // both on native, but react-native-web reads only these. Always a boolean: with the state
+    // gone Android's accessibility node keeps the last one, and TalkBack would go on calling an
+    // unlocked slider disabled.
+    'aria-disabled': inert,
     'aria-valuemin': Math.round(min),
     'aria-valuemax': Math.max(Math.round(min), Math.round(max)),
     'aria-valuenow': Math.round(Math.max(min, Math.min(max, value))),

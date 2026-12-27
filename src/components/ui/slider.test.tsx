@@ -103,6 +103,15 @@ describe('Slider', () => {
     expect(p.onBlocked).not.toHaveBeenCalled();
   });
 
+  // Android's accessibility node keeps the last state it was sent when one goes away.
+  it('says it is enabled again once unlocked', async () => {
+    const p = props();
+    await render(<Slider {...p} onBlocked={jest.fn()} />);
+    expect(screen.getByRole('adjustable')).toHaveProp('aria-disabled', true);
+    await screen.rerender(<Slider {...p} />);
+    expect(screen.getByRole('adjustable')).toHaveProp('aria-disabled', false);
+  });
+
   it.each([
     ['comes off', true],
     ['goes on', false],
