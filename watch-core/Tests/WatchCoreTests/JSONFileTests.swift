@@ -28,15 +28,17 @@ func unlock(_ url: URL) throws {
   try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
 }
 
-/// A folder nothing can be moved in or out of, until the returned closure lets it be again
-/// (skipped where permissions don't hold, as for root).
-func sealed(_ dir: URL, _ test: XCTestCase) throws -> () -> Void {
-  let fm = FileManager.default
-  try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
-  let open = { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
-  test.addTeardownBlock { _ = open() }
-  try XCTSkipIf(fm.isWritableFile(atPath: dir.path), "permissions are not enforced here")
-  return { _ = open() }
+extension XCTestCase {
+  /// A folder nothing can be moved in or out of, until the returned closure lets it be again
+  /// (skipped where permissions don't hold, as for root).
+  func sealed(_ dir: URL) throws -> () -> Void {
+    let fm = FileManager.default
+    try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+    let open = { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+    addTeardownBlock { _ = open() }
+    try XCTSkipIf(fm.isWritableFile(atPath: dir.path), "permissions are not enforced here")
+    return { _ = open() }
+  }
 }
 
 final class JSONFileTests: XCTestCase {
@@ -62,12 +64,12 @@ final class JSONFileTests: XCTestCase {
     let file = JSONFile<[String]>(url: dir.appendingPathComponent("doc.json"))
     XCTAssertTrue(file.write(nil), "none there: nothing to remove")
     XCTAssertTrue(file.write(["one"]))
-    let reopen = try sealed(dir, self)
+    let reopen = try sealed(dir)
     XCTAssertTrue(file.write(nil))
     XCTAssertNil(file.read())
     reopen()
     XCTAssertTrue(file.write(["two"]))
-    let shut = try sealed(dir, self)
+    let shut = try sealed(dir)
     try lock(file.url)
     XCTAssertFalse(file.write(nil), "neither removed nor emptied")
     try unlock(file.url)
@@ -125,7 +127,7 @@ final class StoreReloadTests: XCTestCase {
     places.remove(ref)
     XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "nothing kept, nothing written")
     places.set(ref, LocalPlace(position: 120, at: Date(timeIntervalSince1970: 1_800_000_000)))
-    let reopen = try sealed(dir, self)
+    let reopen = try sealed(dir)
     places.remove(ref)
     XCTAssertFalse(places.saved)
     reopen()

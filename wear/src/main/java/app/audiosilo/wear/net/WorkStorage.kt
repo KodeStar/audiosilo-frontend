@@ -91,7 +91,7 @@ internal class WorkRequests(
     }
   }
 
-  /** The first request nothing holds back: a cancellation, else an enqueue with none of its group before it. */
+  /** The first request nothing holds back: a cancellation, else an enqueue with none of its group waiting. */
   private fun next(): Request? =
     pending.firstOrNull { it.cancel && it.group !in heldCancels }
       ?: pending.firstOrNull { r ->

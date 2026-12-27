@@ -263,7 +263,7 @@ extension LocalPlace {
   /// rounded to the millisecond on the wire, so it can read as later than the place set right after
   /// it, which has the speed just chosen (fe#459). Wear's writer cuts the fraction off instead.
   static func newer(_ kept: LocalPlace, _ cut: LocalPlace) -> LocalPlace {
-    Resume.micros(from: kept.at, to: cut.at) > Resume.SAME_MOMENT * 1_000_000 ? cut : kept
+    Resume.micros(from: kept.at, to: cut.at) > Resume.micros(Resume.SAME_MOMENT) ? cut : kept
   }
 
   /// A cut this watch sent, dated on the watch's clock so a later local seek still wins: its own
@@ -369,7 +369,7 @@ enum Resume {
       if let span, abs(span.toPos - row.position) > REMAP_SLACK { return false }
       guard let sent = LocalPlace.fromRow(row, clockSkewMs: clockSkewMs) else { return false }
       guard span != nil else { return sent.at > local.at }
-      return micros(from: local.at, to: sent.at) > SAME_MOMENT * 1_000_000
+      return micros(from: local.at, to: sent.at) > micros(SAME_MOMENT)
     }
     guard let updated = ISOTime.parse(row.updatedAt) else { return false }
     return row.version > (ackVersion ?? 0) && onWatchClock(updated, clockSkewMs) > local.at
@@ -385,14 +385,13 @@ enum Resume {
       if case .listen(let span) = event, span.heardPlace { return span }
       return nil
     }
-    let sameMoment = SAME_MOMENT * 1_000_000
-    guard let last = heard.last, let ended = ISOTime.parse(last.endedAt), micros(from: ended, to: local.at) >= -sameMoment
+    guard let last = heard.last, let ended = ISOTime.parse(last.endedAt), micros(from: ended, to: local.at) >= -micros(SAME_MOMENT)
     else { return false }
     if row.version > 0, last.baseVersion ?? 0 >= row.version { return true }
     guard let cut = row.lastSpan, let cutEnded = ISOTime.parse(cut.endedAt) else { return false }
     return heard.contains { span in
       guard let end = ISOTime.parse(span.endedAt) else { return false }
-      return abs(micros(from: cutEnded, to: end)) < sameMoment && abs(span.toPos - cut.toPos) <= REMAP_SLACK
+      return abs(micros(from: cutEnded, to: end)) < micros(SAME_MOMENT) && abs(span.toPos - cut.toPos) <= REMAP_SLACK
     }
   }
 
@@ -400,8 +399,10 @@ enum Resume {
   /// that carries about 0.1 µs of rounding, so a cut exactly SAME_MOMENT later could otherwise read
   /// as later.
   fileprivate static func micros(from: Date, to: Date) -> Double {
-    (to.timeIntervalSince(from) * 1_000_000).rounded()
+    micros(to.timeIntervalSince(from))
   }
+
+  fileprivate static func micros(_ seconds: TimeInterval) -> Double { (seconds * 1_000_000).rounded() }
 
   /// The phone's `serverFinishWins`: the server's finished row beats a newer place here when the
   /// finish is newer than that place, or at a version this watch never acknowledged (another

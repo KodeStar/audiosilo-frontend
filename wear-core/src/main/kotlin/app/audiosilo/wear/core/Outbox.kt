@@ -116,11 +116,12 @@ class Outbox(
    * waits on `sentPlacesLoaded` first.
    */
   fun recoverListening(account: String, places: PlaceStore, spans: SpanRecorder) {
+    val before = events
     try {
       recoverLocked(account, places, spans)
     } finally {
-      // The recovered span's own append, told with the lock released (`changed`).
-      if (synchronized(lock) { changedInRecovery.also { changedInRecovery = false } }) onChange?.invoke()
+      // The recovered span's own append, told with the lock released (`append`).
+      if (events !== before) onChange?.invoke()
     }
   }
 
@@ -427,18 +428,9 @@ class Outbox(
     // A fresh cut replaced a removal's marker: on disk before the place written after it, so a
     // kill never finds that place with the marker that drops it (`recoverListening`, fe#460).
     if (replaced) sentWriter?.drain()
-    changed()
-  }
-
-  /** A change a launch's recovery made (its lock held), told once the lock is released. */
-  private var changedInRecovery = false
-
-  /**
-   * Tell `onChange`, never with the lock held: its listener takes a lock of its own, and another
-   * thread's change takes the two the other way round (fe#459).
-   */
-  private fun changed() {
-    if (Thread.holdsLock(lock)) changedInRecovery = true else onChange?.invoke()
+    // Never told with the lock held (a launch's recovery, which tells of it after): the listener
+    // takes a lock of its own, and another thread's change takes the two the other way round (fe#459).
+    if (!Thread.holdsLock(lock)) onChange?.invoke()
   }
 
   /** Every event waiting (signing out is blocked while any is). */

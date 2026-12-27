@@ -1518,8 +1518,6 @@ final class OutboxTests: XCTestCase {
     XCTAssertEqual(outbox(dir).events.map(\.id), ["kept"])
   }
 
-  private func sealed(_ dir: URL) throws -> () -> Void { try WatchCoreTests.sealed(dir, self) }
-
   // A damaged outbox that can't be moved aside either stays in the way: the next save must not
   // write over it, and moves it once it can.
   func testAnOutboxThatCantBeMovedAsideIsNeverWrittenOver() throws {
