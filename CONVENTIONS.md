@@ -2470,7 +2470,8 @@ The profile's progress lists and lookups share this overlay (`useAllProgressAll`
 share one storage read. **A saved place has one percent**: those lists come on each book's own
 timeline (`savedTimeline`: the cached chapters' files and total, `useOnSavedTimelines`, never
 asking for them), so Up next, Home's tiles, Downloads and the palette say what the Now card
-says; never divide a row's raw `position` by another length. A screen that reads the chapters
+says; never divide a row's raw `position` by another length. The chapters a launch seeds from a
+download that ends before its book does are no timeline (`isPartChapters`). A screen that reads the chapters
 itself (the Now card, the "Your library is ready" place) holds its figures until they are in, so no
 other percent shows first. A cover tile's own bar (`useSavedProgress`) still reads the row. The Now
 card reads a loaded book on the player's own

@@ -51,6 +51,7 @@ import { entryBytes } from './downloads-view';
 import { engine } from './engine';
 import { type EpisodeWaitEnd, isWaiting, stopWaiting, waitForEpisode } from './episode-ready';
 import {
+  notePartChapters,
   setDownloadEndCheck,
   setDownloadLengthCheck,
   setKeptMetaRefresh,
@@ -2008,8 +2009,11 @@ function seedQueryCache(
 ) {
   const savedAt = Date.parse(manifest.savedAt) || Date.now();
   seedQuery(qk.item(connectionId, libraryId, path), manifest.book, savedAt);
-  if (manifest.chapters)
-    seedQuery(qk.chapters(connectionId, libraryId, path), manifest.chapters, savedAt);
+  const { chapters, endsBefore } = manifest;
+  if (!chapters) return;
+  if (endsBefore && !bookFileSpecs(manifest.book, chapters).some((f) => f.path === endsBefore))
+    notePartChapters(chapters);
+  seedQuery(qk.chapters(connectionId, libraryId, path), chapters, savedAt);
 }
 
 // --- the offline companion (see offline-meta.ts) ----------------------------

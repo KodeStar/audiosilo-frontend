@@ -3,9 +3,11 @@ import { act, renderHook } from '@testing-library/react-native';
 import { queryClient } from '@/api/provider';
 import { qk } from '@/api/query-keys';
 import type { ChaptersResponse } from '@/api/types';
+import { notePartChapters } from '@/downloads/kept-offline';
 import { percentHeard } from '@/lib/progress-view';
 import { notifyQueriesSynchronously } from '@/testing/query-notify';
 
+import { savedTimeline } from './progress-sync';
 import { useOnSavedTimelines } from './use-saved-timelines';
 
 notifyQueriesSynchronously();
@@ -55,6 +57,20 @@ describe('useOnSavedTimelines', () => {
     await setChapters('B', chapters(1020));
     expect(percents(result.current)).toEqual([54, 53]);
     expect(result.current[0]).toBe(first);
+  });
+
+  // A book gained a file after it was downloaded: at launch the cache holds the part's chapters.
+  it("leaves a place alone on a download's part of its book, until the server answers", async () => {
+    const part = chapters(800);
+    notePartChapters(part);
+    await setChapters('A', part);
+    const rows = [row('A', 750)];
+    const { result } = await renderHook(() => useOnSavedTimelines(rows));
+    expect(percents(result.current)).toEqual([75]);
+    // As the Now card counts it.
+    expect(savedTimeline(rows[0], part).total).toBe(1000);
+    await setChapters('A', chapters(1010));
+    expect(percents(result.current)).toEqual([74]);
   });
 
   it("another server's chapters, and another query, change nothing", async () => {

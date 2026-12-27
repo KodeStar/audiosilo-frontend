@@ -4,6 +4,7 @@ import { useMemo, useSyncExternalStore } from 'react';
 import type { SourcedProgress } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
 import type { ChaptersResponse } from '@/api/types';
+import { isPartChapters } from '@/downloads/kept-offline';
 import { contentKey } from '@/lib/content-key';
 
 import { type PlacedProgress, savedTimeline } from './progress-sync';
@@ -19,11 +20,13 @@ let known: ReadonlyMap<string, Timeline> | null = null;
 const listeners = new Set<() => void>();
 let stop: (() => void) | undefined;
 
-/** The timeline a cached query holds, when it is a book's chapters (`qk.chapters`). */
+/** The timeline a cached query holds, when it is a book's chapters (`qk.chapters`). Not those of
+ * a download that ends before its book does: a place in the book counted on that part said 99%
+ * of a book 80% heard. */
 function timelineIn(query: Query): [string, Timeline] | null {
   const [name, cid, libraryId, path] = query.queryKey;
   const data = query.state.data as ChaptersResponse | undefined;
-  if (name !== 'chapters' || !data) return null;
+  if (name !== 'chapters' || !data || isPartChapters(data)) return null;
   const { duration, files } = data;
   return [contentKey(cid as string, libraryId as number, path as string), { duration, files }];
 }
