@@ -85,7 +85,14 @@ import { ApiError } from '@/api/client';
 import { useReachability } from '@/api/reachability';
 import PlayerScreen from '@/app/player';
 import { setConnectionAliases } from '@/lib/connection-id';
-import { pausedAfter, pausePressed, playPressed } from '@/playback/latest-press';
+import {
+  overtaken,
+  pausedAfter,
+  pausePressed,
+  playPressed,
+  rememberStart,
+  startPressed,
+} from '@/playback/latest-press';
 import { rememberPlayerPress, resetTabClaimsForTests } from '@/playback/playing-claim';
 import { useEpisodeFetch } from '@/playback/episode-fetch';
 import { usePlayer } from '@/playback/store';
@@ -254,6 +261,11 @@ describe('the player route', () => {
       expect(mockPlayBook).not.toHaveBeenCalled();
     });
 
+    it('a start of another book (the car): the route starts nothing', async () => {
+      await pressWhileReading(startPressed);
+      expect(mockPlayBook).not.toHaveBeenCalled();
+    });
+
     it('a pause: the start goes on with its press, which the store loads paused', async () => {
       await pressWhileReading(pausePressed);
       expect(mockPlayBook).toHaveBeenCalledTimes(1);
@@ -267,6 +279,15 @@ describe('the player route', () => {
       expect(mockRequestFetch).not.toHaveBeenCalled();
       expect(mockPlayBook).not.toHaveBeenCalled();
     });
+  });
+
+  // The dock opens the loaded book's player while a start of another one is on its way.
+  it('a route that shows the loaded book ends no start', async () => {
+    const other = startPressed();
+    setNowPlaying(THIS_BOOK);
+    routeTo({});
+    await render(<PlayerScreen />);
+    expect(overtaken(other)).toBe(false);
   });
 
   it('starts a book that is not playing at its position, then never jumps there again', async () => {
@@ -297,12 +318,16 @@ describe('the player route', () => {
         activeProfileId: 'me',
       });
       routeTo({});
+      // Its tap is dropped at the gate: a play since (of the other person's book) ends nothing.
+      rememberStart('c:1:Author/Book');
       const r = await render(<PlayerScreen />);
       expect(r.getByTestId('other-person-gate', { includeHiddenElements: true })).toBeTruthy();
       expect(mockPlayBook).not.toHaveBeenCalled();
+      playPressed();
       // The switch: the start the gate held back happens now (no latch recorded it).
       await act(async () => useProfiles.setState({ activeProfileId: 'sam' }));
       expect(mockPlayBook).toHaveBeenCalledTimes(1);
+      expect(overtaken(mockPlayBook.mock.calls[0][10] as number)).toBe(false);
     } finally {
       resetProfilesForTests();
     }

@@ -36,7 +36,11 @@ jest.mock('@/components/library/book-cover', () => ({ BookCover: () => null }));
 
 const mockStart = jest.fn();
 let mockAppState = 'active';
-jest.mock('./start-book', () => ({ startBookInPlace: (t: unknown) => mockStart(t) }));
+let mockUnderWay = false;
+jest.mock('./start-book', () => ({
+  startBookInPlace: (t: unknown) => mockStart(t),
+  startUnderWay: () => mockUnderWay,
+}));
 const mockFinishBook = jest.fn();
 const mockStop = jest.fn();
 jest.mock('@/playback/store', () => {
@@ -397,6 +401,26 @@ describe('EndCredits', () => {
     });
     expect(mockReplace).toHaveBeenCalledWith(playerHref('c1', 1, 'Weir/Project Hail Mary'));
     expect(mockRemove).toHaveBeenCalledWith({ libraryId: 1, path: 'Weir/Project Hail Mary' });
+  });
+
+  // fe#716: a book asked for from the car while the credits count down is still being read.
+  it('a countdown that runs out while another start is on its way starts nothing', async () => {
+    jest.useFakeTimers();
+    useSettings.setState({ autoPlayNext: true });
+    mockUnderWay = true;
+    try {
+      await mount();
+      await act(async () => {
+        jest.advanceTimersByTime(16_000);
+      });
+      expect(mockStart).not.toHaveBeenCalled();
+      expect(mockToast).not.toHaveBeenCalled();
+      // A press is the listener's, and starts it all the same.
+      await fireEvent.press(screen.getByLabelText('Play Project Hail Mary now'));
+      expect(mockStart).toHaveBeenCalledTimes(1);
+    } finally {
+      mockUnderWay = false;
+    }
   });
 
   it('a countdown that runs out in the background starts the book in place, then shows the player on return', async () => {

@@ -3132,7 +3132,13 @@ media GETs only.
   hands it on (`StartHow.press`, `playBook`'s `press`), and `startBookInPlace`, the player route
   and `playBook` ask it after each read. **A play of the loaded book since** (`playedAfter`)
   ends the start: it loads nothing, saves nothing, shows no error, and `startBookInPlace`
-  resolves `false`, so a caller that says why a start failed asks `playedAfter` first. **A pause
+  resolves `false`, so a caller that says why a start failed asks `overtaken` first. **A start of
+  another book since** (`startedAfter`) ends it the same way, whichever reads faster; once both
+  are in `playBook`, the later press that got there has the player (`playerTakenAfter`: one only
+  asked for can still fail its own reads). A start the player makes by itself (the next book
+  after an end, `followPlayingBook`, a fetched episode, a retry) takes no press (`noPress`): it
+  ends no start, a press after it ends it, and the next book and the address move stand back
+  while a start is on its way (`startUnderWay`). **A pause
   since** (`pausedAfter`) wins too: the book loads paused, as one pressed off while it loads
   (`pressDuringStart`), and an episode still to fetch is not fetched. Counted: the store's
   `toggle` and `retry`, a play of the loaded book while it plays already (a chapter row, the
@@ -3148,7 +3154,7 @@ media GETs only.
   which the loaded book plays on. `playBook` clears the loaded book's state as it begins
   (`switchBook`), so a play of that book first gives it back (`leaveLoaded`,
   `takeBackLoaded`): its failed lookup, its pick-up check, its next span's reason, its saves.
-  Add what a start clears there too. A start asked for after another start is not decided here.
+  Add what a start clears there too.
 - **Never navigate while the app is in the background.** `/player` and `/finished` are
   root `fullScreenModal`s and iOS cannot present one from the background (a book that
   ended locked with auto-play on came back to a black screen until a relaunch). Code

@@ -1,7 +1,7 @@
 import * as Network from 'expo-network';
 import { Platform } from 'react-native';
 
-import { startBookInPlace } from '@/components/player/start-book';
+import { startBookInPlace, startUnderWay } from '@/components/player/start-book';
 import { isAway } from '@/lib/app-activity';
 import { sameConnection } from '@/lib/connection-id';
 import {
@@ -17,6 +17,7 @@ import {
 import { sharedStart } from '@/lib/shared-start';
 import { ticker } from '@/lib/ticker';
 import { onForeground } from '@/lib/when-active';
+import { noPress } from '@/playback/latest-press';
 import { type NowPlaying, selectBookPosition, usePlayer } from '@/playback/store';
 import { type Connection, useSession } from '@/stores/session';
 
@@ -298,7 +299,8 @@ export function followPlayingBook(): void {
   if (restarting) return;
   const player = usePlayer.getState();
   const np = player.nowPlaying;
-  if (!np || player.loadingBook) return;
+  // Nor beside a start on its way, whose book takes over.
+  if (!np || player.loadingBook || startUnderWay()) return;
   const { state } = player.snapshot;
   if (state !== 'playing' && state !== 'loading') return;
   const url = addressToFollow(np);
@@ -311,6 +313,7 @@ export function followPlayingBook(): void {
   startBookInPlace(
     { connectionId: np.connectionId, libraryId: np.libraryId, path: np.path },
     { position, speed: player.rate },
+    { press: noPress() },
   )
     .catch((err) => console.warn('[address] could not move the playing book', err))
     .finally(() => {

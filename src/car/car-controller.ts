@@ -1187,7 +1187,7 @@ export async function handleCarPlayRequest(id: string): Promise<void> {
     started = await startBookInPlace(ref, {}, { wanted, superseded });
     if (!started && wanted()) {
       console.warn(
-        "[car] the book can't start here (no connection, another person's, or the loaded book was played since)",
+        "[car] the book can't start here (no connection, another person's, or another press since won)",
       );
     }
   } catch (err) {

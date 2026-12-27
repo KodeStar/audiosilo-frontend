@@ -66,7 +66,7 @@ function fetchOf(of: UpNextBook, phase: PendingEpisodeFetch['phase']): PendingEp
 describe('advanceTo', () => {
   it('starts the next book in place, then takes it off Up next', async () => {
     queryClient.setQueryData(qk.queue('c1'), [entry('Other/Queued'), entry('Series/Book 1')]);
-    await expect(advanceTo(next)).resolves.toBe(true);
+    await expect(advanceTo(next, 0)).resolves.toBe(true);
     expect(mockStart).toHaveBeenCalledWith(next);
     await new Promise((r) => setTimeout(r, 0));
     expect(mockRemove.mock.calls).toEqual([['c1', { libraryId: 1, path: 'Other/Queued' }]]);
@@ -75,12 +75,12 @@ describe('advanceTo', () => {
   it('leaves Up next alone when the book does not start', async () => {
     queryClient.setQueryData(qk.queue('c1'), [entry('Other/Queued'), entry('Series/Book 1')]);
     mockStart.mockResolvedValueOnce(false);
-    await expect(advanceTo(next)).resolves.toBe(false);
+    await expect(advanceTo(next, 0)).resolves.toBe(false);
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     const failure = new Error('offline');
     mockStart.mockRejectedValueOnce(failure);
     const onError = jest.fn();
-    await expect(advanceTo(next, onError)).resolves.toBe(false);
+    await expect(advanceTo(next, 0, onError)).resolves.toBe(false);
     // The caller is told why, for its toast.
     expect(onError).toHaveBeenCalledWith(failure);
     warn.mockRestore();
@@ -100,7 +100,7 @@ describe('advanceTo', () => {
       useEpisodeFetch.setState({ pending: fetchOf(episode, 'probing') });
       return true;
     });
-    await expect(advanceTo(episode)).resolves.toBe(true);
+    await expect(advanceTo(episode, 0)).resolves.toBe(true);
     await new Promise((r) => setTimeout(r, 0));
     expect(mockRemove).not.toHaveBeenCalled();
     // The fetch fails: it is still the head of Up next.
@@ -115,7 +115,7 @@ describe('advanceTo', () => {
     useEpisodeFetch.setState({
       pending: fetchOf({ ...next, path: 'Shows/Daily/Ep 1' }, 'waiting'),
     });
-    await expect(advanceTo(next)).resolves.toBe(true);
+    await expect(advanceTo(next, 0)).resolves.toBe(true);
     await new Promise((r) => setTimeout(r, 0));
     expect(mockRemove.mock.calls).toEqual([['c1', { libraryId: 1, path: 'Other/Queued' }]]);
   });

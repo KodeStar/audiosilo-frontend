@@ -1,4 +1,6 @@
 import {
+  noPress,
+  overtaken,
   pausedAfter,
   pausePressed,
   pauseReported,
@@ -7,6 +9,7 @@ import {
   playPressed,
   playReported,
   rememberStart,
+  startedAfter,
   startPressed,
   takeStart,
 } from './latest-press';
@@ -48,6 +51,14 @@ describe('the last press wins (fe#716)', () => {
     expect(ends(start)).toBe('plays');
   });
 
+  it('a start ends the ones before it, and a start that is no press ends none', () => {
+    const first = startPressed();
+    const own = noPress();
+    expect([overtaken(first), overtaken(own)]).toEqual([false, false]);
+    const second = startPressed();
+    expect([first, own, second].map(startedAfter)).toEqual([true, true, false]);
+  });
+
   describe('an engine that only reports', () => {
     it('a play of a book paused before the start is a press', () => {
       pauseReported();
@@ -76,15 +87,15 @@ describe('the last press wins (fe#716)', () => {
     it('is dated at the press, not once the route is on screen', () => {
       rememberStart('c:1:Q');
       playPressed();
-      expect(ends(takeStart('c:1:Q'))).toBe('gives way');
+      expect(ends(takeStart('c:1:Q')!)).toBe('gives way');
       // Taken once: the route opened again is a new press.
-      expect(ends(takeStart('c:1:Q'))).toBe('plays');
+      expect(takeStart('c:1:Q')).toBeUndefined();
     });
 
-    it('is dated now for a book nothing pressed (a link)', () => {
+    it('knows no press for a book nothing pressed (a link), and drops the other one', () => {
       rememberStart('c:1:Q');
-      playPressed();
-      expect(ends(takeStart('c:1:Other'))).toBe('plays');
+      expect(takeStart('c:1:Other')).toBeUndefined();
+      expect(takeStart('c:1:Q')).toBeUndefined();
     });
   });
 });

@@ -30,8 +30,9 @@ export const useAutoPlayHold = create<{ key: string | null }>(() => ({ key: null
  * finished, whether or not the next one starts (`startBookEndWatch`, the credits). Showing the player is the caller's
  * choice (`navigateWhenActive`).
  *
- * `press`: the listener's press, taken by a caller that tells of a start that failed: one the
- * loaded book's play ended is no failure (`playedAfter`).
+ * `press`: the listener's press (Play now), or `noPress` for a next book that plays by itself. A
+ * caller that tells of a start that failed asks `overtaken` with it first: one the listener
+ * pressed over is no failure.
  *
  * An episode its server still has to fetch is handed to the fetch (`startBookInPlace`):
  * it is on its way but not playing yet, so it stays next on Up next. The fetch's own start
@@ -40,8 +41,8 @@ export const useAutoPlayHold = create<{ key: string | null }>(() => ({ key: null
  */
 export async function advanceTo(
   next: UpNextBook,
+  press: StartPress,
   onError?: (err: unknown) => void,
-  press?: StartPress,
 ): Promise<boolean> {
   try {
     if (!(await startBookInPlace(next, {}, { press }))) return false;

@@ -26,7 +26,7 @@ import { useOpen } from '@/lib/open';
 import { bookTitle } from '@/lib/paths';
 import { useNow } from '@/lib/use-now';
 import { cn } from '@/lib/utils';
-import { playedAfter, startPressed, type StartPress } from '@/playback/latest-press';
+import { overtaken, startPressed, type StartPress } from '@/playback/latest-press';
 import { loadInitialProgress } from '@/playback/progress-sync';
 import { spanRecovered } from '@/playback/span-recovery';
 import { usePlayer } from '@/playback/store';
@@ -95,14 +95,14 @@ export async function resumeWithOverlap(
 
 /** `resumeWithOverlap`, then a phone opens the full player over the book's page, as
  * every Home start does. Rejects when the book could not start; nothing happens when the
- * loaded book was played meanwhile (`playedAfter`). */
+ * listener pressed something else meanwhile (`overtaken`). */
 function useResumeWithOverlap() {
   const phone = useLayout() === 'phone';
   const { openBook, openPlayer } = useOpen();
   return async (at: BookAt, saved: SavedPlace) => {
     const press = startPressed();
     const started = await resumeWithOverlap(at, saved, press);
-    if (!started && playedAfter(press)) return;
+    if (!started && overtaken(press)) return;
     if (!started) throw new Error('connection gone');
     if (phone) {
       openBook(at.connectionId, at.libraryId, at.path);

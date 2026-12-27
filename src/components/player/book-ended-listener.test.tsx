@@ -44,7 +44,11 @@ jest.mock('@/playback/up-next-sources', () => ({
   }),
 }));
 const mockStart = jest.fn();
-jest.mock('./start-book', () => ({ startBookInPlace: (t: unknown) => mockStart(t) }));
+let mockUnderWay = false;
+jest.mock('./start-book', () => ({
+  startBookInPlace: (t: unknown) => mockStart(t),
+  startUnderWay: () => mockUnderWay,
+}));
 const mockFinishBook = jest.fn();
 let mockPaused = false;
 jest.mock('@/playback/store', () => {
@@ -241,6 +245,20 @@ describe('the end-of-book flow', () => {
     await becomeActive();
     expect(mockPush).not.toHaveBeenCalled();
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  // fe#716: the listener asked for another book just before this one ended.
+  it('starts nothing in the background while a start of the listener is on its way', async () => {
+    appState = 'background';
+    mockUnderWay = true;
+    try {
+      await playThenEnd();
+      await waitFor(() => expect(mockResolve).toHaveBeenCalled());
+      await act(async () => {});
+      expect(mockStart).not.toHaveBeenCalled();
+    } finally {
+      mockUnderWay = false;
+    }
   });
 
   it('finishes a book already ended when the watch starts (the activity came back)', async () => {

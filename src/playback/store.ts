@@ -95,14 +95,18 @@ import {
   withdrawFinish,
 } from './listening-outbox';
 import {
+  noPress,
   onPlayPressed,
+  overtaken,
   pausedAfter,
   pausePressed,
   pauseReported,
   playedAfter,
+  playerTakenAfter,
   playPressed,
   playReported,
   startPressed,
+  startReached,
   type StartPress,
 } from './latest-press';
 import {
@@ -2601,6 +2605,9 @@ async function reloadLeftBook(ref: ContentRef): Promise<void> {
       undefined,
       undefined,
       () => false,
+      undefined,
+      undefined,
+      noPress(),
     );
 }
 
@@ -5344,6 +5351,11 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // Only the person listening's books (Phase 8, `mayActFor`): every way a book starts
     // comes through here, so none can save to another person's account.
     if (!mayActFor(connectionId)) return;
+    // Its place among the listener's presses (`latest-press.ts`): over already when the loaded
+    // book was played, or another start asked for, after it.
+    const press = pressedStart ?? startPressed();
+    if (overtaken(press)) return;
+    startReached();
     // Asked again after each await that could outlast a switch of person (`switchProfile`
     // stops only a book that is already `nowPlaying`): a start still looking up its place
     // must not load, play or save someone else's book once they have gone.
@@ -5352,9 +5364,6 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     startsInFlight++;
     // Listen from the press, even on a first start whose service and book are still loading.
     const askedAt = pressedAt ?? bookPlayPressed(connectionId);
-    // Its place among the listener's presses (`latest-press.ts`).
-    const press = pressedStart ?? startPressed();
-    if (playedAfter(press)) return;
     // Until its play attempt, a play of the loaded book ends this start (`playedAfter`).
     let lookingUp = true;
     // Whether this start put its book in the engine, at its place (`swapDue`).
@@ -5397,11 +5406,11 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       // player, so this one loads nothing over it (the car takes the engine's book back). Called
       // off with the player still its own (its wait ran out), it goes on to load, paused
       // (below): the previous book's saves and span already ended above. The listener's own
-      // presses since do the same: a play of the loaded book ends this start, and a pause
-      // leaves it to a start made after it, if any.
+      // presses since do the same: a play of the loaded book, and a later start that got here.
       const replaced = () =>
         playedAfter(press) ||
-        (((!!wanted && !wanted()) || pausedAfter(press)) && lastPlayRequest !== request) ||
+        playerTakenAfter(press) ||
+        (!!wanted && !wanted() && lastPlayRequest !== request) ||
         !!superseded?.();
       // Marked finished while it started (`leaveFinishedBook`): it loads nothing, and the
       // engine is left with nothing (the previous book's place and span ended above), so the
@@ -5897,6 +5906,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
           undefined,
           undefined,
           askedAt,
+          // The play press told of above, else none (the sleep timer's shake).
+          noPress(),
         )
         .catch((err: unknown) => console.warn('[player] could not start playback', err));
       return;
@@ -7158,6 +7169,7 @@ async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<bool
   if (!api || !bookSource) return false;
   const ref = bookRefOf(np);
   const due = playOnDue();
+  const press = noPress();
   const before = usePlayer.getState().snapshot;
   usePlayer.setState({ snapshot: { ...before, state: 'loading' } });
   const served = await serverChaptersOf(ref, api, evenMarkedDown);
@@ -7201,6 +7213,7 @@ async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<bool
       undefined,
       undefined,
       askedAt,
+      press,
     )
     .catch((err: unknown) => console.warn('[player] could not play on past the download', err));
   return true;

@@ -85,8 +85,8 @@ jest.mock('@/api/connection-clients', () => ({
 /* eslint-disable import/first */
 import { qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
-import { startBookInPlace } from '@/components/player/start-book';
-import { playedOnByItself, playPressed } from './latest-press';
+import { startBookInPlace, startUnderWay } from '@/components/player/start-book';
+import { noPress, playedOnByItself, playPressed, startPressed } from './latest-press';
 import { bookPlayPressed } from './playing-claim';
 import { onPickedUpAgain, usePlayer } from './store';
 /* eslint-enable import/first */
@@ -442,4 +442,97 @@ describe('the loaded book given back', () => {
     expect(mockSvc.load).toHaveBeenCalledTimes(1);
     expect(mockSvc.load.mock.calls[0].slice(1, 3)).toEqual([0, 700]);
   });
+});
+
+describe('two starts, the first one slow', () => {
+  type Via = 'app' | 'car' | 'route';
+  const start = (via: Via, path: string): Promise<unknown> => {
+    if (via === 'app') return startBookInPlace(at(path));
+    // The player route hands the store its book itself.
+    if (via === 'route') return store().playBook('c1', 2, book(path));
+    return startBookInPlace(at(path), {}, { wanted: () => true, superseded: () => false });
+  };
+  const from = ['app', 'car', 'route'] as const;
+  const cases = (['item', 'place'] as const).flatMap((held) =>
+    from
+      .filter((q) => held === 'place' || q !== 'route')
+      .flatMap((q) => from.map((r) => [held, q, r] as const)),
+  );
+  it.each(cases)('its %s: Q from the %s, then R from the %s: R stays', async (held, q, r) => {
+    await loadP();
+    let answer!: () => void;
+    const wait = (value: unknown) =>
+      new Promise((resolve) => {
+        answer = () => resolve(value);
+      });
+    if (held === 'item') mockItem.mockImplementationOnce(() => wait(book('Q')));
+    else mockPlace.mockImplementationOnce(() => wait({ kind: 'empty' }));
+    const first = start(q, 'Q');
+    await flush();
+    await start(r, 'R');
+    expect(loaded()).toBe('R');
+    answer();
+    const ended = await first;
+    if (q !== 'route') expect(ended).toBe(false);
+    expect(loaded()).toBe('R');
+    expect(mockSvc.load).toHaveBeenCalledTimes(1);
+    expect(store().snapshot.state).toBe('playing');
+  });
+
+  it('says nothing of the first one when it fails after the second', async () => {
+    await loadP();
+    const q = await startQ('item');
+    await startBookInPlace(at('R'));
+    q.answer(new Error('offline'));
+    await expect(q.start).resolves.toBe(false);
+  });
+
+  it('ends one its caller was still reading for, leaving the later one alone', async () => {
+    await loadP();
+    const earlier = startPressed();
+    const q = await startQ('item');
+    await expect(startBookInPlace(at('R'), {}, { press: earlier })).resolves.toBe(false);
+    q.answer();
+    await expect(q.start).resolves.toBe(true);
+    expect(loaded()).toBe('Q');
+  });
+
+  it("a start of the player's own never ends the listener's", async () => {
+    await loadP();
+    const q = await startQ('item');
+    expect(startUnderWay()).toBe(true);
+    await startBookInPlace(at('N'), {}, { press: noPress() });
+    expect(loaded()).toBe('N');
+    q.answer();
+    await expect(q.start).resolves.toBe(true);
+    expect(loaded()).toBe('Q');
+    expect(startUnderWay()).toBe(false);
+  });
+});
+
+it('a start over before it reached the store leaves none counted as on its way', async () => {
+  await loadP();
+  const press = startPressed();
+  await store().toggle();
+  await store().playBook(
+    'c1',
+    2,
+    book('Q'),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    press,
+  );
+  expect(loaded()).toBe('P');
+  // A play asked for outside the app is still followed (`playAskedFromOutside`): with a start
+  // counted for good, a book in error never was again.
+  Platform.OS = 'android';
+  report('error');
+  mockEngine.playAsked?.();
+  report('loading');
+  expect(store().snapshot.state).toBe('loading');
 });

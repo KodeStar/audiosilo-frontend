@@ -21,7 +21,7 @@ import {
   pollDelay,
   REFUSAL_CODES,
 } from './episode-fetch-rules';
-import { playedAfter, startPressed } from './latest-press';
+import { noPress, overtaken } from './latest-press';
 import { bookPlayPressed, newerTabPlay } from './playing-claim';
 
 /**
@@ -450,13 +450,13 @@ async function start(r: Run, client: NonNullable<ReturnType<typeof resolveClient
     markEpisodeOnServer(queryClient, cid, libraryId, book.episode.show_path, path, book);
   }
   // The asking start's check goes on with it (the store asks it again before it plays).
-  const press = startPressed();
+  const press = noPress();
   const how = { fetched: true, wanted: r.wanted, askedAt: r.askedAt, press };
   const started = await startBookInPlace(target, opts, how).catch(() => false);
   if (run !== r) return;
-  // Called off since (the start refused it), or the loaded book played on as it started: over,
-  // quietly, as nothing failed.
-  if (started || calledOff(r) || playedAfter(press)) {
+  // Called off since (the start refused it), or the listener pressed something else as it
+  // started: over, quietly, as nothing failed.
+  if (started || calledOff(r) || overtaken(press)) {
     cancelEpisodeFetch();
   } else {
     patch(r, { phase: 'failed', code: null });

@@ -17,8 +17,10 @@ jest.mock('@/playback/store', () => {
       s.nowPlaying ? s.snapshot.position : 0,
   };
 });
+let mockUnderWay = false;
 jest.mock('@/components/player/start-book', () => ({
   startBookInPlace: jest.fn(async () => true),
+  startUnderWay: () => mockUnderWay,
 }));
 type MockNetwork = { type?: string; isConnected?: boolean };
 let mockNetworkListener: ((state: MockNetwork) => void) | null = null;
@@ -68,6 +70,7 @@ import { checkReachability, noteSuccess, onReconnect, useReachability } from '@/
 import { probeServerId } from '@/api/server-id-probe';
 import { SERVER_STARTING } from '@/api/types';
 import { startBookInPlace } from '@/components/player/start-book';
+import { noPress } from '@/playback/latest-press';
 import { PROBE_STARTING } from '@/lib/server-address';
 import { usePlayer } from '@/playback/store';
 /* eslint-enable import/first */
@@ -936,7 +939,26 @@ describe('the playing book', () => {
     expect(startBookInPlace).toHaveBeenCalledWith(
       { connectionId: 'srv-a', libraryId: 1, path: 'Book' },
       { position: 754, speed: 1.4 },
+      // No press of the listener's: it ends no start of theirs (fe#716).
+      { press: noPress() },
     );
+  });
+
+  it('leaves the playing book alone while a start of another one is on its way', () => {
+    mockUnderWay = true;
+    try {
+      load(playing(AWAY));
+      useAddressRoute.setState({ picks: { 'srv-a': HOME } });
+      followPlayingBook();
+      expect(startBookInPlace).not.toHaveBeenCalled();
+    } finally {
+      mockUnderWay = false;
+    }
+    // Moved at the next report, once that start came to nothing.
+    load(playing(AWAY), 'playing', 755);
+    expect(startBookInPlace).not.toHaveBeenCalled();
+    followPlayingBook();
+    expect(startBookInPlace).toHaveBeenCalledTimes(1);
   });
 
   it('leaves a book on the address in use alone', () => {

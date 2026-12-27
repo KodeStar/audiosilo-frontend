@@ -67,7 +67,7 @@ jest.mock('@/components/library/use-book-community', () => ({
 }));
 
 /* eslint-disable import/first */
-import { playedAfter, playPressed } from '@/playback/latest-press';
+import { overtaken, playPressed, startPressed } from '@/playback/latest-press';
 import { SPAN_RECOVERY_WAIT_MS } from '@/playback/span-recovery';
 import { colors } from '@/theme/tokens';
 
@@ -190,18 +190,22 @@ describe('PreviouslyOnCard', () => {
     );
   });
 
-  // fe#716: the loaded book is played while the resume reads its place: no player opens, no error.
-  it('opens and says nothing when the loaded book was played meanwhile', async () => {
+  // fe#716, fe#659: the listener presses something else while the resume reads its place: no
+  // player opens, no error.
+  it.each([
+    ['the loaded book was played', playPressed],
+    ['another book was started', startPressed],
+  ])('opens and says nothing when %s meanwhile', async (what, press) => {
     let finish!: (v: unknown) => void;
     mockLookup.mockReturnValue(new Promise((r) => (finish = r)));
     mockStart.mockResolvedValue(false);
-    const other = { ...at, path: 'Sanderson/Overtaken' };
+    const other = { ...at, path: `Sanderson/Overtaken/${what}` };
     await render(<PreviouslyOnCard at={other} saved={{ ...saved, path: other.path }} />);
     mockPush.mockClear();
     await fireEvent.press(screen.getByText('Resume, with 30 seconds of overlap'));
-    playPressed();
+    press();
     await act(async () => finish({ kind: 'empty' }));
-    expect(playedAfter((mockStart.mock.calls[0][2] as { press: number }).press)).toBe(true);
+    expect(overtaken((mockStart.mock.calls[0][2] as { press: number }).press)).toBe(true);
     expect(mockPush).not.toHaveBeenCalled();
     expect(mockToast).not.toHaveBeenCalled();
   });

@@ -7,6 +7,7 @@ import type { BookRef } from '@/api/types';
 import { finishedHref } from '@/lib/paths';
 import { sharedStart } from '@/lib/shared-start';
 import { whenActive } from '@/lib/when-active';
+import { noPress } from '@/playback/latest-press';
 import { useSleepTimer } from '@/playback/sleep-timer';
 import {
   type FinishedBook,
@@ -22,6 +23,7 @@ import { useSettings } from '@/stores/settings';
 
 import { advanceTo, useAutoPlayHold } from './end-of-book';
 import { dropFromQueue } from './queue-drop';
+import { startUnderWay } from './start-book';
 
 /** The route on screen, as `BookEndedRoute` last saw it; null while no root layout is
  * mounted (a car-only session: Android's headless task, a CarPlay-first launch). */
@@ -205,7 +207,8 @@ async function playNextInPlace(info: FinishedBook, queueOnly = false): Promise<b
   const { next } = await resolveUpNext(upNextSources(client, info.connectionId), info, {
     queueOnly,
   });
-  return !!next && (await advanceTo(next));
+  // A start the listener asked for meanwhile is what plays next.
+  return !!next && !startUnderWay() && (await advanceTo(next, noPress()));
 }
 
 /** Navigate to the end-credits screen: replace the full player (the credits page takes

@@ -551,29 +551,31 @@ describe('startBookInPlace', () => {
     answer({ rel_path: target.path });
     await expect(first).resolves.toBe(true);
     await elsewhere;
-    expect(mockPlayBook).toHaveBeenCalledTimes(2);
+    // The last tap's place is the one it starts from.
+    expect(mockPlayBook.mock.calls.map((c) => c[4])).toEqual([60]);
     // Settled: a tap afterwards starts it again.
     await startBookInPlace(target);
-    expect(mockPlayBook).toHaveBeenCalledTimes(3);
+    expect(mockPlayBook).toHaveBeenCalledTimes(2);
   });
 
   it('starts a book again when another book was started after it: the last tap wins', async () => {
     let answer: (v: unknown) => void = () => undefined;
     mockItem.mockImplementationOnce(() => new Promise((r) => (answer = r)));
     const first = startBookInPlace(target);
-    // Story B, then A again while A's first start is still on its way: B's start would
-    // take the player over A's, so joining that one would drop the last tap.
+    // Story B, then A again while A's first start is still on its way: B's tap ended that one,
+    // so joining it would drop the last tap.
     const other = startBookInPlace({ ...target, path: 'Other/Story' });
     const again = startBookInPlace(target);
     expect(again).not.toBe(first);
     await asked(mockItem);
     answer({ rel_path: target.path });
     await Promise.all([first, other, again]);
-    // A, B, then A again: three starts (A's twice), never two.
-    expect(mockPlayBook).toHaveBeenCalledTimes(3);
+    // Only the last of the three loads anything, and the first ends as that one does.
+    expect(mockPlayBook).toHaveBeenCalledTimes(1);
+    await expect(Promise.all([first, other, again])).resolves.toEqual([true, false, true]);
     // Settled: the replaced start left no entry behind; a tap now is a fresh start.
     await startBookInPlace(target);
-    expect(mockPlayBook).toHaveBeenCalledTimes(4);
+    expect(mockPlayBook).toHaveBeenCalledTimes(2);
   });
 
   // fe#716: the paused start would load over the book started after the pause.

@@ -8,21 +8,24 @@
  * - a play of the loaded book after the start (`playedAfter`): the start does nothing more. It
  *   loads nothing, moves no place and shows no error.
  * - a pause after the start (`pausedAfter`): silence wins. The start's book loads, paused.
+ * - a start of any book after the start (`startedAfter`): the later one has the player, however
+ *   slow the first one's reads were.
  *
  * Only what the listener asked for counts. A play the player makes by itself (the audio focus
  * back after a call, the sleep timer's shake) is no press: it ends a pause of the same kind
  * (`playedOnByItself`) and calls no start off. Another app taking Android's audio for good can't
- * be told from a headset's pause, and holds the start paused as one. A start that reached its load is past this: a
- * press then is that start's own (the store's `pressDuringStart`). A counter, not a clock: two
+ * be told from a headset's pause, and holds the start paused as one. Nor is a start the player
+ * makes by itself a press (`noPress`: the next book after an end, an address change, a retry): a
+ * press after it wins over it, and it ends no other. A start that reached its load is past this:
+ * a press then is that start's own (the store's `pressDuringStart`). A counter, not a clock: two
  * presses in the same millisecond, or a clock set back, keep their order.
- *
- * A start pressed after another start is not decided here (`startBookInPlace`'s `latest`, the
- * store's `lastPlayRequest`).
  */
 export type StartPress = number;
 
 let presses = 0;
 let lastStart: StartPress = 0;
+/** The latest start pressed when one last reached the store (`startReached`). */
+let reachedStart: StartPress = 0;
 let lastPlay = 0;
 let lastPause = 0;
 /** The last pause was read off an engine that can't say who paused it (`pauseReported`). */
@@ -36,6 +39,9 @@ export function startPressed(): StartPress {
   return lastStart;
 }
 
+/** The place among the presses of a start the listener did not ask for now. */
+export const noPress = (): StartPress => presses;
+
 // A phone's press opens the player route, which starts the book once it is on screen: another
 // press can come in between.
 let opening: { key: string; press: StartPress } | null = null;
@@ -45,11 +51,12 @@ export function rememberStart(key: string): void {
   opening = { key, press: startPressed() };
 }
 
-/** The press that opened the player route for `key`, else (a link) now. */
-export function takeStart(key: string): StartPress {
+/** The press that opened the player route for `key`, taken once. Undefined for a route no press
+ * opened (a link), and one of another book is dropped. */
+export function takeStart(key: string): StartPress | undefined {
   const asked = opening;
   opening = null;
-  return asked?.key === key ? asked.press : startPressed();
+  return asked?.key === key ? asked.press : undefined;
 }
 
 /** The listener played the loaded book, or asked for it while it plays (the car's tap on it, a
@@ -87,6 +94,23 @@ export function playReported(): void {
 
 /** Whether the listener played the loaded book after `press`. */
 export const playedAfter = (press: StartPress): boolean => lastPlay > press;
+
+/** Whether the listener asked for another start after `press`. */
+export const startedAfter = (press: StartPress): boolean => lastStart > press;
+
+/** Whether a start pressed at `press` is over: the listener played the loaded book, or asked for
+ * another start, after it. */
+export const overtaken = (press: StartPress): boolean => playedAfter(press) || startedAfter(press);
+
+/** A start not overtaken reached the store (`playBook`): it takes the player from those pressed
+ * before it that are still reading there (`playerTakenAfter`). */
+export function startReached(): void {
+  reachedStart = lastStart;
+}
+
+/** Whether a start pressed after `press` has reached the store. One only asked for ends nothing
+ * there: its own reads can still fail. */
+export const playerTakenAfter = (press: StartPress): boolean => reachedStart > press;
 
 /** Whether the listener paused after `press`, with nothing played on since. */
 export const pausedAfter = (press: StartPress): boolean => lastPause > press;
