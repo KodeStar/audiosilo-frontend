@@ -244,7 +244,6 @@ describe('NowCard', () => {
     expect(screen.getByRole('button', { name: 'Resume chapter 2' })).toBeTruthy();
   });
 
-  // fe#267: beside the chip a one-word chapter name broke mid-word at Android's 2.0.
   // fe#716's follow-up: "55%" showed until the chapters said 54%.
   it('holds its figures until the chapters they count on are read, but not for long', async () => {
     jest.useFakeTimers();
@@ -272,6 +271,7 @@ describe('NowCard', () => {
     }
   });
 
+  // fe#267: beside the chip a one-word chapter name broke mid-word at Android's 2.0.
   it('stacks the chapter chip over its name under large text', async () => {
     await render(<NowCard at={at} playable saved={saved} />);
     expect(String(screen.getByTestId('now-card-chapter').props.className)).toContain('flex-row');

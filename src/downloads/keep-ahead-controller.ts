@@ -262,10 +262,8 @@ export const startKeepAhead = sharedStart(runKeepAheadController);
 function runKeepAheadController(): () => void {
   const { schedule, watch, stop } = planLoop(runKeepAhead);
 
-  const restate = () =>
-    void restateKeepAhead().catch((err) => console.warn('[downloads] keep-ahead status', err));
   const replan = () => {
-    restate();
+    void restateKeepAhead().catch((err) => console.warn('[downloads] keep-ahead status', err));
     schedule();
   };
 
@@ -297,13 +295,14 @@ function runKeepAheadController(): () => void {
   const keepingAhead = () => useSettings.getState().keepAhead > 0;
   watchInputs(keepingAhead());
   const unsubs = [
-    watch(settingsSignature, (fn) =>
-      useSettings.subscribe((s, prev) => {
-        if (s.keepAhead !== prev.keepAhead) watchInputs(s.keepAhead > 0);
-        if (s.keepAhead !== prev.keepAhead || s.autoDownloadNext !== prev.autoDownloadNext)
-          restate();
-        fn();
-      }),
+    watch(
+      settingsSignature,
+      (fn) =>
+        useSettings.subscribe((s, prev) => {
+          if (s.keepAhead !== prev.keepAhead) watchInputs(s.keepAhead > 0);
+          fn();
+        }),
+      replan,
     ),
     () => watchInputs(false),
   ];

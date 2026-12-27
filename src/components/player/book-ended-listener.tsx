@@ -154,8 +154,10 @@ function handleBookEnded(info: FinishedBook, held: boolean): void {
   // the app is back in the foreground. So they do after an end under the sleep timer (the
   // listener is asleep, and the next book would play to nobody all night) or a pause. With
   // no root layout mounted (a car-only session) it goes the same way, and the credits wait
-  // until there is one.
-  if (AppState.currentState !== 'active' || route === null) {
+  // until there is one. In the foreground they wait too when another book was tapped as this
+  // one ended: it is what shows, and they open only once its start came to nothing.
+  const away = AppState.currentState !== 'active' || route === null;
+  if (away || startUnderWay()) {
     // Now, not when the deferred credits open: they may never (something else is loaded
     // on return, or iOS ends the suspended app overnight), and the book is finished
     // whether or not the next one starts.
@@ -164,37 +166,24 @@ function handleBookEnded(info: FinishedBook, held: boolean): void {
     // credits are as stale as the book itself.
     waitingCredits = info;
     void (async () => {
-      if (!held && useSettings.getState().autoPlayNext && (await playNextInPlace(info))) return;
-      openWaitingCredits(info);
+      if (away && !held && useSettings.getState().autoPlayNext && (await playNextInPlace(info)))
+        return;
+      whenActive(() =>
+        whenRouted(() => {
+          // Something else started meanwhile (the lock screen, a widget, the car), or is on
+          // its way: the credits would talk over it.
+          unlessStarted(() => {
+            if (waitingCredits !== info) return;
+            waitingCredits = null;
+            goToFinished(info, route);
+          });
+        }),
+      );
     })();
     return;
   }
 
-  // In the foreground, but another book was tapped as this one ended: it is what shows, and
-  // the credits open only once its start came to nothing.
-  if (startUnderWay()) {
-    void dropFromQueue(info.connectionId, [finished]);
-    waitingCredits = info;
-    openWaitingCredits(info);
-    return;
-  }
-
   goToFinished(info, route);
-}
-
-/** The credits of the book in `waitingCredits`, once they have a screen to open over. */
-function openWaitingCredits(info: FinishedBook): void {
-  whenActive(() =>
-    whenRouted(() => {
-      // Something else started meanwhile (the lock screen, a widget, the car), or is on
-      // its way: the credits would talk over it.
-      unlessStarted(() => {
-        if (waitingCredits !== info) return;
-        waitingCredits = null;
-        goToFinished(info, route);
-      });
-    }),
-  );
 }
 
 /**

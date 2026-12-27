@@ -29,7 +29,7 @@ import { useIsDownloaded } from '@/downloads/store';
 import { backOrHome } from '@/lib/back-or-home';
 import { sameConnection } from '@/lib/connection-id';
 import { contentKey } from '@/lib/content-key';
-import { bookTitle, idParam, segmentsToPath } from '@/lib/paths';
+import { bookTitle, idParam, NO_PLAYER_PARAMS, segmentsToPath } from '@/lib/paths';
 import { quietly } from '@/lib/quietly';
 import { useRouteParams } from '@/lib/route-params';
 import { usePageTitle } from '@/lib/use-page-title';
@@ -162,28 +162,18 @@ export default function PlayerScreen() {
       overAnother: !shown && player.nowPlaying !== null,
     };
   }, [cid, libraryId, path, routeNamesBook, gated]);
-  // Closed before its book was read: nothing starts.
-  const mountedRef = useRef(false);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
+  // Closed before its book was read: nothing starts. Later, the store has the start.
+  useEffect(
+    () => () => {
       pressRef.current?.start?.end(false);
-    };
-  }, []);
+      pressRef.current = null;
+    },
+    [],
+  );
   // The route's book won't start while another one is loaded: it is that one's player from here
   // on, so the same link opened again is a new start (fe#729).
   const showLoaded = useCallback(() => {
-    if (!mountedRef.current) return;
-    navigation.setParams({
-      connection: undefined,
-      libraryId: undefined,
-      path: undefined,
-      position: undefined,
-      track: undefined,
-      file: undefined,
-      filePos: undefined,
-    });
+    navigation.setParams(NO_PLAYER_PARAMS);
   }, [navigation]);
   // Closing the player takes its "Bookmark added" toast along (fe#197 PLAYER-13).
   useEffect(() => dismissBookmarkToast, []);
@@ -240,8 +230,9 @@ export default function PlayerScreen() {
     // route param here made the guard never match for some paths, re-invoking
     // playBook every render (hammering getProgress + restarting playback).
     const asked = pressRef.current;
+    if (!asked) return;
     if (routePlaying) {
-      asked?.start?.end(true);
+      asked.start?.end(true);
       startedKeyRef.current = key; // this target is handled; don't auto-start it again
       if (jumpedKeyRef.current === jumpKey) return; // this jump is already done
       jumpedKeyRef.current = jumpKey;
@@ -254,14 +245,14 @@ export default function PlayerScreen() {
     // matches. A new target (different key) falls through and starts.
     if (startedKeyRef.current === key) {
       // One handed on to the store ends once that has its answer.
-      asked?.start?.end(false);
+      asked.start?.end(false);
       return;
     }
     // An episode not on its server: wait for the server's flags before choosing a start,
     // so it never streams a file that isn't there yet. They may never come (its server is
     // gone): the end of the loaded book doesn't wait for that.
     if (!onDevice && isAbsentEpisode(book) && podcastFetch === undefined) {
-      const timer = setTimeout(() => asked?.start?.end(false), ROUTE_START_WAIT_MS);
+      const timer = setTimeout(() => asked.start?.end(false), ROUTE_START_WAIT_MS);
       return () => clearTimeout(timer);
     }
     startedKeyRef.current = key;
@@ -271,8 +262,8 @@ export default function PlayerScreen() {
     const here = contentKey(cid, libraryId, book.rel_path);
     // A start that ended without its book: once the press that won over it has come to its end,
     // with nothing loaded, there is nothing to wait for; else the player is that book's.
-    const start = asked?.start;
-    if (asked) asked.start = null;
+    const { start, press } = asked;
+    asked.start = null;
     const endedWithout = () => {
       const isHere = selectIsLoaded({ connectionId: cid, libraryId, path: book.rel_path });
       start?.end(isHere(usePlayer.getState()));
@@ -283,15 +274,14 @@ export default function PlayerScreen() {
         else if (!isHere(player)) showLoaded();
       });
     };
-    const press = asked?.press;
-    if (press !== undefined && overtaken(press)) {
+    if (overtaken(press)) {
       void endedWithout();
       return;
     }
     const startAt = hasPos ? posParam : undefined;
     if (!onDevice && needsEpisodeFetch(book, podcastFetch)) {
       // Nothing to load paused, and it would sound once ready.
-      if (press !== undefined && pausedAfter(press)) {
+      if (pausedAfter(press)) {
         void endedWithout();
         return;
       }
@@ -303,7 +293,7 @@ export default function PlayerScreen() {
           ...(filePlace ? { file: filePlace } : {}),
           track: hasTrack ? trackParam : undefined,
         },
-        { askedAt: asked?.askedAt },
+        { askedAt: asked.askedAt },
       );
       start?.end(true);
       return;
@@ -326,7 +316,7 @@ export default function PlayerScreen() {
         undefined,
         undefined,
         undefined,
-        asked?.askedAt,
+        asked.askedAt,
         press,
       )
       .then(() => dropStartedBook(cid, libraryId, book.rel_path, path))

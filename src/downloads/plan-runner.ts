@@ -282,13 +282,17 @@ export function planLoop(plan: (active: () => boolean) => Promise<void>) {
       void run();
     }, SETTLE_MS);
   }
-  const watch = (signature: () => string, subscribe: (fn: () => void) => () => void) => {
+  const watch = (
+    signature: () => string,
+    subscribe: (fn: () => void) => () => void,
+    changed: () => void = schedule,
+  ) => {
     let last = signature();
     return subscribe(() => {
       const next = signature();
       if (next === last) return;
       last = next;
-      schedule();
+      changed();
     });
   };
   const stop = () => {
