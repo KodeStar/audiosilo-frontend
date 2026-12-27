@@ -3117,6 +3117,23 @@ describe('podcast episodes', () => {
         expect(isDeclined('c1', 2, 'Show/Monday.mp3')).toBe(false);
         expect(tuesday()?.status).toBe('downloaded');
       });
+
+      it('drops one whose stream answers 503 while its item can’t be read', async () => {
+        mockEngine.downloadFile.mockImplementation(async (...a: unknown[]) => {
+          if (a[4] !== 'stream:2:Show/Monday.mp3') return 'local';
+          mockFetchQuery.mockRejectedValue(new Error('busy'));
+          throw new Error('Download failed (503)');
+        });
+        await useDownloads
+          .getState()
+          .download('c1', 2, episode('Show/Monday.mp3'), chapters, 'episodes');
+        await settle();
+        // A server that is down: planned again once it answers, not left as a failure that is
+        // never retried. The lists keep what they say.
+        expect(entry()).toBeUndefined();
+        expect(isDeclined('c1', 2, 'Show/Monday.mp3')).toBe(false);
+        expect(mockMarkEpisodeGone).not.toHaveBeenCalled();
+      });
     });
 
     it('leaves one the listener asked for while it was being checked', async () => {
