@@ -3,7 +3,9 @@ package expo.modules.audiosiloplayer
 import android.view.KeyEvent
 import expo.modules.audiosiloplayer.TrackKeys.Press
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TrackKeysTest {
@@ -22,6 +24,15 @@ class TrackKeysTest {
     for (code in keys.keys) {
       assertNull(TrackKeys.press(code, fromCar = true, drawn = false))
       assertNull(TrackKeys.press(code, fromCar = false, drawn = true))
+    }
+  }
+
+  @Test fun onlyBluetoothsCommandsAreHeadphones() {
+    for (name in listOf("com.android.bluetooth", "com.google.android.bluetooth")) {
+      assertTrue(name, TrackKeys.fromHeadphones(name))
+    }
+    for (name in listOf("com.android.systemui", "com.google.android.projection.gearhead", "app.audiosilo", null)) {
+      assertFalse("$name", TrackKeys.fromHeadphones(name))
     }
   }
 

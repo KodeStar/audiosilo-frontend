@@ -472,6 +472,9 @@ class AudiosiloPlayerService : MediaLibraryService() {
       return !PlayerBridge.isAppController(c)
     }
 
+    override fun isHeadphoneRequest(): Boolean =
+      TrackKeys.fromHeadphones(mediaSession?.controllerForCurrentRequest?.packageName)
+
     override fun onRemoteMove() {
       val (fileIndex, position) = currentFilePosition() ?: return
       PlayerBridge.sink?.remoteMove(fileIndex, position, loadedBook(), loadedTag())

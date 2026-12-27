@@ -2760,17 +2760,20 @@ media GETs only.
   - **iOS** (`AudioEngine.trackKey`, the pure rule in `TrackKeys.swift`): the car is told by
     the audio route (`.carAudio`, CarPlay), since its buttons and its wheel send the same
     command as headphones; a car on plain Bluetooth can't be told apart and follows the choice.
-  - **Android**: only a KEY follows the choice, at one door, `LibraryCallback.onMediaButtonEvent`
+  - **Android**: a KEY follows the choice, at one door, `LibraryCallback.onMediaButtonEvent`
     (`TrackKeys.press` says which keys; `AudiobookPlayer.trackKey` skips, also in a book of one
     item and the last chapter, where Media3 drops a next key). A transport COMMAND steps by
     chapter: System UI's drawn previous / next (they sit beside the two skip buttons), Android
-    Auto, the app. Below Android 13 the drawn buttons send keys too, told by the session uri in
+    Auto, the app; not an LE Audio headset's (below). Below Android 13 the drawn buttons send keys too, told by the session uri in
     Media3's own intents (`intent.data`). A headset's double tap of play/pause follows the
     choice: Media3 turns it into a next, which arrives as the same controller as System UI's, so
     `playPauseKeyInProgress` marks it while that key's message runs. Where there is no next item
     Media3 drops the double tap, whatever the choice. Classic Bluetooth (AVRCP) and wired
-    headsets send keys; **LE Audio** ones (the media control service in Android's Bluetooth)
-    send transport commands, so theirs step by chapter.
+    headsets send keys; **LE Audio** ones (the media control service in Android's Bluetooth) send
+    transport commands, told by the controller's package (`TrackKeys.fromHeadphones`), so they
+    follow the choice too (`AudiobookPlayer.commandSkips`). Where Media3 has no next item, or the
+    book is one item, it drops them like the double tap. Read in AOSP and Media3, not tried on a
+    device.
   - **Web**: `nexttrack` / `previoustrack` in `mediaSession` go through `onTrackKey` to the
     store, which skips or steps with the app's own `skipSeconds` / `stepSegment`
     (`runTrackKey`, `src/playback/track-keys.ts`).

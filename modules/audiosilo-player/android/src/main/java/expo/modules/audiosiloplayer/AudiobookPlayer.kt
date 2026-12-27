@@ -14,6 +14,9 @@ interface AudiobookPlayerHooks {
    * (`MediaSession.getControllerForCurrentRequest`, see [AudiosiloPlayerService]). */
   fun isRemoteRequest(): Boolean
 
+  /** True when the Player call in progress is a press on headphones ([TrackKeys.fromHeadphones]). */
+  fun isHeadphoneRequest(): Boolean = false
+
   /** A remote seek/skip/chapter jump just landed (the player's position is already the new one). */
   fun onRemoteMove()
 
@@ -38,10 +41,10 @@ interface AudiobookPlayerHooks {
  *  - **Configurable skips**: [seekBack]/[seekForward] seek by the live [PlayerConfig]
  *    intervals instead of ExoPlayer's build-time increments, so the lock-screen skip
  *    buttons (and any other controller) honor the Settings value.
- *  - **Next / previous track KEYS** from headphones or a keyboard skip by those intervals too,
+ *  - **Next / previous track** from headphones or a keyboard skip by those intervals too,
  *    unless the listener chose chapters (fe#247, [PlayerConfig.trackKeysSkip], [trackKey]). A
- *    transport command (the buttons System UI draws, the car, the app) always steps by chapter:
- *    [seekToNext] and its kin, but for a headset's double tap ([playPauseKeyInProgress]).
+ *    transport command (the buttons System UI draws, the car, the app) always steps by chapter,
+ *    but for the ones that are a press on headphones ([commandSkips]).
  *  - **Remote moves**: every seek entry point reports, once it landed, a move that a
  *    controller OTHER than the app asked for ([AudiobookPlayerHooks.onRemoteMove]), so JS can
  *    lower its resume floor for a lock-screen scrub. Not reported: the app's own seeks, the
@@ -162,10 +165,9 @@ class AudiobookPlayer(
   override fun seekTo(mediaItemIndex: Int, positionMs: Long) = move { super.seekTo(mediaItemIndex, positionMs) }
   override fun seekToDefaultPosition() = move { super.seekToDefaultPosition() }
   override fun seekToDefaultPosition(mediaItemIndex: Int) = move { super.seekToDefaultPosition(mediaItemIndex) }
-  override fun seekToPrevious() = move { super.seekToPrevious() }
+  override fun seekToPrevious() = if (commandSkips()) seekBack() else move { super.seekToPrevious() }
   override fun seekToPreviousMediaItem() = move { super.seekToPreviousMediaItem() }
-  override fun seekToNext() =
-    if (playPauseKeyInProgress && PlayerConfig.trackKeysSkip) seekForward() else move { super.seekToNext() }
+  override fun seekToNext() = if (commandSkips()) seekForward() else move { super.seekToNext() }
   override fun seekToNextMediaItem() = move { super.seekToNextMediaItem() }
 
   /**
@@ -174,6 +176,11 @@ class AudiobookPlayer(
    * and as the same controller as System UI's drawn button, so only this tells them apart.
    */
   var playPauseKeyInProgress = false
+
+  /** Whether the next / previous command in progress skips: a headset's double tap or an LE Audio
+   * headset's own command, while that is the listener's choice. */
+  private fun commandSkips(): Boolean =
+    PlayerConfig.trackKeysSkip && (playPauseKeyInProgress || hooks.isHeadphoneRequest())
 
   /**
    * A next ([forward]) or previous track KEY from headphones or a keyboard, taken before Media3

@@ -186,9 +186,10 @@ class AudiobookPlayerTest {
   // ---- Next / previous track (fe#247) ----------------------------------------------------
 
   /** Who sends the command: anyone but the app by default. */
-  private class Sender(val remote: Boolean = true) : AudiobookPlayerHooks {
+  private class Sender(val remote: Boolean = true, val headphones: Boolean = false) : AudiobookPlayerHooks {
     var moves = 0
     override fun isRemoteRequest() = remote
+    override fun isHeadphoneRequest() = headphones
     override fun onRemoteMove() {
       moves++
     }
@@ -217,6 +218,19 @@ class AudiobookPlayerTest {
         engine.calls,
       )
       assertEquals(4, systemUi.moves)
+    }
+  }
+
+  @Test fun anLeAudioHeadsetsCommandsFollowTheChoice() {
+    for ((skip, expected) in listOf(true to skips, false to listOf("seekToNext", "seekToPrevious"))) {
+      configure(trackKeysSkip = skip)
+      val engine = Engine().apply { items = 3 }
+      val headset = Sender(headphones = true)
+      val player = AudiobookPlayer(engine.player, headset)
+      player.seekToNext()
+      player.seekToPrevious()
+      assertEquals(expected, engine.calls)
+      assertEquals(2, headset.moves)
     }
   }
 

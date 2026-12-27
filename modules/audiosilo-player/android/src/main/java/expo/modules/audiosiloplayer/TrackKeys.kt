@@ -18,4 +18,16 @@ internal object TrackKeys {
     keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_HEADSETHOOK -> Press.PLAY_PAUSE
     else -> null
   }
+
+  /**
+   * Whether a transport command from [controllerPackage] is a press on headphones: an LE Audio
+   * headset's next / previous reach us as commands from Android's Bluetooth (its media control
+   * service calls `skipToNext`), not as keys. Classic Bluetooth sends keys.
+   */
+  fun fromHeadphones(controllerPackage: String?): Boolean = controllerPackage in BLUETOOTH_PACKAGES
+
+  private val BLUETOOTH_PACKAGES = setOf(
+    "com.android.bluetooth", // AOSP
+    "com.google.android.bluetooth", // Google's Bluetooth module (Pixels)
+  )
 }
