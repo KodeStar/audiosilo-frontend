@@ -167,9 +167,9 @@ function handleBookEnded(info: FinishedBook, held: boolean): void {
         whenRouted(() => {
           if (waitingCredits !== info) return;
           waitingCredits = null;
-          // Something else started meanwhile (the lock screen, a widget, the car): the
-          // credits would talk over it.
-          if (usePlayer.getState().nowPlaying) return;
+          // Something else started meanwhile (the lock screen, a widget, the car), or is on
+          // its way: the credits would talk over it.
+          if (usePlayer.getState().nowPlaying || startUnderWay()) return;
           goToFinished(info, route);
         }),
       );
@@ -191,7 +191,8 @@ function endEpisode(info: FinishedBook, finished: BookRef, held: boolean): void 
   void (async () => {
     if (!held && useSettings.getState().autoPlayNext && (await playNextInPlace(info, true))) return;
     whenActive(() => {
-      if (usePlayer.getState().nowPlaying || route !== '/player') return;
+      // Left open for a start on its way (Up next's Play over the full player), which it shows.
+      if (usePlayer.getState().nowPlaying || startUnderWay() || route !== '/player') return;
       const nav = rootRouter ?? router;
       if (nav.canGoBack()) nav.back();
     });

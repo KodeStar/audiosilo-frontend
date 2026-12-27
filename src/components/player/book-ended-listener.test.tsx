@@ -476,6 +476,25 @@ describe('the end-of-book flow, a podcast episode', () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
+  // fe#716: Up next's Play over the full player, just before the episode ended.
+  it('leaves the full player open for a start of the listener on its way', async () => {
+    mockFinishBook.mockImplementation(() => {
+      setPlayer({ nowPlaying: null });
+      return { ...FINISHED, episode: true };
+    });
+    mockPathname = '/player';
+    mockUnderWay = true;
+    try {
+      await playThenEnd();
+      await waitFor(() => expect(mockResolve).toHaveBeenCalled());
+      await act(async () => {});
+      expect(mockStart).not.toHaveBeenCalled();
+      expect(mockBack).not.toHaveBeenCalled();
+    } finally {
+      mockUnderWay = false;
+    }
+  });
+
   it('plays nothing on with auto-play off, or under the sleep timer', async () => {
     useSettings.setState({ autoPlayNext: false });
     await playThenEnd();
