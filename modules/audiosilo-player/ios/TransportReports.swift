@@ -1,9 +1,8 @@
 // What the engine sends when AVQueuePlayer runs out of items (fe#510), and where a remote skip
 // lands. Pure, so the host self-check covers it (SelfCheck/run.sh).
 enum TransportReports {
-  /// A remote skip rebuilt on an item not ready yet (`AudioEngine.seek`): no further than the
-  /// file's end (`length`, when known), whichever file it is (fe#510, fe#543), as Android's
-  /// `SkipPlace` clamps in the last item. Never before the file's start.
+  /// Where a remote seek inside a file lands: no further than the file's end (`length`, when
+  /// known), whichever file it is (fe#510, fe#543), and never before its start.
   static func remoteSkipTarget(_ seconds: Double, length: Double) -> Double {
     let target = max(0, seconds)
     return length.isFinite && length > 0 ? min(length, target) : target
@@ -31,7 +30,7 @@ enum TransportReports {
       i -= 1
       at += before
     }
-    while at >= 0, i < last {
+    while i < last {
       let here = length(i)
       guard here > 0, at >= here else { break }
       at -= here

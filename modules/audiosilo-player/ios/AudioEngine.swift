@@ -104,12 +104,10 @@ final class AudioEngine: NSObject {
   private(set) var nowPlayingClip: Int?
   /// Only the latest seek may publish a landing.
   private var seekGeneration = 0
-  /// A remote seek in the loaded item is out (`seek(to:remote:)`): the progress timer and a
-  /// natural file change wait for its landing, which tells the move first.
-  private var remoteMovePending = false
-  /// Where that seek goes (its file, the seconds in it): the player can still read the place
-  /// before it, and a second quick skip counts on from here.
-  private var remoteSeekTarget = ClipTarget(fileIndex: 0, position: 0)
+  /// Where a remote seek in the loaded item goes while it is out (`seek(to:remote:)`): the
+  /// player can still read the place before it (`currentPosition`). The progress timer and a
+  /// natural file change wait for its landing, which tells the move first. nil = none is out.
+  private var remoteSeekTarget: ClipTarget?
   private var queueEndReported = false
   /// The file JS was last told the engine is in (`onProgress`, `onTrackChange`,
   /// `onRemoteMove`). A remote seek still held back can have left it (`seek(to:)`).
@@ -251,7 +249,7 @@ final class AudioEngine: NSObject {
     queueEndReported = false
     wantsPlay = false
     seekGeneration += 1
-    remoteMovePending = false
+    remoteSeekTarget = nil
     startObs?.invalidate()
     startObs = nil
     player.pause()
@@ -404,7 +402,7 @@ final class AudioEngine: NSObject {
     // Reclaim the audio session so we're the active Now Playing app when (re)starting
     // - another app may have taken it since we last played.
     try? AVAudioSession.sharedInstance().setActive(true)
-    if !remoteMovePending, pendingSeek == 0, autoRewindMax > 0, let p = pausedAt, let item = player.currentItem {
+    if remoteSeekTarget == nil, pendingSeek == 0, autoRewindMax > 0, let p = pausedAt, let item = player.currentItem {
       let elapsed = Date().timeIntervalSince(p)
       let rewind = min(autoRewindMax, elapsed)
       if rewind > 0.5 {
@@ -454,23 +452,22 @@ final class AudioEngine: NSObject {
       landed?()
       return
     }
-    // The displayed file can lag a remote move, and currentIndex can lag the item KVO.
-    // An older caller that supplied no index meant the last published file.
-    let playing = queued.first(where: { $0.item === item })?.index ?? currentIndex
+    // The displayed file can lag a remote move. An older caller that supplied no index meant
+    // the last published file.
+    let playing = playingIndex
     let targetFile = fileIndex ?? publishedIndex
     if !remote, targetFile != playing {
       skip(to: targetFile, position: seconds)
       landed?()
       return
     }
+    // A remote seek lands inside the file, last or not (`remoteSkipTarget`).
+    let target = remote
+      ? TransportReports.remoteSkipTarget(seconds, length: duration(of: item, index: playing))
+      : seconds
     // AVPlayer can drop a seek on an unready item, or a pending start seek can overwrite it.
     // Rebuild at the new target so readiness and completion belong to this move.
     if pendingSeek > 0 || item.status == .unknown {
-      // A remote skip lands inside the file, last or not (`remoteSkipTarget`), at that item's
-      // length: `currentIndex` can still name the file before it (its KVO hop).
-      let target = remote
-        ? TransportReports.remoteSkipTarget(seconds, length: duration(of: item, index: playing))
-        : seconds
       skip(to: playing, position: target, remote: remote)
       landed?()
       return
@@ -478,10 +475,8 @@ final class AudioEngine: NSObject {
     seekGeneration += 1
     let generation = seekGeneration
     let fromIndex = currentIndex
-    remoteMovePending = remote
-    remoteSeekTarget = ClipTarget(
-      fileIndex: playing,
-      position: TransportReports.remoteSkipTarget(seconds, length: duration(of: item, index: playing)))
+    remoteSeekTarget = remote ? ClipTarget(fileIndex: playing, position: target) : nil
+    // Unclamped: a seek past the last file's end ends the book.
     player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 1000)) { [weak self] finished in
       onMain {
         defer { landed?() }
@@ -492,7 +487,7 @@ final class AudioEngine: NSObject {
           if self.player.currentItem == nil { self.reportQueueEnd() }
           return
         }
-        self.remoteMovePending = false
+        self.remoteSeekTarget = nil
         self.publishPlace(remote: remote && finished, fileChanged: self.currentIndex != fromIndex)
         self.updateNowPlayingInfo()
       }
@@ -502,13 +497,10 @@ final class AudioEngine: NSObject {
   /// The skip forward / back commands: always a remote move, one even into another file
   /// (`TransportReports.skipPlace`). A file's length is the item's own reading, else the load's.
   private func remoteSeek(by delta: Double) {
-    guard let item = player.currentItem else { return }
-    // `currentIndex` can still name the file before the item (its KVO hop).
-    let playing = queued.first(where: { $0.item === item })?.index ?? currentIndex
-    let landing = remoteMovePending && remoteSeekTarget.fileIndex == playing
+    guard player.currentItem != nil else { return }
+    let playing = playingIndex
     let to = TransportReports.skipPlace(
-      index: playing, position: landing ? remoteSeekTarget.position : currentPosition(), by: delta,
-      count: tracks.count,
+      index: playing, position: currentPosition(), by: delta, count: tracks.count,
       length: { i in self.duration(of: self.queued.first(where: { $0.index == i })?.item, index: i) })
     if to.fileIndex == playing {
       seek(to: to.position, remote: true)
@@ -566,7 +558,7 @@ final class AudioEngine: NSObject {
     startObs = nil
     pendingSeek = 0
     wantsPlay = false
-    remoteMovePending = false
+    remoteSeekTarget = nil
     player.pause()
     player.removeAllItems()
     queued.removeAll()
@@ -594,10 +586,11 @@ final class AudioEngine: NSObject {
     return tracks[safe: index]?.duration ?? 0
   }
 
-  /// Where the current file is, or is about to be: the deferred start seek's target while it
-  /// is still pending (the fresh item reads 0 until it lands).
+  /// Where the current file is, or is about to be: the target of a seek still out, the deferred
+  /// start seek (the fresh item reads 0 until it lands) or a remote one.
   func currentPosition() -> Double {
     if pendingSeek > 0 { return pendingSeek }
+    if let target = remoteSeekTarget, target.fileIndex == playingIndex { return target.position }
     let t = player.currentTime().seconds
     return t.isFinite ? t : 0
   }
@@ -619,6 +612,12 @@ final class AudioEngine: NSObject {
     if remote { reportRemoteMove() }
     if fileChanged { sendTrackChange() }
     sendProgress()
+  }
+
+  /// The file the player is in. `currentIndex` can still name the one before it (its KVO hop).
+  private var playingIndex: Int {
+    guard let item = player.currentItem else { return currentIndex }
+    return queued.first(where: { $0.item === item })?.index ?? currentIndex
   }
 
   /// Read the file from the queue that owns the player's current time.
@@ -668,8 +667,8 @@ final class AudioEngine: NSObject {
       send("onState", ["state": "ended"])
       return
     }
-    let remote = remoteMovePending
-    remoteMovePending = false
+    let remote = remoteSeekTarget != nil
+    remoteSeekTarget = nil
     currentIndex = last.index
     publishedIndex = last.index
     TransportReports.queueEnded(remoteSeek: remote, index: last.index,
@@ -726,7 +725,7 @@ final class AudioEngine: NSObject {
             // A natural file advance: never a remote move.
             self.currentIndex = match.index
             self.updateNowPlayingInfo()
-            if !self.remoteMovePending { self.sendTrackChange() }
+            if self.remoteSeekTarget == nil { self.sendTrackChange() }
           }
         } else if p.currentItem == nil && !self.tracks.isEmpty {
           self.reportQueueEnd()
@@ -743,16 +742,14 @@ final class AudioEngine: NSObject {
       // applied. Emitting that 0 would clobber the saved position in JS - which made
       // a retry after a failed reload resume the book from the start.
       guard let self = self,
-            !self.remoteMovePending, self.pendingSeek == 0,
+            self.remoteSeekTarget == nil, self.pendingSeek == 0,
             let item = self.player.currentItem,
             item.status == .readyToPlay else { return }
       // The player is already on the next file, and the hop to main that names it
       // (`observePlayer`) has not run yet: this tick would tell the new file's place and
       // length under the old file's index (`sendProgress`). The file change is told first; the
       // next tick is the new file's.
-      if let playing = self.queued.first(where: { $0.item === item }), playing.index != self.currentIndex {
-        return
-      }
+      if self.playingIndex != self.currentIndex { return }
       self.sendProgress()
       self.updateNowPlayingElapsed(self.currentPosition())
     }

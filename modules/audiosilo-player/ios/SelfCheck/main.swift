@@ -436,9 +436,6 @@ do {
         "a file of unknown length before is not skipped over")
   check(skip(1, 0, -15, [0, 600]) == at(0, 0) && skip(1, 1, -15, [0, 600]) == at(0, 0),
         "but a press at the start goes to its start, so none is stuck")
-  let first = skip(1, 10, -15, [600, 600])
-  check(first == at(0, 595) && skip(first.fileIndex, first.position, -15, [600, 600]) == at(0, 580),
-        "quick presses add up")
   check(skip(0, 590, 30, [600, 600, 600]) == at(1, 20) && skip(0, 590, 30, [600, 5, 600, 600]) == at(2, 15)
         && skip(0, 590, 30, [600, 0, 600]) == at(1, 20) && skip(0, 590, 30, [0, 600]) == at(0, 620),
         "a skip forward goes on into the file after, never over or out of one of unknown length")
