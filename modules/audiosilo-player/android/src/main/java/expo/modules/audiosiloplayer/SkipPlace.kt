@@ -4,8 +4,10 @@ package expo.modules.audiosiloplayer
  * Where a skip that JS never sees lands (headphones, the lock screen's and the car's skip
  * buttons): [AudiobookPlayer.seekBack] and [AudiobookPlayer.seekForward]. Each item is one chapter
  * or one file, so a skip held to the item it began in stuck at its start: headphones' previous
- * could never leave a chapter (fe#247). The app's own skip crosses files by the same rule
- * (`skipPlace` in `book-queue.ts`; iOS: `TransportReports.skipPlace`). Pure Kotlin.
+ * could never leave a chapter (fe#247). iOS has the same rule by file
+ * (`TransportReports.skipPlace`). The app's own skip (`skipPlace` in `book-queue.ts`) crosses
+ * files too, but has neither the step from an item's start nor the last item's rule below. Pure
+ * Kotlin.
  */
 internal object SkipPlace {
   /** This near an item's start a press back leaves it even when the length before is unknown. */
@@ -28,7 +30,7 @@ internal object SkipPlace {
       i--
       at += before
     }
-    while (at >= 0 && i < last) {
+    while (i < last) {
       val length = lengthMs(i) ?: break
       if (at < length) break
       at -= length

@@ -1,6 +1,7 @@
 package expo.modules.audiosiloplayer
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -100,5 +101,16 @@ class TimelineMapTest {
     // A file too long to clip plays whole among another file's clips ([ClipBudget]).
     val mixed = TimelineMap(listOf(TimelineMap.Entry(0, 0.0, 0.0, 900.0, false), clip(1, 0.0, 0.0, 1800.0)))
     assertEquals(TimelineMap.Sample(0, 5.0, 600.0), mixed.sample(0, 5_000L, 600_000L))
+  }
+
+  @Test fun anItemsLengthIsItsClipsElseTheRestOfItsFile() {
+    fun length(start: Double, end: Double, file: Double, clip: Boolean = true) =
+      TimelineMap.Entry(0, start, end, file, clip).lengthMs
+    assertEquals(90_000L, length(10.0, 100.0, 0.0))
+    assertEquals("to the file's end", 50_000L, length(100.0, 0.0, 150.0))
+    assertNull("of a file of unknown length", length(100.0, 0.0, 0.0))
+    assertEquals("a whole file", 150_000L, length(0.0, 0.0, 150.0, clip = false))
+    assertNull(length(0.0, 0.0, 0.0, clip = false))
+    assertEquals("a marker past the file's end", 0L, length(200.0, 0.0, 150.0))
   }
 }

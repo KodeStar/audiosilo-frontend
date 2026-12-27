@@ -1,7 +1,6 @@
 package expo.modules.audiosiloplayer
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 /** Where headphones' and the lock screen's skips land across chapters and files (fe#247). */
@@ -53,16 +52,5 @@ class SkipPlaceTest {
     assertEquals("a last chapter shorter than the rest of the skip", 1 to 0.0, skip(0, 590.0, 30, 600, 10))
     assertEquals("to its very end", 1 to 0.0, skip(0, 590.0, 30, 600, 20))
     assertEquals("of unknown length", 1 to 0.0, skip(0, 590.0, 30, 600, null))
-  }
-
-  @Test fun anItemsLengthIsItsClipsElseTheRestOfItsFile() {
-    fun length(start: Double, end: Double, file: Double, clip: Boolean = true) =
-      TimelineMap.Entry(0, start, end, file, clip).lengthMs
-    assertEquals(90_000L, length(10.0, 100.0, 0.0))
-    assertEquals("to the file's end", 50_000L, length(100.0, 0.0, 150.0))
-    assertNull("of a file of unknown length", length(100.0, 0.0, 0.0))
-    assertEquals("a whole file", 150_000L, length(0.0, 0.0, 150.0, clip = false))
-    assertNull(length(0.0, 0.0, 0.0, clip = false))
-    assertEquals("a marker past the file's end", 0L, length(200.0, 0.0, 150.0))
   }
 }

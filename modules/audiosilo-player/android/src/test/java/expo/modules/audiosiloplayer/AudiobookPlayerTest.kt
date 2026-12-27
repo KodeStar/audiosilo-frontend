@@ -24,7 +24,8 @@ class AudiobookPlayerTest {
     var items = 1
     var item = 0
     var positionMs = 100_000L
-    var timeline: Timeline = Timeline.EMPTY
+    /** The lengths the engine has read (null = none yet). */
+    var timeline: Timeline? = null
     val calls = ArrayList<String>()
     var queue = listOf(MediaItem.Builder().setMediaId("old").build())
 
@@ -51,7 +52,7 @@ class AudiobookPlayerTest {
         "setPlaylistMetadata" -> Unit
         "getCurrentMediaItemIndex" -> item
         "getCurrentPosition" -> positionMs
-        "getCurrentTimeline" -> timeline
+        "getCurrentTimeline" -> timeline ?: Lengths(*arrayOfNulls(items))
         "seekTo" -> {
           // As ExoPlayer does, the new place reads back at once.
           if (args!!.size == 2) item = args[0] as Int
@@ -294,7 +295,6 @@ class AudiobookPlayerTest {
 
   /** The third of four chapters, 3 s in. A play or a pause would show in its calls. */
   private fun inChapterThree() = Engine().apply {
-    queue = List(4) { MediaItem.Builder().setMediaId("$it").build() }
     items = 4
     item = 2
     positionMs = 3_000L

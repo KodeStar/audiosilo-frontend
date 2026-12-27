@@ -169,9 +169,8 @@ class AudiobookPlayer(
   /** An item's length: the engine's own reading once it has opened the item, else what the item
    * says ([TimelineMap.Entry.lengthMs]). */
   private fun itemLengthMs(index: Int): Long? {
-    val timeline = currentTimeline
-    val measured = if (index < timeline.windowCount) timeline.getWindow(index, Timeline.Window()).durationMs else C.TIME_UNSET
-    return if (measured != C.TIME_UNSET) measured else entryOf(getMediaItemAt(index))?.lengthMs
+    val window = currentTimeline.getWindow(index, Timeline.Window())
+    return if (window.durationMs != C.TIME_UNSET) window.durationMs else entryOf(window.mediaItem)?.lengthMs
   }
 
   // Every seek entry point a controller can reach. ExoPlayer implements the compound ones
