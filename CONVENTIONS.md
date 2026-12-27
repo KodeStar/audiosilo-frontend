@@ -7056,16 +7056,17 @@ Route-driven side effects (search reset on leaving the Search tab, browse scroll
   beside its transport (`dockLockBox`: absolutely placed in the room the centred transport leaves in
   the middle column, so `dockLayout`'s widths don't know it; none below 800). While it is on, what
   moves the place shows one hint toast and moves nothing, on every player surface: both seek bars,
-  the timeline, the skip and chapter buttons, the companion's chapter list. The rule is in that file
-  only: a button that moves the place is a `SeekPressable`, a slider spreads
-  `useSeekLock()(name)` (`useSliderControl` then previews and commits nothing). **A new control
-  that moves the player's place must use one of the two.** Locked, a control is announced as
-  disabled with ", locked" in its name, but is never really `disabled`, which would swallow the
-  press and its hint; on the web the attribute is set on the element (react-native-web turns
-  `aria-disabled` on a button into `disabled`). Live meanwhile: play, speed, sleep, volume, the Undo
-  chip, a jump to a bookmark or note, the book page's own chapter list, the web's keys (`ownsArrows`
-  gives them back the arrows over a locked slider), the lock screen, headphones and the car. Kids
-  mode's player has no padlock and ignores the lock.
+  the timeline, the skip and chapter buttons, the companion's chapter list and a tapped sentence in
+  its Text tab. The rule is in that file only: a button that moves the place is a `SeekPressable`, a
+  slider spreads `useSeekLock()(name)` (`useSliderControl` then previews and commits nothing), and a
+  move with neither goes through `useSeekMove`. **A new control that moves the player's place must
+  use one of the three.** Locked, a control is announced as disabled with ", locked" in its name,
+  but is never really `disabled`, which would swallow the press and its hint; on the web the
+  attribute is set on the element (react-native-web turns `aria-disabled` on a button into
+  `disabled`). Live meanwhile: play, speed, sleep,
+  volume, the Undo chip, a jump to a bookmark or note, the book page's own chapter list, the
+  full-screen reader, the web's keys (`ownsArrows` gives them back the arrows over a locked slider),
+  the lock screen, headphones and the car. Kids mode's player has no padlock and ignores the lock.
 - **Full player** (`src/app/player.tsx` thin, `src/components/player/player-view.tsx`, pieces in
   `player-parts.tsx`, rules in `player-view-model.ts`): laid out by its MEASURED width (`playerLayout`).
   The cover washed into the background (`CoverWash` from the item's `cover_color`, else a neutral),

@@ -23,6 +23,11 @@ jest.mock('@/reader/narration', () => ({
     onSeek: mockSeek,
   }),
 }));
+const mockToast = jest.fn((_: { title: string }) => 1);
+jest.mock('@/components/ui/toast', () => ({
+  toast: (o: { title: string }) => mockToast(o),
+  dismissToast: jest.fn(),
+}));
 // The Make offer (its own tests): what it was given.
 jest.mock('@/components/bridge/make-readalong', () => ({
   MakeReadalongOffer: ({
@@ -78,6 +83,7 @@ jest.mock('@/reader/reader-host', () => {
 
 /* eslint-disable import/first */
 import { FOLLOW_PILL_ROOM } from '@/reader/page-edge';
+import { useSettings } from '@/stores/settings';
 
 import { TextPanel } from './text-panel';
 /* eslint-enable import/first */
@@ -142,6 +148,7 @@ describe('TextPanel', () => {
     mockNarrating = true;
     mockSignedOut = undefined;
     mockReaderTheme = 'follow';
+    useSettings.setState({ seekLocked: false });
   });
 
   it("draws the book in the reader's page colours on this device (fe#246)", async () => {
@@ -162,6 +169,18 @@ describe('TextPanel', () => {
       followNarration: true,
     });
     expect(host().onSeek).toBe(mockSeek);
+  });
+
+  it('moves nothing on a tapped sentence while the seek controls are locked, and says why', async () => {
+    useSettings.setState({ seekLocked: true });
+    await mount();
+    host().onSeek!(30);
+    expect(mockSeek).not.toHaveBeenCalled();
+    expect(mockToast).toHaveBeenCalledTimes(1);
+    await act(async () => useSettings.setState({ seekLocked: false }));
+    host().onSeek!(30);
+    expect(mockSeek).toHaveBeenCalledWith(30);
+    expect(mockToast).toHaveBeenCalledTimes(1);
   });
 
   it.each([true, false])(

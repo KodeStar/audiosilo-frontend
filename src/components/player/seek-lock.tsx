@@ -15,13 +15,13 @@ import { ControlPill } from './control-pill';
 
 /**
  * The player's seek lock (fe#245): with the padlock on, the controls that move the place
- * (the seek bars, the skip buttons, previous / next chapter, the chapter list) show a hint
- * and move nothing, on every player surface. Play, speed, the sleep timer and the volume
- * stay live, and so do the web's keys and the lock screen, a headset or the car: the lock is
- * against a touch nobody meant.
+ * (the seek bars, the skip buttons, previous / next chapter, the chapter list, a sentence of
+ * the companion's Text tab) show a hint and move nothing, on every player surface. Play,
+ * speed, the sleep timer and the volume stay live, and so do the web's keys and the lock
+ * screen, a headset or the car: the lock is against a touch nobody meant.
  *
  * The rule lives here once: a slider spreads what `useSeekLock` gives for its name, a button is
- * a `SeekPressable`.
+ * a `SeekPressable`, and a move with neither (a tapped sentence) goes through `useSeekMove`.
  */
 
 /** The hint on screen, so another blocked press replaces it instead of stacking up. */
@@ -59,6 +59,12 @@ export function useSeekLock(): (name: string) => {
 } {
   const { onBlocked, label } = useLock();
   return (name) => ({ onBlocked, accessibilityLabel: label(name) });
+}
+
+/** `move`, or while locked the hint in its place: for a tap on something that is neither a
+ * slider nor a button of ours (a sentence in the reader document of the Text tab). */
+export function useSeekMove(move: (to: number) => void): (to: number) => void {
+  return useLock().onBlocked ?? move;
 }
 
 /** How a locked button looks, unless it is a row that still has to be read (`dim`). */
