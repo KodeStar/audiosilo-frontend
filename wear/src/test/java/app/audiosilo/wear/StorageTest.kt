@@ -120,6 +120,29 @@ class TokenStoreTest {
     assertEquals("new token", store.token())
   }
 
+  // fe#459: an address refresh keeps the account off the main thread, so a sign-out or another
+  // sign-in can come first. The account file is theirs then.
+  @Test
+  fun aChangedAccountIsKeptOnlyOverItsOwnSignIn() {
+    val account = Account("server", "Home", 1, "reader", "https://home.invalid", signedInAt = Instant.EPOCH)
+    val accountFile = JsonFile(File(dir, "account.json"), Account.serializer())
+    val session = File(dir, "session.bin")
+    val store = TokenStore(session, PlainCipher())
+    assertTrue(store.startSession(account, accountFile, "token"))
+    val moved = account.copy(serverUrl = "https://moved.invalid")
+    assertTrue(store.keepAccount(moved, accountFile))
+    assertEquals(moved, accountFile.read())
+    val again = account.copy(signedInAt = Instant.EPOCH.plusSeconds(1))
+    assertTrue(store.startSession(again, accountFile, "new token"))
+    assertFalse("signed in again since", store.keepAccount(moved, accountFile))
+    assertEquals(again, accountFile.read())
+    assertTrue(store.beginSignOut())
+    assertFalse("a sign-out under way", store.keepAccount(again.copy(serverName = "New"), accountFile))
+    assertTrue(accountFile.write(null) && store.setToken(null))
+    assertFalse("signed out", store.keepAccount(again, accountFile))
+    assertNull(accountFile.read())
+  }
+
   @Test
   fun signingOutSurvivesARelaunchWhenTheAccountAndTokenCannotBeUnlinked() {
     fun undeletable(name: String) = object : File(dir, name) {

@@ -116,6 +116,15 @@ class Outbox(
    * waits on `sentPlacesLoaded` first.
    */
   fun recoverListening(account: String, places: PlaceStore, spans: SpanRecorder) {
+    try {
+      recoverLocked(account, places, spans)
+    } finally {
+      // The recovered span's own append, told with the lock released (`changed`).
+      if (synchronized(lock) { changedInRecovery.also { changedInRecovery = false } }) onChange?.invoke()
+    }
+  }
+
+  private fun recoverLocked(account: String, places: PlaceStore, spans: SpanRecorder) {
     synchronized(lock) {
       if (placeAccount == account || !readSentLocked()) return
       val queued = events
@@ -205,14 +214,24 @@ class Outbox(
    * its last span and its saved place went), or a finished server row taken at a play.
    */
   fun forgetPlace(ref: BookRef) {
+    markRemoved(ref)
+    // A kill after the download is removed must see the marker, even with the normal writer stuck.
+    sentWriter?.drain()
+  }
+
+  /** `forgetPlace`, its wait for the disk off the caller's thread (the main one, at a play). */
+  suspend fun forgetPlaceOffMain(ref: BookRef) {
+    markRemoved(ref)
+    withContext(Dispatchers.IO) { sentWriter?.drain() }
+  }
+
+  private fun markRemoved(ref: BookRef) {
     synchronized(lock) {
       val kept = keptLocked(placeAccount ?: return)
       // Its own id: a span opened after it is the book's fresh listening (`OpenSpan.after`).
       val removed = SentPlace.Removed(UUID.randomUUID().toString(), over = SentPlace.lastIn(events)[ref.key]?.id)
       savePlacesLocked(kept.copy(books = kept.books + (ref.key to removed)))
     }
-    // A kill after the download is removed must see the marker, even with the normal writer stuck.
-    sentWriter?.drain()
   }
 
   /** The book's newest resume record (`SentPlace.mark`), kept with each span opened (`OpenSpan.after`); null with none. */
@@ -305,6 +324,10 @@ class Outbox(
     private set
 
   private var chunkSize = MAX_CHUNK
+
+  /** How many appends there were, and how many of them were on the disk at the last `protect`. */
+  private var recorded = 0
+  @Volatile private var protectedAt = -1
   private var running: CompletableDeferred<Unit>? = null
   private var again = false
 
@@ -396,6 +419,7 @@ class Outbox(
         val have = events.map { it.id }.toMutableSet()
         val add = given.filter { it.isFinite && have.add(it.id) }
         if (add.isEmpty()) return
+        recorded += 1
         events = events + add
         saveEventsLocked()
         recordPlacesLocked(add)
@@ -403,7 +427,18 @@ class Outbox(
     // A fresh cut replaced a removal's marker: on disk before the place written after it, so a
     // kill never finds that place with the marker that drops it (`recoverListening`, fe#460).
     if (replaced) sentWriter?.drain()
-    onChange?.invoke()
+    changed()
+  }
+
+  /** A change a launch's recovery made (its lock held), told once the lock is released. */
+  private var changedInRecovery = false
+
+  /**
+   * Tell `onChange`, never with the lock held: its listener takes a lock of its own, and another
+   * thread's change takes the two the other way round (fe#459).
+   */
+  private fun changed() {
+    if (Thread.holdsLock(lock)) changedInRecovery = true else onChange?.invoke()
   }
 
   /** Every event waiting (signing out is blocked while any is). */
@@ -572,16 +607,28 @@ class Outbox(
 
   private fun discardsNow(): Int = synchronized(lock) { discards }
 
+  /**
+   * Either directory can protect listening before its POST. A full disk in both still sends the
+   * real event to the server. Each drain returns after the first failed try, and both are asked
+   * again at the next chunk. Once both landed there is nothing to wait for until something is
+   * recorded: the writes since are the answers' own removals (fe#459).
+   */
+  private suspend fun protect() {
+    if (sentFile == null) return
+    val upTo = synchronized(lock) { recorded }
+    if (upTo == protectedAt) return
+    withContext(Dispatchers.IO) {
+      val queued = writer?.drain() != false
+      val kept = sentWriter?.drain() != false
+      if (queued && kept) protectedAt = upTo
+    }
+  }
+
   /** `sentBefore`: the `discards` the chunk was taken under (`flushOnce`). */
   private suspend fun sendChunk(chunk: List<ListeningEvent>, transport: ListeningSyncTransport, sentBefore: Int): Next {
     val tookStay = takesStay()
     try {
-      if (sentFile != null) withContext(Dispatchers.IO) {
-        // Either directory can protect listening before its POST. A full disk in both still
-        // sends the real event to the server. Each drain returns after the first failed try.
-        writer?.drain()
-        sentWriter?.drain()
-      }
+      protect()
       if (sentBefore != discardsNow()) return Next.STOP
       val sentAt = clock()
       val answer = transport.syncListening(body(chunk, tookStay))

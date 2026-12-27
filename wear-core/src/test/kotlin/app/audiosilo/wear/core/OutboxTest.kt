@@ -5,6 +5,9 @@
 package app.audiosilo.wear.core
 
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -130,6 +133,71 @@ class OutboxTest {
     box.discardAll()
     assertTrue(writer.drain())
     assertFalse(sentFile.exists())
+  }
+
+  // fe#459: a long queue goes in chunks, and only the first waits for the disk: what lands between
+  // them is the answers' own removals. Listening recorded since waits again.
+  @Test
+  fun onlyAChunkWithSomethingNewlyRecordedWaitsForTheWriters() = runBlocking {
+    val writer = DurableWriter()
+    val box = launch(writer)
+    restore(box)
+    box.append((1..Outbox.MAX_CHUNK + 1).map { listen("e$it") })
+    val release = CountDownLatch(1)
+    val held = mutableListOf<Boolean>()
+    box.flush(
+      FakeTransport {
+        if (held.isEmpty()) writer.submit { release.await(5, TimeUnit.SECONDS) }
+        held += release.count > 0
+        answer(it)
+      }
+    )
+    assertEquals("both chunks went while the disk was busy", listOf(true, true), held)
+    assertTrue(box.events.isEmpty())
+
+    var landed = false
+    release.countDown()
+    writer.submit { Thread.sleep(50); landed = true; true }
+    box.append(listOf(listen("later")))
+    box.flush(FakeTransport { assertTrue("the new cut is on the disk first", landed); answer(it) })
+    assertTrue(box.events.isEmpty())
+  }
+
+  // fe#459: the listener takes a lock of its own and reads the outbox under it, on whichever thread
+  // the change came from: told with the outbox held, a launch's recovery and a worker's answer
+  // could each wait for the other's.
+  @Test
+  fun aLaunchsRecoveryTellsOfItsEventsWithTheOutboxFree() {
+    val box = launch()
+    val counts = mutableListOf<Int>()
+    box.onChange = {
+      val reader = thread { counts += box.unsentCount }
+      reader.join(2_000)
+      assertFalse("the outbox was held", reader.isAlive)
+    }
+    val end = SpanEnd(700.0, "a.mp3", 700.0)
+    val store = MemorySpanStore()
+    store.save(
+      OpenSpan(ref.libraryId, ref.path, SpanEnd(640.0, "a.mp3", 640.0), end, 1800.0, 1.0, iso("2026-10-25T07:50:00.000Z"),
+        iso("2026-10-25T07:51:00.000Z"), ListeningStart.RESUME, null, "left")
+    )
+    val places = restore(box, store = store)
+    assertEquals(listOf(1), counts)
+    assertEquals(700.0, places.place(ref)!!.position, 0.0)
+  }
+
+  // fe#459: a finished row taken at a play. Its marker is on the disk before the play goes on, and
+  // the caller's thread (the main one) is free while it lands.
+  @Test
+  fun forgettingAPlaceAtAPlayLeavesTheThreadFree() = runBlocking {
+    val box = launch(DurableWriter())
+    restore(box)
+    box.append(listOf(listen("old")))
+    var ran = false
+    launch { ran = true }
+    box.forgetPlaceOffMain(ref)
+    assertTrue(ran)
+    assertTrue(sentBooks()[ref.key] is SentPlace.Removed)
   }
 
   // A marker retires once the queue it was checked against lands. An append with no cut (an

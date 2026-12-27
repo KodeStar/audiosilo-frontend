@@ -130,6 +130,18 @@ class TokenStore(
   fun startSession(account: Account, accountFile: JsonFile<Account>, token: String): Boolean =
     load() != JsonLoad.Unreadable && accountFile.load() != JsonLoad.Unreadable && accountFile.write(account) && setToken(token)
 
+  /**
+   * Keep what is now known of the signed-in account (its addresses, its name). Only while the
+   * account on the disk is the same sign-in's: this runs off the main thread, and a sign-out or
+   * another sign-in meanwhile owns the file (each takes this lock first). False: nothing written.
+   */
+  @Synchronized
+  fun keepAccount(account: Account, accountFile: JsonFile<Account>): Boolean {
+    if (signOutPending) return false
+    val owner = accountFile.read() ?: return false
+    return owner.accountId == account.accountId && owner.signedInAt == account.signedInAt && accountFile.write(account)
+  }
+
   /** The token, or null when there is none or it no longer opens (the key went with a reset). */
   fun token(): String? = (load() as? JsonLoad.Value)?.value
 

@@ -93,6 +93,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -691,23 +693,29 @@ class AppModel private constructor(private val context: Context) {
     val base = router.tokenBase(a) ?: return
     val api = tokenClient(a, base) ?: return
     val fresh = orNull { api.addresses() } ?: return
-    val now = _account.value ?: return
-    if (now.accountId != a.accountId) return
-    keep(now.copy(addresses = AddressPicker.merge(now.addresses, fresh)), old = now)
+    keep(a) { it.copy(addresses = AddressPicker.merge(it.addresses, fresh)) }
   }
 
+  /** One change to the kept account at a time (`keep`): each starts from what the last one left. */
+  private val keeping = Mutex()
+
   /**
-   * Keep [next] as the signed-in account, saved only on a change. New addresses (or a new paired URL,
-   * a Send again's) are picked among at once, but not in the background: leaving home dropped the
-   * home pick, and no probe runs there.
+   * Change the signed-in account, while it is still the sign-in [session]: saved only on a change, and
+   * off the main thread (its write is synced). New addresses (or a new paired URL, a Send again's) are
+   * picked among at once, but not in the background: leaving home dropped the home pick, and no probe
+   * runs there. False when it was not kept (no room, or signed out meanwhile).
    */
-  private suspend fun keep(next: Account, old: Account): Boolean {
-    if (next == old) return true
-    if (!accountFile.write(next)) return false
-    _account.value = next
-    if (inForeground && (next.addresses != old.addresses || next.serverUrl != old.serverUrl)) router.repick(next)
-    return true
-  }
+  private suspend fun keep(session: Account, change: (Account) -> Account): Boolean =
+    keeping.withLock {
+      val old = _account.value?.takeIf { isSession(session) } ?: return false
+      val next = change(old)
+      if (next == old) return true
+      if (!withContext(Dispatchers.IO) { tokens.keepAccount(next, accountFile) }) return false
+      if (!isSession(session)) return false
+      _account.value = next
+      if (inForeground && (next.addresses != old.addresses || next.serverUrl != old.serverUrl)) router.repick(next)
+      true
+    }
 
   /**
    * Whether what waits can be sent. The listening needs only Sync v2: a server without the watch
@@ -853,18 +861,17 @@ class AppModel private constructor(private val context: Context) {
     val byPath = record.files.associateBy { it.path }
     val local = timeline.files.mapNotNull { f -> byPath[f.path]?.let { File(files.folder(record), it.local) } }
     if (local.isEmpty() || local.size != timeline.files.size) return
+    // Null once this play no longer stands: asked to play something else (or the same book again), a
+    // switch or a sign-out, or the book removed meanwhile.
+    fun standing(): DownloadRecord? =
+      downloads.record(record.ref)?.takeIf {
+        mine == playGeneration &&
+          _account.value?.accountId == who &&
+          _pendingReplace.value != PendingReplace.Switching &&
+          it.state == WatchStateBook.State.READY
+      }
     val pulled = pull(record.ref)
-    val current = downloads.record(record.ref)
-    // Asked to play something else (or the same book again), a switch or a sign-out, or the book
-    // removed meanwhile: this one no longer plays.
-    if (
-      mine != playGeneration ||
-        _account.value?.accountId != who ||
-        _pendingReplace.value == PendingReplace.Switching ||
-        current?.state != WatchStateBook.State.READY
-    ) {
-      return
-    }
+    val current = standing() ?: return
     val row =
       when (pulled) {
         is Pulled.Answered -> pulled.row
@@ -884,7 +891,9 @@ class AppModel private constructor(private val context: Context) {
       )
     if (plan.tookRow && row != null) {
       if (row.finished) {
-        outbox.forgetPlace(record.ref)
+        // On the disk before the acknowledgement below, without holding the screen for it (fe#459).
+        outbox.forgetPlaceOffMain(record.ref)
+        if (standing() == null) return
       } else if (row.deviceId == deviceId) {
         LocalPlace.taken(row, skew, Instant.now())?.let { places.set(record.ref, it) }
       }
@@ -1332,15 +1341,17 @@ class AppModel private constructor(private val context: Context) {
    * says of the account (its label, the user's name, the addresses) is taken, as a sign-in would.
    */
   private suspend fun keepSignIn(current: Account, p: PairMessage): Boolean {
-    val a =
-      current.copy(
-        serverName = p.serverName,
-        userName = p.userName.ifEmpty { current.userName },
-        serverUrl = p.serverUrl,
-        addresses = AddressPicker.merge(current.addresses, p.addresses),
-        passwordEpoch = p.passwordEpoch ?: current.passwordEpoch,
-      )
-    if (!keep(a, old = current)) return false
+    val kept =
+      keep(current) {
+        it.copy(
+          serverName = p.serverName,
+          userName = p.userName.ifEmpty { it.userName },
+          serverUrl = p.serverUrl,
+          addresses = AddressPicker.merge(it.addresses, p.addresses),
+          passwordEpoch = p.passwordEpoch ?: it.passwordEpoch,
+        )
+      }
+    if (!kept) return false
     // The gate is asked again, as a sign-in asks it, unless it stands: a server that was too old
     // may serve the watch now, and a book behind this pair waits for that word (`releaseHeld`).
     if (_phase.value != Phase.Ready || _server.value?.supportsWatch != true) checkServer()

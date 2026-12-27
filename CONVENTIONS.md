@@ -5410,7 +5410,12 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   removal first: the event is kept before the span file changes) and the place. In parallel,
   a separate durable writer keeps the latest cut or marker in `noBackupFilesDir/sent-places.json`,
   so a failed write in either directory leaves the other able to keep the place. A POST waits
-  for each writer's first attempt and can still send when both directories are full. **The place rule**:
+  for each writer's first attempt and can still send when both directories are full; once both
+  have landed, the next chunk waits only if something was recorded since (`Outbox.protect`,
+  fe#459). `Outbox.onChange` is never told with the outbox's lock held (its listener takes one of
+  its own). Off the main thread too are a play's wait for a finished row's marker
+  (`forgetPlaceOffMain`, on the disk before the row is acknowledged) and a change to `account.json`
+  (`AppModel.keep`), written only over its own sign-in (`TokenStore.keepAccount`). **The place rule**:
   `places.json` is synced on a pause, seek, stop, rate change, the end, a call's hold, a span
   closed by a cut, going to the background, removing the book and sign-out; on the plain 5 s
   tick it changes in memory only (`PlaceStore.set(save = false)`), because the open span synced
