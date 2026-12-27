@@ -48,16 +48,9 @@ describe('Slider', () => {
 
   // fe#724: a `none` thumb under the finger kept TalkBack from focusing the slider.
   it('leaves its thumb open to TalkBack on Android', async () => {
-    const was = Platform.OS;
     Platform.OS = 'android';
-    try {
-      await render(
-        <Slider value={5} max={10} step={1} onValueCommit={jest.fn()} accessibilityLabel="Speed" />,
-      );
-      expect(JSON.stringify(screen.toJSON())).not.toContain('"pointerEvents":"none"');
-    } finally {
-      Platform.OS = was;
-    }
+    await render(<Slider {...props()} />);
+    expect(JSON.stringify(screen.toJSON())).not.toContain('"pointerEvents":"none"');
   });
 
   it('is an adjustable control with its range and a spoken value', async () => {

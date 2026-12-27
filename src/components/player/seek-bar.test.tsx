@@ -148,15 +148,10 @@ describe('SeekBar', () => {
     ['android', false],
     ['ios', true],
   ] as const)('on %s, layers drawn inside it are `none`: %s', async (os, none) => {
-    const was = Platform.OS;
     Platform.OS = os;
-    try {
-      await render(<SeekBar {...bar({ bookmarks: [100] })} />);
-      await layout();
-      expect(JSON.stringify(screen.toJSON()).includes('"pointerEvents":"none"')).toBe(none);
-    } finally {
-      Platform.OS = was;
-    }
+    await render(<SeekBar {...bar({ bookmarks: [100] })} />);
+    await layout();
+    expect(JSON.stringify(screen.toJSON()).includes('"pointerEvents":"none"')).toBe(none);
   });
 
   it('previews a drag with a tip in the chapter and the book, and commits on release', async () => {
