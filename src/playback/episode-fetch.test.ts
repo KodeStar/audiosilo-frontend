@@ -31,6 +31,7 @@ import {
   retryEpisodeFetch,
   useEpisodeFetch,
 } from './episode-fetch';
+import { playPressed } from './latest-press';
 import * as claims from './playing-claim';
 import { blipDelay } from './episode-fetch-rules';
 /* eslint-enable import/first */
@@ -98,7 +99,11 @@ describe('requestEpisodeFetch', () => {
     expect(phase()).toBe('probing');
     await flush();
     expect(mockStart.mock.calls).toEqual([
-      [target, { position: 30 }, { askedAt: expect.any(Number), fetched: true }],
+      [
+        target,
+        { position: 30 },
+        { askedAt: expect.any(Number), fetched: true, press: expect.any(Number) },
+      ],
     ]);
     expect(useEpisodeFetch.getState().pending).toBeNull();
     expect(mockClient!.podcastFetchStatus).not.toHaveBeenCalled();
@@ -174,7 +179,7 @@ describe('requestEpisodeFetch', () => {
     expect(mockStart).toHaveBeenCalledWith(
       target,
       {},
-      { askedAt: expect.any(Number), fetched: true },
+      { askedAt: expect.any(Number), fetched: true, press: expect.any(Number) },
     );
     expect(useEpisodeFetch.getState().pending).toBeNull();
     // Nothing more is asked.
@@ -288,7 +293,11 @@ describe('requestEpisodeFetch', () => {
     mockClient!.podcastFetchStatus.mockResolvedValue({ fetch: wire2b.ready });
     await jest.advanceTimersByTimeAsync(2000);
     expect(mockStart.mock.calls).toEqual([
-      [target, { position: 600 }, { askedAt: expect.any(Number), fetched: true }],
+      [
+        target,
+        { position: 600 },
+        { askedAt: expect.any(Number), fetched: true, press: expect.any(Number) },
+      ],
     ]);
   });
 
@@ -320,7 +329,11 @@ describe('requestEpisodeFetch', () => {
     requestEpisodeFetch(target, book, {}, { wanted: check });
     await flush();
     expect(mockStart.mock.calls).toEqual([
-      [target, {}, { askedAt: expect.any(Number), fetched: true, wanted: check }],
+      [
+        target,
+        {},
+        { askedAt: expect.any(Number), fetched: true, press: expect.any(Number), wanted: check },
+      ],
     ]);
     expect(useEpisodeFetch.getState().pending).toBeNull();
   });
@@ -334,7 +347,7 @@ describe('requestEpisodeFetch', () => {
     mockClient!.podcastFetchStatus.mockResolvedValue({ fetch: wire2b.ready });
     await jest.advanceTimersByTimeAsync(2000);
     expect(mockStart.mock.calls).toEqual([
-      [target, {}, { askedAt: expect.any(Number), fetched: true }],
+      [target, {}, { askedAt: expect.any(Number), fetched: true, press: expect.any(Number) }],
     ]);
   });
 
@@ -345,7 +358,7 @@ describe('requestEpisodeFetch', () => {
     mockClient!.podcastFetchStatus.mockResolvedValue({ fetch: wire2b.ready });
     await jest.advanceTimersByTimeAsync(2000);
     expect(mockStart.mock.calls).toEqual([
-      [target, {}, { askedAt: expect.any(Number), fetched: true }],
+      [target, {}, { askedAt: expect.any(Number), fetched: true, press: expect.any(Number) }],
     ]);
   });
 
@@ -534,6 +547,18 @@ describe('requestEpisodeFetch', () => {
     expect(phase()).toBe('waiting');
     await jest.advanceTimersByTimeAsync(2000);
     expect(mockClient!.podcastFetchStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('ends quietly when the loaded book was played as it started (fe#716)', async () => {
+    mockClient!.prepareEpisodeStream.mockResolvedValue(undefined);
+    mockStart.mockImplementation(async () => {
+      playPressed();
+      return false;
+    });
+    requestEpisodeFetch(target, book);
+    await flush();
+    expect(mockStart).toHaveBeenCalledTimes(1);
+    expect(useEpisodeFetch.getState().pending).toBeNull();
   });
 
   it('fails, ready to try again, when the start itself does not happen', async () => {

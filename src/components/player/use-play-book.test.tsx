@@ -75,6 +75,7 @@ jest.mock('@/playback/store', () => {
 /* eslint-disable import/first */
 import { queryClient } from '@/api/provider';
 import { setConnectionAliases } from '@/lib/connection-id';
+import { playedAfter, startPressed } from '@/playback/latest-press';
 import { usePlayer } from '@/playback/store';
 
 import { type PlayOptions, usePlayBook } from './use-play-book';
@@ -141,6 +142,7 @@ describe('usePlayBook', () => {
       undefined,
       undefined,
       undefined,
+      expect.any(Number),
       expect.any(Number),
     );
     expect(mockPush).not.toHaveBeenCalled();
@@ -339,6 +341,23 @@ describe('usePlayBook', () => {
     expect(mockPlayBook).not.toHaveBeenCalled();
   });
 
+  // fe#716: told at the press, so a start still on its way gives way, and one made while the
+  // jump lands does not.
+  it.each([true, false])(
+    'a play of the loaded book is the last press (playing: %s)',
+    async (live) => {
+      setPlayer({ key: 'c:1:Book', live });
+      const before = startPressed();
+      let after = 0;
+      // Another book is asked for while the jump lands.
+      mockSeekBook.mockImplementationOnce(async () => {
+        after = startPressed();
+      });
+      await play({ at: { position: 1000 } });
+      expect([playedAfter(before), playedAfter(after)]).toEqual([true, false]);
+    },
+  );
+
   it('starts another book in place at the place, under the open player on a phone', async () => {
     mockLayout = 'phone';
     mockTop = 'player';
@@ -353,6 +372,7 @@ describe('usePlayBook', () => {
       undefined,
       undefined,
       undefined,
+      expect.any(Number),
       expect.any(Number),
     );
     expect(mockPush).not.toHaveBeenCalled();

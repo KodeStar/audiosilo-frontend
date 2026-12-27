@@ -252,6 +252,7 @@ describe('usePlayNow', () => {
       undefined,
       undefined,
       expect.any(Number),
+      expect.any(Number),
     );
     expect(mockDrop).toHaveBeenCalledWith('c', 1, undefined, 'B');
   });

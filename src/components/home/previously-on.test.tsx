@@ -34,6 +34,10 @@ const mockLookup = jest.fn();
 jest.mock('@/playback/progress-sync', () => ({
   loadInitialProgress: (...a: unknown[]) => mockLookup(...a),
 }));
+const mockToast = jest.fn();
+jest.mock('@/components/player/play-failed', () => ({
+  playFailedToast: (...a: unknown[]) => mockToast(...a),
+}));
 const mockStart = jest.fn();
 jest.mock('@/components/player/start-book', () => ({
   startBookInPlace: (...a: unknown[]) => mockStart(...a),
@@ -63,6 +67,7 @@ jest.mock('@/components/library/use-book-community', () => ({
 }));
 
 /* eslint-disable import/first */
+import { playedAfter, playPressed } from '@/playback/latest-press';
 import { SPAN_RECOVERY_WAIT_MS } from '@/playback/span-recovery';
 import { colors } from '@/theme/tokens';
 
@@ -110,7 +115,11 @@ describe('resumeWithOverlap', () => {
     });
     await expect(resumeWithOverlap(at, saved)).resolves.toBe(true);
     expect(mockLookup).toHaveBeenCalledWith(mockClient, 'c', 1, at.path);
-    expect(mockStart).toHaveBeenCalledWith(at, { position: 4970, speed: 1.5 });
+    expect(mockStart).toHaveBeenCalledWith(
+      at,
+      { position: 4970, speed: 1.5 },
+      { press: expect.any(Number) },
+    );
   });
 
   it('starts from the row Home has when the lookup fails, finds nothing or finds it finished', async () => {
@@ -122,7 +131,11 @@ describe('resumeWithOverlap', () => {
       mockStart.mockClear();
       mockLookup.mockResolvedValue(lookup);
       await resumeWithOverlap(at, saved);
-      expect(mockStart).toHaveBeenCalledWith(at, { position: 3540, speed: 1.25 });
+      expect(mockStart).toHaveBeenCalledWith(
+        at,
+        { position: 3540, speed: 1.25 },
+        { press: expect.any(Number) },
+      );
     }
   });
 
@@ -134,7 +147,11 @@ describe('resumeWithOverlap', () => {
       const resuming = resumeWithOverlap(at, saved);
       await jest.advanceTimersByTimeAsync(SPAN_RECOVERY_WAIT_MS);
       await expect(resuming).resolves.toBe(true);
-      expect(mockStart).toHaveBeenCalledWith(at, { position: 3540, speed: 1.25 });
+      expect(mockStart).toHaveBeenCalledWith(
+        at,
+        { position: 3540, speed: 1.25 },
+        { press: expect.any(Number) },
+      );
     } finally {
       jest.useRealTimers();
     }
@@ -143,7 +160,11 @@ describe('resumeWithOverlap', () => {
   it('keeps the row Home has over an older local record (the server unreachable)', async () => {
     mockLookup.mockResolvedValue(found({ position: 1000, updated_at: ago(30) }));
     await resumeWithOverlap(at, saved);
-    expect(mockStart).toHaveBeenCalledWith(at, { position: 3540, speed: 1.25 });
+    expect(mockStart).toHaveBeenCalledWith(
+      at,
+      { position: 3540, speed: 1.25 },
+      { press: expect.any(Number) },
+    );
   });
 });
 
@@ -162,7 +183,27 @@ describe('PreviouslyOnCard', () => {
         '/player',
       ]),
     );
-    expect(mockStart).toHaveBeenCalledWith(at, { position: 4970, speed: 1.5 });
+    expect(mockStart).toHaveBeenCalledWith(
+      at,
+      { position: 4970, speed: 1.5 },
+      { press: expect.any(Number) },
+    );
+  });
+
+  // fe#716: the loaded book is played while the resume reads its place: no player opens, no error.
+  it('opens and says nothing when the loaded book was played meanwhile', async () => {
+    let finish!: (v: unknown) => void;
+    mockLookup.mockReturnValue(new Promise((r) => (finish = r)));
+    mockStart.mockResolvedValue(false);
+    const other = { ...at, path: 'Sanderson/Overtaken' };
+    await render(<PreviouslyOnCard at={other} saved={{ ...saved, path: other.path }} />);
+    mockPush.mockClear();
+    await fireEvent.press(screen.getByText('Resume, with 30 seconds of overlap'));
+    playPressed();
+    await act(async () => finish({ kind: 'empty' }));
+    expect(playedAfter((mockStart.mock.calls[0][2] as { press: number }).press)).toBe(true);
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(mockToast).not.toHaveBeenCalled();
   });
 
   // The card is always dark (a scoped theme), but the Resume spinner took the app theme's

@@ -7,6 +7,8 @@ import { quietOffScreen } from '@/lib/visible-store';
 import { bookEndReachable, type BookQueue, endsReachableFrom, nextChapterEnd } from './book-queue';
 import { engineTicker } from './engine-ticks';
 import { lastInteraction, noteInteraction, type Interaction } from './last-interaction';
+import { playedOnByItself } from './latest-press';
+import { bookPlayPressed } from './playing-claim';
 import { prettifyChapterTitle } from './prettify-title';
 import { wallClockSeconds } from './rate';
 import {
@@ -1159,7 +1161,10 @@ function resumePlayback(stoppedOther: boolean) {
   // started one during the grace, `soundPlays`): sound plays already, and `toggle` would
   // reload the store's book over it.
   if (!player.nowPlaying || soundPlays(player)) return;
-  quietly(player.toggle());
+  // Dated here, so `toggle` takes it for no press of the listener's: a book they started
+  // meanwhile still plays (`latest-press.ts`).
+  playedOnByItself();
+  quietly(player.toggle(bookPlayPressed(player.nowPlaying.connectionId)));
 }
 
 // --- selectors -------------------------------------------------------------

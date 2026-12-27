@@ -73,6 +73,7 @@ import {
 import { bookSourceOf, downloadedSourceOf } from '@/playback/book-source';
 import { listenerSettings } from '@/playback/listener-settings';
 import { noteInteraction } from '@/playback/last-interaction';
+import { playPressed } from '@/playback/latest-press';
 import { placeSavedAt, readLocalPlaces, resumeLookupOf } from '@/playback/progress-sync';
 import { spanRecovered } from '@/playback/span-recovery';
 import {
@@ -1168,7 +1169,10 @@ export async function handleCarPlayRequest(id: string): Promise<void> {
     // The loaded book plays on from where it is (never restarted); an ended or failed one
     // starts again through the resume lookup like any other.
     const state = player.snapshot.state;
-    if (selectIsTransportLive(player)) return;
+    if (selectIsTransportLive(player)) {
+      if (wanted()) playPressed();
+      return;
+    }
     if (state !== 'ended' && state !== 'error') {
       if (!wanted()) return;
       await player.toggle().catch((err) => console.warn('[car] play failed', err));
@@ -1182,7 +1186,9 @@ export async function handleCarPlayRequest(id: string): Promise<void> {
   try {
     started = await startBookInPlace(ref, {}, { wanted, superseded });
     if (!started && wanted()) {
-      console.warn("[car] the book can't start here (no connection, or another person's)");
+      console.warn(
+        "[car] the book can't start here (no connection, another person's, or the loaded book was played since)",
+      );
     }
   } catch (err) {
     console.warn('[car] the book could not start', err);

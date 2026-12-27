@@ -85,6 +85,7 @@ import { ApiError } from '@/api/client';
 import { useReachability } from '@/api/reachability';
 import PlayerScreen from '@/app/player';
 import { setConnectionAliases } from '@/lib/connection-id';
+import { pausedAfter, pausePressed, playPressed } from '@/playback/latest-press';
 import { rememberPlayerPress, resetTabClaimsForTests } from '@/playback/playing-claim';
 import { useEpisodeFetch } from '@/playback/episode-fetch';
 import { usePlayer } from '@/playback/store';
@@ -229,6 +230,43 @@ describe('the player route', () => {
       globalThis.BroadcastChannel = Channel;
       Platform.OS = os;
     }
+  });
+
+  // fe#716: the loaded book is played (from the car) while this one is still read from its server.
+  describe('a press on the loaded book while the route reads its own', () => {
+    const OTHER = { connectionId: 'c', libraryId: 1, path: 'Author/Loaded' };
+    async function pressWhileReading(press: () => void) {
+      setNowPlaying(OTHER);
+      routeTo({});
+      mockBookQuery = { isLoading: true };
+      const r = await render(<PlayerScreen />);
+      press();
+      mockBookQuery = null;
+      await r.rerender(<PlayerScreen />);
+      return r;
+    }
+
+    it('a play: the route starts nothing, also once the store changes', async () => {
+      const r = await pressWhileReading(playPressed);
+      expect(mockPlayBook).not.toHaveBeenCalled();
+      await act(async () => setNowPlaying(OTHER));
+      await r.rerender(<PlayerScreen />);
+      expect(mockPlayBook).not.toHaveBeenCalled();
+    });
+
+    it('a pause: the start goes on with its press, which the store loads paused', async () => {
+      await pressWhileReading(pausePressed);
+      expect(mockPlayBook).toHaveBeenCalledTimes(1);
+      expect(pausedAfter(mockPlayBook.mock.calls[0][10] as number)).toBe(true);
+    });
+
+    it('a pause: an episode still to fetch is not fetched', async () => {
+      mockPodcastFetch = true;
+      mockBook = { ...plainBook, episode: { show_path: 'Show', downloaded: false } };
+      await pressWhileReading(pausePressed);
+      expect(mockRequestFetch).not.toHaveBeenCalled();
+      expect(mockPlayBook).not.toHaveBeenCalled();
+    });
   });
 
   it('starts a book that is not playing at its position, then never jumps there again', async () => {

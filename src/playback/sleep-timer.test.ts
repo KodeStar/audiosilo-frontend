@@ -30,6 +30,7 @@ import vectors from '../../watch-core/Tests/WatchCoreTests/Fixtures/timeline-tie
 import { buildBookQueue } from '@/playback/book-queue';
 import { engineTick } from '@/playback/engine-ticks';
 import { noteInteraction, resetInteractions } from '@/playback/last-interaction';
+import { pausedAfter, pausePressed, playedAfter, startPressed } from '@/playback/latest-press';
 import {
   ABANDON_AFTER_PAUSE_SECONDS,
   chapterSleepLabel,
@@ -920,6 +921,20 @@ describe('sleep timer', () => {
       expect(state.graceUntil).toBeNull();
       expect(state.remaining).toBe(30 * 60);
       expect(lastVolume()).toBe(1);
+    });
+
+    // fe#716: a book started while the timer ran out still plays after the shake.
+    it('resumes with no press of the listener: a start on its way stands, not held paused', async () => {
+      useSleepTimer.getState().startDuration(1);
+      const start = startPressed();
+      jest.advanceTimersByTime(60_000);
+      await flush();
+      setPlayStateSilently('paused');
+      pausePressed(); // the store's `pause`, which the timer asked
+      useSleepTimer.getState().keepListening();
+      expect(mockToggle).toHaveBeenCalledTimes(1);
+      expect(playedAfter(start)).toBe(false);
+      expect(pausedAfter(start)).toBe(false);
     });
 
     it('does not toggle a book the listener already resumed by hand', async () => {

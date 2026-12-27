@@ -26,6 +26,7 @@ import { useOpen } from '@/lib/open';
 import { bookTitle } from '@/lib/paths';
 import { useNow } from '@/lib/use-now';
 import { cn } from '@/lib/utils';
+import { playedAfter, startPressed, type StartPress } from '@/playback/latest-press';
 import { loadInitialProgress } from '@/playback/progress-sync';
 import { spanRecovered } from '@/playback/span-recovery';
 import { usePlayer } from '@/playback/store';
@@ -66,7 +67,11 @@ function savedAt(place: { updated_at: string }): number {
  * older than the row Home already has; a lookup that fails, finds nothing or finds the
  * book finished falls back to it. Resolves false when the book's connection is gone.
  */
-export async function resumeWithOverlap(at: BookAt, saved: SavedPlace): Promise<boolean> {
+export async function resumeWithOverlap(
+  at: BookAt,
+  saved: SavedPlace,
+  press: StartPress = startPressed(),
+): Promise<boolean> {
   const { connectionId, libraryId, path } = at;
   await spanRecovered();
   const lookup = await loadInitialProgress(
@@ -81,19 +86,23 @@ export async function resumeWithOverlap(at: BookAt, saved: SavedPlace): Promise<
     savedAt(lookup.progress) >= savedAt(saved)
       ? lookup.progress
       : saved;
-  return startBookInPlace(at, {
-    position: overlapStart(place.position),
-    speed: place.playback_speed,
-  });
+  return startBookInPlace(
+    at,
+    { position: overlapStart(place.position), speed: place.playback_speed },
+    { press },
+  );
 }
 
 /** `resumeWithOverlap`, then a phone opens the full player over the book's page, as
- * every Home start does. Rejects when the book could not start. */
+ * every Home start does. Rejects when the book could not start; nothing happens when the
+ * loaded book was played meanwhile (`playedAfter`). */
 function useResumeWithOverlap() {
   const phone = useLayout() === 'phone';
   const { openBook, openPlayer } = useOpen();
   return async (at: BookAt, saved: SavedPlace) => {
-    const started = await resumeWithOverlap(at, saved);
+    const press = startPressed();
+    const started = await resumeWithOverlap(at, saved, press);
+    if (!started && playedAfter(press)) return;
     if (!started) throw new Error('connection gone');
     if (phone) {
       openBook(at.connectionId, at.libraryId, at.path);

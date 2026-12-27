@@ -34,6 +34,7 @@ import { useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { navigateWhenActive } from '@/lib/when-active';
 import { queueEndsBook } from '@/playback/book-queue';
+import { playedAfter, startPressed } from '@/playback/latest-press';
 import { wallClockSeconds } from '@/playback/rate';
 import { selectBookPosition, usePlayer } from '@/playback/store';
 import { resolveUpNext, type UpNextAnswer, type UpNextBook } from '@/playback/up-next-resolver';
@@ -216,8 +217,9 @@ function EndCreditsBody({
       stopped = player.stop().catch(() => {});
     }
     let failure: unknown;
+    const press = startPressed();
     void stopped
-      .then(() => advanceTo(next, (err) => (failure = err)))
+      .then(() => advanceTo(next, (err) => (failure = err), press))
       .then((ok) => {
         if (ok) {
           if (!closed.current)
@@ -229,7 +231,8 @@ function EndCreditsBody({
         fired.current = false;
         setStarting(false);
         setCancelled(true);
-        playFailedToast(failure, t('upnext.playFailed', { title: next.title }));
+        if (!playedAfter(press))
+          playFailedToast(failure, t('upnext.playFailed', { title: next.title }));
       });
   }, [next, cid, libraryId, path, target, ended, t]);
 

@@ -30,6 +30,7 @@ import {
   useEpisodeFetch,
 } from '@/playback/episode-fetch';
 import { isAbsentEpisode } from '@/playback/episode-fetch-rules';
+import { pausedAfter, playedAfter, type StartPress, takeStart } from '@/playback/latest-press';
 import { takePlayerPress } from '@/playback/playing-claim';
 import { usePlayer } from '@/playback/store';
 
@@ -108,6 +109,17 @@ export default function PlayerScreen() {
     if (pressRef.current?.key !== key)
       pressRef.current = { key, askedAt: takePlayerPress(cid, key) };
   }, [cid, libraryId, path, routeNamesBook, gated]);
+  // When this route's book was asked for, among the listener's presses: a play of the loaded book
+  // while its item and chapters are read ends its start (`latest-press.ts`, fe#716).
+  const startRef = useRef<{ key: string; press: StartPress } | null>(null);
+  useEffect(() => {
+    if (!routeNamesBook || gated) {
+      startRef.current = null;
+      return;
+    }
+    const key = contentKey(cid, libraryId, path);
+    if (startRef.current?.key !== key) startRef.current = { key, press: takeStart(key) };
+  }, [cid, libraryId, path, routeNamesBook, gated]);
   // Closing the player takes its "Bookmark added" toast along (fe#197 PLAYER-13).
   useEffect(() => dismissBookmarkToast, []);
   // The route's jump (`?position=` / `?track=`: a chapter, file, bookmark or history tap)
@@ -185,8 +197,12 @@ export default function PlayerScreen() {
     // The start below lands on the jump itself, so the book showing up as `nowPlaying`
     // must not jump there a second time.
     jumpedKeyRef.current = jumpKey;
+    const press = startRef.current?.press;
+    if (press !== undefined && playedAfter(press)) return;
     const startAt = hasPos ? posParam : undefined;
     if (!onDevice && needsEpisodeFetch(book, podcastFetch)) {
+      // Nothing to load paused, and it would sound once ready.
+      if (press !== undefined && pausedAfter(press)) return;
       requestEpisodeFetch(
         { connectionId: cid, libraryId, path: book.rel_path },
         book,
@@ -219,6 +235,7 @@ export default function PlayerScreen() {
         undefined,
         undefined,
         pressRef.current?.askedAt,
+        press,
       )
       .then(() => dropStartedBook(cid, libraryId, book.rel_path, path))
       .catch((err) => playFailedToast(err));

@@ -5,6 +5,7 @@ import { useLayout } from '@/lib/layout';
 import { useOpen } from '@/lib/open';
 import type { BookPlace } from '@/lib/paths';
 import { currentNavState } from '@/lib/root-stack';
+import { playPressed, rememberStart } from '@/playback/latest-press';
 import { bookPlayPressed, rememberPlayerPress } from '@/playback/playing-claim';
 import {
   playOnDue,
@@ -74,8 +75,10 @@ export function usePlayBook() {
         await store.toggle();
         return;
       case 'player':
-        if (Platform.OS === 'web' && !loaded)
-          rememberPlayerPress(connectionId, contentKeyOf(target));
+        if (!loaded) {
+          rememberStart(contentKeyOf(target));
+          if (Platform.OS === 'web') rememberPlayerPress(connectionId, contentKeyOf(target));
+        }
         if (route.bookPage) openBook(connectionId, libraryId, path);
         // The loaded book jumps and plays on here, so the player opens on it with no jump
         // left to apply: one paused would otherwise play from where it was before the
@@ -101,6 +104,8 @@ export function usePlayBook() {
  * lands, and it plays on from there (`playOnThroughStall`). */
 async function playOn(connectionId: string, at: BookPlace) {
   const store = usePlayer.getState();
+  // Told now, not once the move lands (`toggle` with a date tells of none).
+  playPressed();
   const askedAt = bookPlayPressed(connectionId);
   const due = playOnDue();
   const key = selectBookKey(store);

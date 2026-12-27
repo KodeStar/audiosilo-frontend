@@ -3126,6 +3126,29 @@ media GETs only.
 - **Start playback only after chapters/files have loaded** (the player gates on
   `useChapters` settling) - starting early made multi-file books stream the folder
   path (MediaToolbox `-12864`) and lose chapter info.
+- **The listener's last press wins over a start still being looked up** (fe#716,
+  `src/playback/latest-press.ts`). A start takes its press when it is asked for (`startPressed`;
+  a phone's at the tap, `rememberStart` / `takeStart`, as the player route mounts later) and
+  hands it on (`StartHow.press`, `playBook`'s `press`), and `startBookInPlace`, the player route
+  and `playBook` ask it after each read. **A play of the loaded book since** (`playedAfter`)
+  ends the start: it loads nothing, saves nothing, shows no error, and `startBookInPlace`
+  resolves `false`, so a caller that says why a start failed asks `playedAfter` first. **A pause
+  since** (`pausedAfter`) wins too: the book loads paused, as one pressed off while it loads
+  (`pressDuringStart`), and an episode still to fetch is not fetched. Counted: the store's
+  `toggle` and `retry`, a play of the loaded book while it plays already (a chapter row, the
+  car, a story: `playPressed`), Android's `onPlayAsked`, the web's Media Session, and on iOS and
+  a Cast receiver, which never say who asked, a `playing` the store did not ask for. Not
+  counted: Android's focus back after a moment (its engine never stopped wanting to play), an
+  iOS or Cast play after a pause reported since the start (it can be a call ending), the sleep
+  timer's shake (`playedOnByItself`; a `toggle` or `retry` given `askedAt` counts nothing, its
+  caller told of the press or it is none), a rejoin's adoption. The sleep timer running out is a
+  pause. Android's audio taken for good by another app reads as one too: its engine says only
+  that it stopped wanting to play. A start whose book is on its way into the engine is past
+  this ("a press during a start's load", `startOnItsWay`), and so is an episode's fetch, under
+  which the loaded book plays on. `playBook` clears the loaded book's state as it begins
+  (`switchBook`), so a play of that book first gives it back (`leaveLoaded`,
+  `takeBackLoaded`): its failed lookup, its pick-up check, its next span's reason, its saves.
+  Add what a start clears there too. A start asked for after another start is not decided here.
 - **Never navigate while the app is in the background.** `/player` and `/finished` are
   root `fullScreenModal`s and iOS cannot present one from the background (a book that
   ended locked with auto-play on came back to a black screen until a relaunch). Code

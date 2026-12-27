@@ -68,6 +68,7 @@ import { DISPLAY_MAX_FONT_SCALE } from '@/components/ui/text';
 import { toast } from '@/components/ui/toast';
 import { contentKey } from '@/lib/content-key';
 import { formatTimeOfDay } from '@/lib/format';
+import { playedAfter, startPressed } from '@/playback/latest-press';
 import { useSleepTimer } from '@/playback/sleep-timer';
 import { usePlayer } from '@/playback/store';
 
@@ -454,6 +455,21 @@ it('a tap again while its start is on its way asks for the same start, never a p
   expect(mockStart.mock.calls).toEqual([[story], [story]]);
   expect(mockToggle).not.toHaveBeenCalled();
   await act(async () => finish(true));
+});
+
+// fe#716: the story that plays, tapped while another one is on its way, is the last tap.
+it('a tap on the story that plays is told as the last press', async () => {
+  mockLoadedKey = contentKey('c', 3, 'kids/a');
+  mockLive = true;
+  mockStories = { status: 'ready', books: [book('kids/a', 'A')], offline: false, more: 'none' };
+  await render(<KidsScreen />);
+  const other = startPressed();
+  const names = screen.getAllByRole('button').map((b) => b.props.accessibilityLabel as string);
+  const story = names.find((name) => / A$/.test(name))!;
+  await act(async () => fireEvent.press(screen.getByRole('button', { name: story })));
+  expect(mockToggle).not.toHaveBeenCalled();
+  expect(mockStart).not.toHaveBeenCalled();
+  expect(playedAfter(other)).toBe(true);
 });
 
 it("shows several shared collections under their own names (a household member's shelf)", async () => {

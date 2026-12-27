@@ -131,6 +131,7 @@ import { queryClient } from '@/api/provider';
 import { contentKey } from '@/lib/content-key';
 import { formatReleaseDate } from '@/lib/format';
 import { playerHref } from '@/lib/paths';
+import { playPressed } from '@/playback/latest-press';
 import { usePlayer } from '@/playback/store';
 import { useSettings } from '@/stores/settings';
 
@@ -328,6 +329,19 @@ describe('EndCredits', () => {
     expect(mockReplace).toHaveBeenCalledWith(playerHref('c1', 1, 'Weir/Project Hail Mary'));
     expect(mockFinishBook).not.toHaveBeenCalled();
     expect(mockRemove).toHaveBeenCalledWith({ libraryId: 1, path: 'Weir/Project Hail Mary' });
+  });
+
+  // fe#716: another loaded book was played while the next one was read.
+  it('says nothing of a start the loaded book took over', async () => {
+    mockStart.mockImplementationOnce(async () => {
+      playPressed();
+      return false;
+    });
+    await mount();
+    await fireEvent.press(screen.getByLabelText('Play Project Hail Mary now'));
+    expect(mockStart).toHaveBeenCalledTimes(1);
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(mockRemove).not.toHaveBeenCalled();
   });
 
   it('a start that fails says so, stops the countdown and leaves Play now to try again', async () => {
