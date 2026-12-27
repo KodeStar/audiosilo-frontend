@@ -570,10 +570,7 @@ class AppModel private constructor(private val context: Context) {
     AddressPicker.pick(a.serverUrl, a.addresses, a.serverId, patient = { ApiClient.patientProbe(it) }) { ApiClient.probeServer(it) }
 
   /** Whether `a` is still the session signed in (not signed out, switched or signed in again). */
-  fun isSession(a: Account): Boolean {
-    val now = _account.value
-    return now?.accountId == a.accountId && now.signedInAt == a.signedInAt
-  }
+  fun isSession(a: Account): Boolean = _account.value?.sameSignIn(a) == true
 
   /**
    * The kept session's client; `base` has answered as `a`'s server, and sends while `holds` (the router's

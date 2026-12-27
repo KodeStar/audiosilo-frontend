@@ -87,9 +87,10 @@ class TokenStore(
   /**
    * The token once opened, for this process: every request asks for it, and opening it is a trip
    * to the Keystore each time. Only this store writes the file, and Start over moves it only in
-   * `holding`, so it is never stale.
+   * `holding`, so it is never stale. Volatile: `load` answers with it without the lock, which
+   * `keepAccount` holds through a synced write while the main thread asks for the token.
    */
-  private var opened: String? = null
+  @Volatile private var opened: String? = null
 
   /** An empty session file marks an explicit sign-out whose account files still need removing. */
   val signOutPending: Boolean
@@ -139,14 +140,16 @@ class TokenStore(
   fun keepAccount(account: Account, accountFile: JsonFile<Account>): Boolean {
     if (signOutPending) return false
     val owner = accountFile.read() ?: return false
-    return owner.accountId == account.accountId && owner.signedInAt == account.signedInAt && accountFile.write(account)
+    return owner.sameSignIn(account) && accountFile.write(account)
   }
 
   /** The token, or null when there is none or it no longer opens (the key went with a reset). */
   fun token(): String? = (load() as? JsonLoad.Value)?.value
 
+  fun load(): JsonLoad<String> = opened?.let { JsonLoad.Value(it) } ?: read()
+
   @Synchronized
-  fun load(): JsonLoad<String> {
+  private fun read(): JsonLoad<String> {
     opened?.let { return JsonLoad.Value(it) }
     val sealed = try {
       file.readBytes()

@@ -41,6 +41,7 @@ import java.time.Instant
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.joinAll
@@ -141,6 +142,21 @@ class TokenStoreTest {
     assertTrue(accountFile.write(null) && store.setToken(null))
     assertFalse("signed out", store.keepAccount(again, accountFile))
     assertNull(accountFile.read())
+  }
+
+  // The main thread asks for the token at every play and send, also while an address refresh keeps
+  // the account (a synced write under the store's lock).
+  @Test
+  fun anOpenedTokenIsAnsweredWhileTheStoreIsHeld() {
+    val store = TokenStore(File(dir, "session.bin"), PlainCipher())
+    assertTrue(store.setToken("token"))
+    var answered: String? = null
+    store.holding {
+      val asker = thread { answered = store.token() }
+      asker.join(5_000)
+      assertFalse("the token waited for the store", asker.isAlive)
+    }
+    assertEquals("token", answered)
   }
 
   @Test

@@ -29,6 +29,9 @@ data class Account(
   /** `<server_id>.<user_id>`, the phone's connection id for the same account. */
   val accountId: String
     get() = accountIdOf(serverId, userId)
+
+  /** Whether `other` is this same sign-in, not only this account signed in again. */
+  fun sameSignIn(other: Account): Boolean = accountId == other.accountId && signedInAt == other.signedInAt
 }
 
 /**
