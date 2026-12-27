@@ -1793,6 +1793,19 @@ reader follows the narration in the book with it.
   again, lets the last go), and its reader form is kept per map object (`readerMapOfOnce`), so
   the phone's Text chip, mounted with each full-player open, neither reads up to 16 MiB again
   nor walks it again.
+  **The map's times are put on the book's own files** (`mapOnAudio`, `readalong-map.ts`,
+  fe#725): they are whole-book seconds on the file lengths in its `audio.files`, and another
+  ffprobe measures an MP3 a few hundredths of a second shorter, which adds up to seconds over a
+  book of many files. Each sentence moves with the file it starts in, by the difference between
+  that file's two starts, and never leaves it (one read on into the next file ends there); files
+  are matched by path, in one Unicode spelling (`pathKey`). The book's side is
+  `useBookAudio`: the player's queue while the book is loaded (the place followed is on its
+  starts), else the item's `files`. The map as it is when every start is within 0.05 s, it has
+  no lengths, its files are not the book's (a Cast queue or a download short of the last), or two
+  of the book's files share a start (a length unknown). Shifted once per map and audio (a `WeakMap`),
+  before the map leaves `useBookReadalong`, so the Text tab, Follow narration and a tapped
+  sentence agree, and the reader document knows nothing of it. Whatever else reads a map's times
+  goes through it too ("Listen from where you read").
   Withholding a map during identification preserves the reader's last Follow narration choice
   and sends the document nothing (a null map would be answered `readalong: none`).
   A local map read uses `meta: { local: true }`, so a disk success neither clears
@@ -2407,7 +2420,8 @@ again too: a token made on a device ends with the sign-ins made there (the serve
   press plays there (`play({ at: { position } })`, a `jump` span); listening is then the
   newer, so no answered key is stored; `PlaceOfferLine` holds the pressed keys of both lines
   for the page's life (a line unmounts while the book plays). A place this device saved itself
-  reads "You read further here", never its own name. `timeAtCfi` (`readalong-map.ts`)
+  reads "You read further here", never its own name. `timeAtCfi` (`readalong-map.ts`), over the
+  map on the book's own files (`mapOnAudio`; the note names those files too, `BookAudio.key`),
   is the start of the last sentence at or before the CFI in `cfi-order.ts`'s order (spine
   step, path steps, offset, a text step with none at `:0`; a range is its parent and start;
   assertions and side bias read past; an element's start is at its first sentence), the map's
@@ -6796,15 +6810,19 @@ are asked, at most 10,000 rows.
   after the book changes, so the store's own download of the book you start always goes first; it
   never changes the playback store. Its reads can wait for the network (a held query), so it asks
   the network rule again right before each book starts (`startOne`): a plan made on Wi-Fi never
-  starts on the mobile data that came back. After held reads, the
-  controller checks the loaded book and settings before publishing slots or downloading.
+  starts on the mobile data that came back. A queued one can wait for long, so the store asks it
+  once more as its turn comes (`turnedAway` in `runOne`, fe#718), and whether this setting is
+  still on (Off only: a lower number leaves what is queued): a no drops it unmarked, and its
+  planner plans it again once Wi-Fi is back or the setting is on. The book you start and the listener's own are
+  never asked, nor a waiting next book they start or ask for (it takes that origin). After held
+  reads, the controller checks the loaded book and settings before publishing slots or downloading.
   A book change schedules a plan for the new book.
 - **Keep the latest episodes** (`keepEpisodes`: Off / 1 / 3 / 5 per show, per device, default Off,
   fe#279; the rules card and Settings, only under `useDownloadsOffered`). Each followed show's newest
   N episodes that are ON their server are kept here; the app never asks a server to fetch one for it
   (the store's `download` refuses an absent episode for the origin `episodes`, and streaming an absent
-  file starts a fetch). A queued one can wait for long, so `latestMayRun` asks again as its turn
-  comes: the setting, the network rule and the item (one that can't be read counts as absent),
+  file starts a fetch). As its turn comes, `turnedAway` asks more of an episode than the network
+  rule (`latestMayRun`): the setting and the item (one that can't be read counts as absent),
   always read afresh for one that waited behind another; one that starts as it is queued goes on
   the item its planner just read. A no drops it unmarked, and it is planned again once it may go.
   A 404 or 503 from its stream asks once more, for a file that went in between. The pure rules are

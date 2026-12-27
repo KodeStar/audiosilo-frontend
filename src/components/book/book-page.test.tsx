@@ -231,7 +231,7 @@ import { ApiError } from '@/api/client';
 import { qk } from '@/api/hooks';
 import { useReachability } from '@/api/reachability';
 import { ADMIN, bridgeJob } from '@/testing/bridge-fixtures';
-import { playerStoreMock } from '@/testing/player-store-mock';
+import { mockQueue, playerStoreMock } from '@/testing/player-store-mock';
 import { useLibraryNames } from '@/stores/library-names';
 import { useSession } from '@/stores/session';
 
@@ -295,7 +295,7 @@ const THIS_BOOK = {
   connectionId: 'home',
   libraryId: 1,
   path: 'Author/Book',
-  queue: { chapters: CHAPTERS.chapters, total: 3000 },
+  queue: mockQueue({ chapters: CHAPTERS.chapters, total: 3000 }),
 };
 
 /** Every test's query clients, emptied once its pages are gone. */

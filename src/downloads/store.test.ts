@@ -4995,12 +4995,12 @@ describe('the offline companion (community metadata kept with a download)', () =
 describe('whose download goes first', () => {
   const settle = () => new Promise((r) => setTimeout(r, 0));
   afterEach(() => {
-    useSettings.setState({ keepEpisodes: 0 });
+    useSettings.setState({ keepAhead: 0, keepEpisodes: 0 });
     mockFetchQuery.mockReset().mockRejectedValue(new Error('not mocked'));
   });
 
   it("the listener's own, then the next books, then the latest episodes", async () => {
-    useSettings.setState({ keepEpisodes: 1, autoDownloadNext: 'wifi' });
+    useSettings.setState({ keepAhead: 2, keepEpisodes: 1, autoDownloadNext: 'wifi' });
     mockFetchQuery.mockResolvedValue({ episode: { downloaded: true } });
     mockResolveClient.mockReturnValue({
       coverUrl: () => 'cover',
@@ -5044,6 +5044,152 @@ describe('whose download goes first', () => {
       'T/Mine',
       'T/Next',
       'T/Episode 1',
+    ]);
+  });
+});
+
+// fe#718: the network rule and the setting are asked as a next book is planned, and again as
+// its turn comes.
+describe('a next book whose turn comes on another network, or with the setting Off', () => {
+  const settle = async () => {
+    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+  const path = (n: string) => `N/${n}`;
+  const at = (n: string) => useDownloads.getState().entries[downloadKey('c1', 2, path(n))];
+  const twoFiles = (n: string) =>
+    makeBook({
+      rel_path: path(n),
+      size: 2,
+      files: [1, 2].map((seq) => ({
+        rel_path: `${path(n)}/${seq}.mp3`,
+        seq,
+        duration: 1,
+        format: 'mp3',
+        size: 1,
+      })),
+    });
+  const ask = (n: string, origin?: DownloadOrigin) =>
+    useDownloads.getState().download('c1', 2, twoFiles(n), undefined, origin);
+  /** The books whose place the server was asked for. */
+  const placesAsked = () => mockFetchServerProgress.mock.calls.map((call: unknown[]) => call[3]);
+  /** The audio files fetched, in order. */
+  let streamed: string[];
+  /** Ends the first book's transfer, which the others wait behind. */
+  let letGo: () => void;
+  /** `first` downloading on Wi-Fi, then `next` queued behind it by `origin`. */
+  const queueBehind = async (first: string, next: string, origin?: DownloadOrigin) => {
+    const landed = new Promise<void>((r) => (letGo = r));
+    mockEngine.downloadFile.mockImplementation(async (...a: unknown[]) => {
+      const url = String(a[4]);
+      if (url === 'cover') return 'local:cover';
+      streamed.push(url);
+      if (url.startsWith(path(first))) await landed;
+      return `live:c1:2:${String(a[2])}:${String(a[3])}`;
+    });
+    await ask(first);
+    await settle();
+    await expect(ask(next, origin)).resolves.toBe('queued');
+  };
+  beforeEach(() => {
+    streamed = [];
+    mockFetchServerProgress.mockClear();
+    useSettings.setState({ autoDownloadNext: 'wifi', keepAhead: 2 });
+    mockCanAutoDownload.mockReset().mockResolvedValue(true);
+    mockResolveClient.mockReturnValue({
+      coverUrl: () => 'cover',
+      proxyHeadersFor: () => undefined,
+      streamUrl: (_lib: number, file: string) => file,
+    } as unknown as ApiClient);
+  });
+  afterEach(() => {
+    useSettings.setState({ keepAhead: 0 });
+    mockCanAutoDownload.mockReset().mockResolvedValue(true);
+  });
+
+  it('downloads on Wi-Fi still', async () => {
+    await queueBehind('First 1', 'Ahead 1', 'keep-ahead');
+    letGo();
+    await settle();
+    expect(mockCanAutoDownload).toHaveBeenLastCalledWith('wifi');
+    expect(at('Ahead 1')).toMatchObject({ status: 'downloaded', origin: 'keep-ahead' });
+  });
+
+  it('is dropped unmarked on mobile data, and downloads once planned again on Wi-Fi', async () => {
+    await queueBehind('First 2', 'Ahead 2', 'keep-ahead');
+    mockCanAutoDownload.mockResolvedValue(false);
+    letGo();
+    await settle();
+    // The one the listener asked for went on.
+    expect(at('First 2')?.status).toBe('downloaded');
+    expect(at('Ahead 2')).toBeUndefined();
+    expect(streamed.filter((url) => url.startsWith(path('Ahead 2')))).toEqual([]);
+    expect(placesAsked()).toEqual([path('First 2')]);
+    expect(isDeclined('c1', 2, path('Ahead 2'))).toBe(false);
+    // Wi-Fi again: its planner asks for it again.
+    mockCanAutoDownload.mockResolvedValue(true);
+    await expect(ask('Ahead 2', 'keep-ahead')).resolves.toBe('queued');
+    await settle();
+    expect(at('Ahead 2')?.status).toBe('downloaded');
+  });
+
+  it('is dropped unmarked once the setting is Off, not at a lower number', async () => {
+    await queueBehind('First 5', 'Ahead 5', 'keep-ahead');
+    useSettings.setState({ keepAhead: 1 });
+    letGo();
+    await settle();
+    expect(at('Ahead 5')?.status).toBe('downloaded');
+    await queueBehind('First 6', 'Ahead 6', 'keep-ahead');
+    useSettings.setState({ keepAhead: 0 });
+    letGo();
+    await settle();
+    expect(at('First 6')?.status).toBe('downloaded');
+    expect(at('Ahead 6')).toBeUndefined();
+    expect(streamed.filter((url) => url.startsWith(path('Ahead 6')))).toEqual([]);
+    expect(isDeclined('c1', 2, path('Ahead 6'))).toBe(false);
+  });
+
+  it.each<[string, DownloadOrigin | undefined]>([
+    ['started', 'auto'],
+    ['asked for', undefined],
+  ])('is never turned away once the listener %s it', async (what, origin) => {
+    const next = `Ahead ${what}`;
+    await queueBehind(`First ${what}`, next, 'keep-ahead');
+    await expect(ask(next, origin)).resolves.toBe('exists');
+    mockCanAutoDownload.mockResolvedValue(false);
+    useSettings.setState({ keepAhead: 0 });
+    letGo();
+    await settle();
+    expect(at(next)).toMatchObject({ status: 'downloaded', origin: origin ?? 'listener' });
+  });
+
+  it('leaves one the listener asked for while the network was being asked', async () => {
+    let answer!: (allowed: boolean) => void;
+    mockCanAutoDownload.mockImplementation(() => new Promise((r) => (answer = r)));
+    await ask('Ahead 3', 'keep-ahead');
+    await settle();
+    await expect(ask('Ahead 3')).resolves.toBe('exists');
+    answer(false);
+    await settle();
+    expect(at('Ahead 3')).toMatchObject({ status: 'downloaded', origin: 'listener' });
+  });
+
+  it("keeps the files a failed one finished for the listener's Retry, on any network", async () => {
+    mockEngine.downloadFile.mockImplementation(async (...a: unknown[]) => {
+      if (a[4] === `${path('Ahead 4')}/2.mp3`) throw new Error('Download failed (503)');
+      return `live:c1:2:${String(a[2])}:${String(a[3])}`;
+    });
+    await ask('Ahead 4', 'keep-ahead');
+    // A failure, not a turn: mobile data now doesn't drop it with its file.
+    mockCanAutoDownload.mockResolvedValue(false);
+    await settle();
+    expect(at('Ahead 4')).toMatchObject({ status: 'error', failure: { status: 503, kept: 0.5 } });
+    streamed = [];
+    await queueBehind('First 4', 'Ahead 4');
+    letGo();
+    await settle();
+    expect(at('Ahead 4')).toMatchObject({ status: 'downloaded', origin: 'listener' });
+    expect(streamed.filter((url) => url.startsWith(path('Ahead 4')))).toEqual([
+      `${path('Ahead 4')}/2.mp3`,
     ]);
   });
 });

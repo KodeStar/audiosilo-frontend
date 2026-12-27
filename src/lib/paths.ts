@@ -25,6 +25,18 @@ export function pathLeaf(relPath: string): string {
   return parts[parts.length - 1] ?? '';
 }
 
+/** A path in the one Unicode spelling (NFC) two spellings of it share, to compare paths by: a
+ * route's or a map's can differ from the disk's, which the server lists. Never sent. */
+export const pathKey = (relPath: string): string =>
+  typeof relPath.normalize === 'function' ? relPath.normalize('NFC') : relPath;
+
+/** A file's name in its book: its path inside the book's folder (a disc
+ * folder stays), else its leaf. */
+export function fileName(relPath: string, bookPath: string): string {
+  const prefix = bookPath ? `${bookPath.replace(/\/+$/, '')}/` : '';
+  return prefix && relPath.startsWith(prefix) ? relPath.slice(prefix.length) : pathLeaf(relPath);
+}
+
 /** A book's title as shown: its own, else its file or folder name. */
 export function bookTitle(title: string | undefined, relPath: string): string {
   return title || pathLeaf(relPath);

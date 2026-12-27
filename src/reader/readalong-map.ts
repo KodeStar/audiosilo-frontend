@@ -1,7 +1,10 @@
 import type { ReadalongMap, ReadalongSpan } from '@/api/types';
+import { pathKey } from '@/lib/paths';
 import { isRecord } from '@/lib/storage-keys';
 import { utf8Length } from '@/lib/utf8';
+import { fileStartsOf } from '@/playback/book-queue';
 
+import type { BookAudio } from './book-audio';
 import { type CfiPoint, cfiPoint, compareCfi, pointWithin } from './cfi-order';
 
 /**
@@ -96,6 +99,94 @@ export function parseReadalongMap(data: unknown): CheckedReadalongMap | null {
 /** Whether a checked map has any sentence to follow. */
 export function hasSpans(map: Pick<ReadalongMap, 'sections'>): boolean {
   return map.sections.some((s) => s.spans.length > 0);
+}
+
+/** A file start this close (seconds) to the map's moves nothing: the times are rounded to
+ * 0.01, and nobody sees a highlight this late. */
+const MIN_SHIFT_S = 0.05;
+
+/** Where each audio file of a map is in the book as it is played: its start in the map, and
+ * its start and length there. */
+type PlacedFile = { from: number; to: number; length: number };
+
+/** A map's files placed on `audio`, matched by path (both are relative to the book's folder);
+ * null when they are not the book's files, one has no length in the map, or none is moved. */
+function placeFiles(files: ReadalongMap['audio']['files'], audio: BookAudio): PlacedFile[] | null {
+  if (files.length !== audio.files.length) return null;
+  const byPath = new Map(audio.files.map((f) => [f.path, f]));
+  const starts = fileStartsOf(files);
+  const placed: PlacedFile[] = [];
+  let moved = false;
+  for (let i = 0; i < files.length; i++) {
+    const { duration } = files[i];
+    const path = pathKey(files[i].path);
+    const file = byPath.get(path);
+    // Each path once: a map naming one twice misses.
+    if (!file || !byPath.delete(path) || !(duration > 0)) return null;
+    placed.push({ from: starts[i], to: file.start, length: file.duration });
+    moved ||= Math.abs(file.start - starts[i]) >= MIN_SHIFT_S;
+  }
+  return moved ? placed : null;
+}
+
+type MapSections = Pick<ReadalongMap, 'sections'>;
+/** Each map's sentences as last placed (`mapOnAudio`), with the audio they were placed on. */
+const placedMaps = new WeakMap<MapSections, { key: string; map: MapSections }>();
+
+/**
+ * A map with its times on the book's own timeline (fe#725). The map's are whole-book seconds
+ * on the file lengths it was made with (`audio.files`), and another ffprobe can measure an MP3
+ * a few hundredths of a second shorter: in a book of 100 files that adds up to seconds. So
+ * each sentence is moved with the file it starts in, by the difference between the file's two
+ * starts, and never leaves that file; one read on into the next file (a book cut mid-sentence)
+ * ends there. The map itself when nothing moves: its
+ * lengths are the book's, it has none, or its files are not the book's (`placeFiles`). Every
+ * reader of a map's times goes through here. The same object for the same map and audio, so
+ * a surface opened again neither walks it nor sends it again.
+ */
+export function mapOnAudio(
+  map: Pick<ReadalongMap, 'sections' | 'audio'>,
+  audio: BookAudio | null,
+): MapSections {
+  if (!audio) return map;
+  const last = placedMaps.get(map);
+  if (last?.key === audio.key) return last.map;
+  const files = placeFiles(map.audio.files, audio);
+  if (!files) return map;
+  // The file a time is in. A start is rounded, so one just short of a file's is that file's.
+  // Sentences come in order, nearly always: the search goes on from the last one's file.
+  let at = 0;
+  const fileAt = (t: number): number => {
+    while (at > 0 && t < files[at].from - MIN_SHIFT_S) at--;
+    while (at + 1 < files.length && t >= files[at + 1].from - MIN_SHIFT_S) at++;
+    return at;
+  };
+  const place = (t: number, { from, to, length }: PlacedFile): number => {
+    const inFile = Math.max(0, t - from);
+    const seconds = to + (length > 0 ? Math.min(inFile, length) : inFile);
+    // Never rounded to just before the file: played from there, a file's first sentence is the
+    // end of the file before (and named by its chapter).
+    return Math.max(to, Math.round(seconds * 1000) / 1000);
+  };
+  // The file a sentence starting in file `i` ends in: the next one when it reads on past its
+  // own, unless the book plays another file in between.
+  const endFile = (end: number, i: number): PlacedFile => {
+    const file = files[i];
+    const next = files.at(i + 1);
+    const follows = next && Math.abs(next.to - (file.to + file.length)) < MIN_SHIFT_S;
+    return follows && end > next.from ? next : file;
+  };
+  const placed: MapSections = {
+    sections: map.sections.map(({ href, spans }) => ({
+      href,
+      spans: spans.map(({ cfi, start, end }) => {
+        const i = fileAt(start);
+        return { cfi, start: place(start, files[i]), end: place(end, endFile(end, i)) };
+      }),
+    })),
+  };
+  placedMaps.set(map, { key: audio.key, map: placed });
+  return placed;
 }
 
 /** What the reader document is sent of a map (`readalong {map}`): its sections' hrefs and

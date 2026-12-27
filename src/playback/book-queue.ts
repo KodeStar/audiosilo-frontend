@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 
 import type { FilePlace } from '@/lib/paths';
 import type { ApiClient } from '@/api/client';
-import type { Book, Chapter, ChaptersResponse } from '@/api/types';
+import type { Book, BookFile, Chapter, ChaptersResponse } from '@/api/types';
 
 import { wallClockSeconds } from './rate';
 import type { PlaybackChapter, PlaybackTrack } from './types';
@@ -133,16 +133,19 @@ export type FileSpec = { path: string; duration: number; size: number };
  */
 export function bookFileSpecs(book: Book, chapterData?: ChaptersResponse): FileSpec[] {
   const files = bookFileList(book, chapterData);
-  if (files.length > 0) {
-    return [...files]
-      .sort((a, b) => a.seq - b.seq)
-      .map((f) => ({ path: f.rel_path, duration: f.duration, size: f.size }));
-  }
+  if (files.length > 0) return filesInOrder(files);
   const rawChapters = chapterData?.chapters ?? book.chapters ?? [];
   if (rawChapters.length > 0) {
     return distinctFilesFromChapters(rawChapters).map((s) => ({ ...s, size: 0 }));
   }
   return [{ path: book.rel_path, duration: book.duration, size: book.size }];
+}
+
+/** A server's file list in play order. */
+export function filesInOrder(files: readonly BookFile[]): FileSpec[] {
+  return [...files]
+    .sort((a, b) => a.seq - b.seq)
+    .map((f) => ({ path: f.rel_path, duration: f.duration, size: f.size }));
 }
 
 /** The server's file list for a book (the chapters response's, else the book's), `[]` when

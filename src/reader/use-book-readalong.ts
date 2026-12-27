@@ -22,9 +22,10 @@ import { contentKey } from '@/lib/content-key';
 import { useDeviceOnline } from '@/lib/device-online';
 import { offlineState } from '@/lib/offline-state';
 
+import { useBookAudio } from './book-audio';
 import type { OpenedEbook } from './ebook-identity';
 import { readalongReady } from './readalong-gating';
-import { hasSpans, type ReaderReadalongMap, readerMapOf } from './readalong-map';
+import { hasSpans, mapOnAudio, type ReaderReadalongMap, readerMapOf } from './readalong-map';
 
 /** Where a book's read-along map is read from: the download's copy (`local`), the server
  * (`server`), or nowhere (null: none to follow). */
@@ -86,8 +87,9 @@ export type BookReadalongMap = {
   /** The recorded download identity rejected the map before a host selected its file.
    * Mount the host without a map so an unreadable download can fall back to the server. */
   selectingEbook: boolean;
-  /** The map's sections and spans for the reader (`readerMapOf`; memoised per map), or
-   * null: none to follow (no map, a stale one, one with no sentence, or its read failed). */
+  /** The map's sections and spans for the reader (`readerMapOf`; memoised per map), their
+   * times on the book's own files (`mapOnAudio`), or null: none to follow (no map, a stale
+   * one, one with no sentence, or its read failed). */
   map: ReaderReadalongMap | null;
   /** Still reading it: nothing is shown about read-along yet. */
   pending: boolean;
@@ -153,7 +155,7 @@ export const downloadedReadalongQuery = (
  */
 export function useBookReadalong(
   ref: { connectionId: string; libraryId: number; path: string },
-  book: Pick<Book, 'ebook' | 'readalong'> | undefined,
+  book: Pick<Book, 'ebook' | 'readalong' | 'files'> | undefined,
   readable: boolean,
   enabled = true,
   options: { reselectOnDownloadChange?: boolean } = {},
@@ -240,7 +242,11 @@ export function useBookReadalong(
         : readalongFailure(read?.error);
   const refetch = read?.refetch;
   const retry = useCallback(() => void refetch?.(), [refetch]);
-  const map = useMemo(() => (data && hasSpans(data) ? readerMapOfOnce(data) : null), [data]);
+  const audio = useBookAudio(ref, book, data !== undefined);
+  const map = useMemo(
+    () => (data && hasSpans(data) ? readerMapOfOnce(mapOnAudio(data, audio)) : null),
+    [data, audio],
+  );
   // The map read last stays in the cache while no surface shows it (`pinMap`): the phone's
   // Text chip asks on every full-player open, and a map runs to 16 MiB.
   const client = useQueryClient();

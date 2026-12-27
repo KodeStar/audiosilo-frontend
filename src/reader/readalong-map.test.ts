@@ -1,12 +1,16 @@
+import { locate } from '@/playback/book-queue';
+
 import {
   cfiAt,
   checkReadalongSpan,
   hasSpans,
+  mapOnAudio,
   MAX_READALONG_CFI_BYTES,
   parseReadalongMap,
   readerMapOf,
   timeAtCfi,
 } from './readalong-map';
+import type { BookAudio } from './book-audio';
 
 // The player's check of a read-along map (Bridge Phase 3c): the server checks only its head,
 // so every span is checked here, field by field.
@@ -110,6 +114,133 @@ describe('parseReadalongMap', () => {
       dropped: 0,
     });
     expect(hasSpans(map!)).toBe(false);
+  });
+});
+
+describe('mapOnAudio (fe#725)', () => {
+  type Lengths = [name: string, duration: number][];
+  /** `1.mp3`, `2.mp3` and on, of these lengths. */
+  const files = (...durations: number[]): Lengths => durations.map((d, i) => [`${i + 1}.mp3`, d]);
+  const hundred = (duration: number) => files(...Array<number>(100).fill(duration));
+  /** A map of `lengths` with one sentence 5 s into each file, or the given ones. */
+  const mapOf = (lengths: Lengths, spans?: ReturnType<typeof span>[]) => {
+    let from = 0;
+    const made = lengths.map(([, duration]) => {
+      const s = span(from + 5, from + 7);
+      from += duration;
+      return s;
+    });
+    return {
+      audio: { duration: from, files: lengths.map(([path, duration]) => ({ path, duration })) },
+      sections: [{ href: 'a.xhtml', spans: spans ?? made }],
+    };
+  };
+  const audioOf = (lengths: Lengths): BookAudio => {
+    let from = 0;
+    const laid = lengths.map(([path, duration]) => {
+      const file = { path, start: from, duration };
+      from += duration;
+      return file;
+    });
+    return { files: laid, key: JSON.stringify(laid) };
+  };
+  const times = (map: { sections: { spans: { start: number; end: number }[] }[] }) =>
+    map.sections.flatMap((s) => s.spans.map(({ start, end }) => [start, end]));
+
+  it('moves each sentence with its file: 100 files, each 0.044 s shorter', () => {
+    const placed = times(mapOnAudio(mapOf(hundred(600)), audioOf(hundred(599.956))));
+    placed.forEach(([start, end], i) => {
+      expect(start).toBeCloseTo(i * 599.956 + 5, 2);
+      expect(end - start).toBeCloseTo(2, 2);
+    });
+    // 4.4 s of drift by the last file.
+    expect(placed[99][0]).toBeCloseTo(99 * 600 + 5 - 4.356, 2);
+  });
+
+  it('moves what follows a longer file later', () => {
+    const placed = mapOnAudio(mapOf(files(10, 10, 10)), audioOf(files(10, 11.5, 10)));
+    expect(times(placed)).toEqual([
+      [5, 7],
+      [15, 17],
+      [26.5, 28.5],
+    ]);
+  });
+
+  it('goes by path, not by place, for files in another order', () => {
+    const one: Lengths[number] = ['1.mp3', 10];
+    const two: Lengths[number] = ['CD/2.mp3', 20];
+    const three: Lengths[number] = ['3.mp3', 30.004];
+    // The first sentence of 3.mp3 is rounded to just short of the file's start.
+    const map = mapOf([one, two, three], [span(1, 2), span(12, 13), span(29.99, 33)]);
+    expect(times(mapOnAudio(map, audioOf([three, one, two])))).toEqual([
+      [31.004, 32.004],
+      [42.004, 43.004],
+      [0, 3],
+    ]);
+  });
+
+  it('never lets a sentence leave its file', () => {
+    const map = mapOf(files(10, 10), [span(9.6, 9.9), span(12, 25)]);
+    expect(times(mapOnAudio(map, audioOf(files(9.5, 10))))).toEqual([
+      [9.5, 9.5],
+      [11.5, 19.5],
+    ]);
+  });
+
+  // A book cut mid-sentence: it stays lit, and turns the page, on into the file played next.
+  it('ends a sentence read on into the next file there, unless another plays in between', () => {
+    const map = mapOf(files(10, 10, 10), [span(8, 14)]);
+    const [one, two, three] = files(9.5, 10, 10);
+    expect(times(mapOnAudio(map, audioOf([one, two, three])))).toEqual([[8, 13.5]]);
+    expect(times(mapOnAudio(map, audioOf([one, three, two])))).toEqual([[8, 9.5]]);
+    expect(times(mapOnAudio(map, audioOf([two, three, one])))).toEqual([[28, 29.5]]);
+  });
+
+  // Rounded down, it was played from the end of the file before, and named by its chapter.
+  it("puts a file's first sentence in that file, whatever its start's decimals", () => {
+    const lengths = hundred(599.955918);
+    const audio = audioOf(lengths);
+    const first = lengths.map((_, i) => span(i * 600, i * 600 + 2));
+    const placed = times(mapOnAudio(mapOf(hundred(600), first), audio));
+    const starts = audio.files.map((f) => f.start);
+    expect(placed.map(([start]) => locate(starts, start).index)).toEqual(lengths.map((_, i) => i));
+  });
+
+  it('places every sentence whatever order the map lists them in', () => {
+    const map = mapOf(files(10, 10, 10), [span(25, 26), span(5, 6), span(15, 16)]);
+    expect(times(mapOnAudio(map, audioOf(files(9, 9, 9))))).toEqual([
+      [23, 24],
+      [5, 6],
+      [14, 15],
+    ]);
+  });
+
+  it('moves by the start of a file whose own length is unknown', () => {
+    expect(times(mapOnAudio(mapOf(files(10, 10)), audioOf(files(9, 0))))).toEqual([
+      [5, 7],
+      [14, 16],
+    ]);
+  });
+
+  it.each<[string, Lengths, BookAudio | null]>([
+    ['has no file lengths', [], audioOf(files(9, 9))],
+    ['is of a book whose files are not known', files(10, 10), null],
+    ['names fewer files than the book', [['2.mp3', 10]], audioOf(files(9, 9))],
+    ['names another file', [...files(10), ['x.mp3', 10]], audioOf(files(9, 9))],
+    ['names a file twice', [...files(10), ...files(10)], audioOf(files(9, 9))],
+    ['has a file of no length', files(0, 10), audioOf(files(9, 9))],
+    ['has the lengths of the book', hundred(600), audioOf(hundred(600.0002))],
+  ])('leaves a map alone that %s', (_what, lengths, audio) => {
+    const map = mapOf(lengths, [span(12, 13)]);
+    expect(mapOnAudio(map, audio)).toBe(map);
+  });
+
+  it('answers the same object for the same audio, and places it again on other lengths', () => {
+    const map = mapOf(files(10, 10));
+    const placed = mapOnAudio(map, audioOf(files(9, 9)));
+    expect(mapOnAudio(map, audioOf(files(9, 9)))).toBe(placed);
+    expect(times(mapOnAudio(map, audioOf(files(8, 9))))[1]).toEqual([13, 15]);
+    expect(mapOnAudio(map, audioOf(files(10, 10)))).toBe(map);
   });
 });
 
