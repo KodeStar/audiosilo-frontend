@@ -112,7 +112,10 @@ jest.mock('@/api/provider', () => ({
     fetchQuery: () => Promise.reject(new Error('not mocked')),
   },
 }));
-jest.mock('@/api/podcast-cache', () => ({ markEpisodeOnServer: () => {} }));
+jest.mock('@/api/podcast-cache', () => ({
+  markEpisodeGone: () => {},
+  markEpisodeOnServer: () => {},
+}));
 jest.mock('@/api/hooks', () => ({
   useSavedProgress: () => undefined,
   cachedCapability: () => undefined,

@@ -172,8 +172,10 @@ function emitAnswer(queryKey: unknown[], data: unknown, manual?: boolean) {
   }
 }
 // The show's cached episode lists (its own tests): what a fetched episode marks them with.
+const mockMarkEpisodeGone = jest.fn();
 const mockMarkEpisodeOnServer = jest.fn();
 jest.mock('@/api/podcast-cache', () => ({
+  markEpisodeGone: (...a: unknown[]) => mockMarkEpisodeGone(...a),
   markEpisodeOnServer: (...a: unknown[]) => mockMarkEpisodeOnServer(...a),
 }));
 const mockFetchServerProgress = jest.fn(async (..._a: unknown[]): Promise<unknown> => null);
@@ -3064,13 +3066,9 @@ describe('podcast episodes', () => {
       beforeEach(() => {
         onServer['Show/Monday.mp3'] = onServer['Show/Tuesday.mp3'] = true;
         asked = [];
-        const cached = {
-          'Show/Monday.mp3': episodeBook(true),
-          'Show/Tuesday.mp3': episodeBook(true),
-        };
         mockFetchQuery.mockImplementation(async (o) => {
           const path = o.queryKey[3] as keyof typeof onServer;
-          if ((o as { staleTime?: number }).staleTime) return cached[path];
+          if ((o as { staleTime?: number }).staleTime) return episodeBook(true, { rel_path: path });
           asked.push(path);
           return episode(path);
         });
@@ -3094,15 +3092,19 @@ describe('podcast episodes', () => {
         expect(entry()?.status).toBe('downloaded');
         expect(asked).toEqual(['Show/Tuesday.mp3']);
         expect(tuesday()).toBeUndefined();
+        // The lists say so too, or its planner would ask for it again.
+        expect(mockMarkEpisodeGone.mock.calls.map((c) => c.slice(1))).toEqual([
+          ['c1', 2, 'Show', 'Show/Tuesday.mp3'],
+        ]);
         expect(streamed()).toEqual(['stream:2:Show/Monday.mp3']);
       });
 
-      it.each<[number, boolean]>([
-        [503, false],
-        [404, false],
-        [503, true],
-        [500, false],
-      ])('ends one whose stream answers %i (still listed: %s)', async (status, listed) => {
+      it.each<[string, number, boolean]>([
+        ['drops', 503, false],
+        ['drops', 404, false],
+        ['fails', 503, true],
+        ['fails', 500, false],
+      ])('%s one whose stream answers %i (still listed: %s)', async (end, status, listed) => {
         mockEngine.downloadFile.mockImplementation(async (...a: unknown[]) => {
           if (a[4] !== 'stream:2:Show/Monday.mp3') return 'local';
           onServer['Show/Monday.mp3'] = listed;
@@ -3110,8 +3112,7 @@ describe('podcast episodes', () => {
         });
         await askBoth();
         await settle();
-        // Gone: dropped, unmarked. Any other failure stays one.
-        if (status !== 500 && !listed) expect(entry()).toBeUndefined();
+        if (end === 'drops') expect(entry()).toBeUndefined();
         else expect(entry()).toMatchObject({ status: 'error', failure: { status } });
         expect(isDeclined('c1', 2, 'Show/Monday.mp3')).toBe(false);
         expect(tuesday()?.status).toBe('downloaded');

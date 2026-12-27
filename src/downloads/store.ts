@@ -14,7 +14,7 @@ import {
   itemQuery,
   qk,
 } from '@/api/hooks';
-import { markEpisodeOnServer } from '@/api/podcast-cache';
+import { markEpisodeGone, markEpisodeOnServer } from '@/api/podcast-cache';
 import { queryClient } from '@/api/provider';
 import {
   saveServerSnapshot,
@@ -2409,7 +2409,8 @@ async function keepCachedServerPlace(
  * of them in the queue: meanwhile the setting can be turned off or the device leave Wi-Fi, and
  * its server drop the file (it keeps its own newest ones). Streaming it then would have the
  * server fetch it again, which only a listener may ask for, so one whose item can't be read
- * now is not fetched either. The item is the server's answer now, at most `itemAge` ms old.
+ * now is not fetched either. `itemAge`: how old a cached item may be, in ms. One found gone is
+ * marked so in the cached lists, or its planner would ask for it again (as in `startOne`).
  */
 async function latestMayRun(
   api: ApiClient,
@@ -2422,7 +2423,10 @@ async function latestMayRun(
     ...itemQuery(connectionId, api, libraryId, path),
     staleTime: itemAge,
   }).catch(() => null);
-  return !!item && !isAbsentEpisode(item);
+  if (!item) return false;
+  if (!item.episode || !isAbsentEpisode(item)) return true;
+  markEpisodeGone(queryClient, connectionId, libraryId, item.episode.show_path, path);
+  return false;
 }
 
 /** How old the item may be for a latest episode that starts as it is queued: its planner read
