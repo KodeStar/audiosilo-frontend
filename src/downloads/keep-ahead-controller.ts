@@ -34,8 +34,9 @@ import {
   planLoop,
   planWindow,
   registrySignature,
+  startOne,
 } from './plan-runner';
-import { useDownloads } from './store';
+import { isDeclined, useDownloads } from './store';
 
 /**
  * "Keep the next books ready", acting on the pure plan (`keep-ahead.ts`) through the runner
@@ -55,6 +56,9 @@ import { useDownloads } from './store';
  * the book changes before planning. With the setting off (the default) nothing here
  * downloads anything, so the app behaves as before.
  *
+ * One book it plans is the loaded one: a next book it had planned, started where the network
+ * rule held its download back (`askStarted`). The store asked the rule once, as it started.
+ *
  * Framework-free, started once from `src/app/_layout.tsx` like `startAutoSleep`.
  */
 
@@ -72,6 +76,48 @@ const publish = (status: KeepAheadStatus, slots: KeepAheadSlot[] = []) =>
 /** The books planned last, and the loaded book they come after (`currentSignature`). */
 let planned: { after: string; window: readonly AheadBook[] } | null = null;
 let restated = 0;
+
+/** The loaded book, when it was one of the next books planned before it was started, until its
+ * download is settled (`askStarted`). */
+let started: AheadBook | null = null;
+
+/** Another book was loaded: was it one of the next books? The same one loaded again, or
+ * nothing, leaves the answer as it is. */
+function noteStarted(): void {
+  const key = currentSignature();
+  if (!key || (started && contentKeyOf(started) === key)) return;
+  started = planned?.window.find((b) => contentKeyOf(b) === key) ?? null;
+}
+
+/**
+ * Get the next book the listener started on mobile data, now the network rule allows it
+ * (fe#732): its turn in the queue passed it by, or it was never queued, and the store asked the
+ * rule only as it started. It stays a next book (`keep-ahead`), so the rule is asked again at its
+ * turn and a turn that passes it by asks here once more. Settled for good by its download, by one
+ * that failed, by the listener's cancel or removal, or by the store turning it away.
+ */
+async function askStarted(
+  finished: ReadonlySet<string>,
+  currentPlan: () => boolean,
+): Promise<void> {
+  const book = started;
+  const key = book && contentKeyOf(book);
+  if (!book || key !== currentSignature()) return;
+  const settled = () => {
+    if (started === book) started = null;
+  };
+  const held = useDownloads.getState().entries[key];
+  const onItsWay = held?.status === 'queued' || held?.status === 'downloading';
+  if (onItsWay && held.origin === 'keep-ahead') return;
+  if (held || finished.has(key) || isDeclined(book.connectionId, book.libraryId, book.path))
+    return settled();
+  try {
+    const outcome = await startOne(book, 'keep-ahead', currentPlan);
+    if (outcome === 'unsupported' || outcome === 'transcoded' || outcome === 'no-space') settled();
+  } catch {
+    // Its item didn't load: the next plan asks again.
+  }
+}
 
 /**
  * Say what keeping the books planned last means now, at once: a setting or the network changed,
@@ -210,6 +256,10 @@ export async function runKeepAhead(active = () => true): Promise<void> {
       finishedKeys(client, current.connectionId),
     ]);
     if (!currentPlan()) return;
+    if (network === 'allowed') {
+      await askStarted(finished, currentPlan);
+      if (!currentPlan()) return;
+    }
     // The series only fills what the queue leaves.
     const fromQueue = aheadWindow({ count, current, queue, series: [], finished });
     const series =
@@ -276,10 +326,16 @@ function runKeepAheadController(): () => void {
     inputs = !on
       ? []
       : [
-          watch(currentSignature, (fn) =>
-            usePlayer.subscribe((s, prev) => {
-              if (s.nowPlaying !== prev.nowPlaying) fn();
-            }),
+          watch(
+            currentSignature,
+            (fn) =>
+              usePlayer.subscribe((s, prev) => {
+                if (s.nowPlaying !== prev.nowPlaying) fn();
+              }),
+            () => {
+              noteStarted();
+              schedule();
+            },
           ),
           watch(registrySignature, onRegistryChange),
           queryClient.getQueryCache().subscribe((event) => {

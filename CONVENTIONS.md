@@ -6879,13 +6879,18 @@ are asked, at most 10,000 rows.
   planner plans it again once Wi-Fi is back or the setting is on. The book you start and the listener's own are
   never asked, nor a waiting next book they start or ask for (it takes that origin). After held
   reads, the controller checks the loaded book and settings before publishing slots or downloading.
-  A book change schedules a plan for the new book. A setting or the network that changes also says
-  at once what the books planned last mean now (`restateKeepAhead`, no reads, starts nothing): the
-  plan it asks for can be held for the network, and the page went on saying "downloading" (fe#468).
+  A book change schedules a plan for the new book. The store asks the rule for the book you start
+  once, as it starts, so a next book started on mobile data stayed undownloaded: while it is still
+  the loaded book, the first plan the rule allows gets it before the next ones (`askStarted`,
+  fe#732). It stays a `keep-ahead` download, so its turn asks the rule again; one cancelled,
+  removed, failed or finished is not asked for. A book it had not planned never is.
+  A setting or the network that changes also says at once what the books planned last mean now
+  (`restateKeepAhead`, no reads, starts nothing): the plan it asks for can be held for the network,
+  and the page went on saying "downloading" (fe#468).
   Both planners plan on `onNetworkChange`, which speaks only when the type, the connection or
-  whether it reaches the internet changed: Android reports the same network again about every 3 s, and each
-  report put the 4 s settle off again, for up to 40 s after launch (fe#721). Until a plan has read
-  what there is to keep, the status is `unknown` and its line says nothing.
+  whether it reaches the internet changed: Android reports the same network again about every 3 s,
+  and each report put the 4 s settle off again, for up to 40 s after launch (fe#721). Until a plan
+  has read what there is to keep, the status is `unknown` and its line says nothing.
 - **Keep the latest episodes** (`keepEpisodes`: Off / 1 / 3 / 5 per show, per device, default Off,
   fe#279; the rules card and Settings, only under `useDownloadsOffered`). Each followed show's newest
   N episodes that are ON their server are kept here; the app never asks a server to fetch one for it

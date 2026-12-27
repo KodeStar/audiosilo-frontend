@@ -76,7 +76,7 @@ function markTooBig(origin: DownloadOrigin, key: string) {
  * Resolves what the downloads store did with it, the network rule's answer when it no longer
  * lets it start, or `gone` for a latest episode its server let go of since the list said it was
  * there: the lists now say so, which plans again without it. */
-async function startOne(
+export async function startOne(
   book: AheadBook,
   origin: DownloadOrigin,
   current: () => boolean,
