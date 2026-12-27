@@ -2,6 +2,7 @@ import * as Network from 'expo-network';
 import { Platform } from 'react-native';
 import { create } from 'zustand';
 
+import { networkKey } from '@/lib/network';
 import { type Connection, onConnectionRemoved, useSession } from '@/stores/session';
 
 import { type ApiClient, isNoAnswerError, UnexpectedServerAnswerError } from './client';
@@ -286,7 +287,7 @@ export function deviceNetworkChanged(
 ): void {
   // Only a change: Android also reports each change of a network's capabilities (signal,
   // bandwidth), often in bursts, and those must not probe a server that is down each time.
-  const key = `${state.isConnected}|${state.type}|${state.isInternetReachable}`;
+  const key = networkKey(state);
   if (key === lastNetwork) return;
   lastNetwork = key;
   if (state.isConnected === false) {

@@ -32,13 +32,15 @@ export async function canAutoDownload(mode: AutoDownloadMode): Promise<boolean> 
 const isLanType = (type: Network.NetworkStateType | undefined): boolean =>
   type === Network.NetworkStateType.WIFI || type === Network.NetworkStateType.ETHERNET;
 
-/**
- * Calls `changed` each time `read` of the device's network says something else than before
- * (`was`: undefined for a report that beats the first read, when that can't be told). Android
- * reports its network again every few seconds, changed or not (the signal's strength moved).
- * Returns the stop; the web reports nothing, and a platform without network events is not
- * watched.
- */
+/** What makes two network reports the same one: Android reports its network again every few
+ * seconds, changed or not (the signal's strength moved). */
+export const networkKey = (
+  s: Pick<Network.NetworkState, 'isConnected' | 'type' | 'isInternetReachable'>,
+): string => `${s.type}|${s.isConnected}|${s.isInternetReachable}`;
+
+/** Calls `changed` each time `read` of the device's network says something else than before
+ * (`was`: undefined for a report that beats the first read). Returns the stop; the web, and a
+ * platform without network events, report nothing. */
 function watchNetwork<T>(
   read: (s: Network.NetworkState) => T,
   changed: (now: T, was: T | undefined) => void,
@@ -68,10 +70,7 @@ function watchNetwork<T>(
 /** Calls `listener` whenever the device's network changes (native: Wi-Fi coming back, or a
  * Wi-Fi that now reaches the internet); returns the unsubscribe. */
 export function onNetworkChange(listener: () => void): () => void {
-  return watchNetwork(
-    (s) => `${s.type}|${s.isConnected}|${s.isInternetReachable}`,
-    () => listener(),
-  );
+  return watchNetwork(networkKey, () => listener());
 }
 
 /** Wi-Fi or Ethernet connected (a Cast device is on the local network). */
