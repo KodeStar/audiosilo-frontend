@@ -113,7 +113,7 @@ final class AudioEngine: NSObject {
   private var remoteSeekTarget: ClipTarget? { seekOut.flatMap { $0.remote ? $0.target : nil } }
   private var queueEndReported = false
   /// The file JS was last told the engine is in (`onProgress`, `onTrackChange`,
-  /// `onRemoteMove`). A remote seek still held back can have left it (`seek(to:)`).
+  /// `onRemoteMove`). The player can have left it while a remote seek is out (`seek(to:)`).
   private var publishedIndex = 0
   /// Items a Voice Boost tap was requested for (see `attachVoiceBoostTaps`). Cleared with the
   /// queue on every rebuild, so an identifier is never compared against a freed item.
@@ -455,8 +455,8 @@ final class AudioEngine: NSObject {
       landed?()
       return
     }
-    // The displayed file can lag a remote move. An older caller that supplied no index meant
-    // the last published file.
+    // The displayed file can lag the player's (a file change waits for a remote seek). An older
+    // caller that supplied no index meant the last published file.
     let playing = playingIndex
     let targetFile = fileIndex ?? publishedIndex
     if !remote, targetFile != playing {
