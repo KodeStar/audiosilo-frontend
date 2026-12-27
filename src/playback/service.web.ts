@@ -16,6 +16,7 @@ import {
   type PlaybackSnapshot,
   type PlaybackTrack,
   type RemotePlayHandler,
+  type RemoteSeekHandler,
   type SwapOutcome,
 } from './types';
 import {
@@ -273,7 +274,7 @@ class WebPlaybackService implements PlaybackService {
   private remotePlay: RemotePlayHandler | null = null;
   private pauseAsked: (() => void) | null = null;
   /** The store's seek, for the OS media controls (see `onRemoteSeek`). */
-  private remoteSeek: ((positionInTrack: number) => void) | null = null;
+  private remoteSeek: RemoteSeekHandler | null = null;
   private trackKey: ((direction: 1 | -1) => void) | null = null;
   private snapshot: PlaybackSnapshot = { ...INITIAL_SNAPSHOT };
   private listeners = new Set<(s: PlaybackSnapshot) => void>();
@@ -946,7 +947,7 @@ class WebPlaybackService implements PlaybackService {
     this.pauseAsked = handler;
   }
 
-  onRemoteSeek(handler: ((positionInTrack: number) => void) | null) {
+  onRemoteSeek(handler: RemoteSeekHandler | null) {
     this.remoteSeek = handler;
   }
 
@@ -956,8 +957,8 @@ class WebPlaybackService implements PlaybackService {
 
   /** A seek from the OS media controls: through the store when it listens, so the resume
    * floor and the save treat it like any deliberate seek. */
-  private seekFromOs(positionInTrack: number) {
-    if (this.remoteSeek) this.remoteSeek(positionInTrack);
+  private seekFromOs(positionInTrack: number, relative = false) {
+    if (this.remoteSeek) this.remoteSeek(positionInTrack, relative);
     else void this.seekTo(positionInTrack);
   }
 
@@ -985,10 +986,10 @@ class WebPlaybackService implements PlaybackService {
         void this.pause();
       });
       navigator.mediaSession.setActionHandler('seekbackward', () =>
-        this.seekFromOs(Math.max(0, this.snapshot.position - this.config.jumpBackward)),
+        this.seekFromOs(Math.max(0, this.snapshot.position - this.config.jumpBackward), true),
       );
       navigator.mediaSession.setActionHandler('seekforward', () =>
-        this.seekFromOs(this.snapshot.position + this.config.jumpForward),
+        this.seekFromOs(this.snapshot.position + this.config.jumpForward, true),
       );
       // Headphones' double and triple press and a keyboard's media keys: the listener's
       // choice (fe#247), so the store runs it.

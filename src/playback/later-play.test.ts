@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 
 import type { Book } from '@/api/types';
 
-import type { PlaybackSnapshot } from './types';
+import type { PlaybackSnapshot, RemoteSeekHandler } from './types';
 
 // fe#716: book P is loaded, a start of book Q is still being looked up (its item, chapters or
 // place read from the server), and the listener plays or pauses P. The last press wins. The
@@ -14,10 +14,12 @@ const mockEngine = {
   playAsked: null as Handler,
   pauseAsked: null as Handler,
   remotePlay: null as Handler,
+  remoteSeek: null as RemoteSeekHandler | null,
+  remoteMove: null as ((trackIndex: number, position: number) => void) | null,
 };
 const mockSvc = {
-  onRemoteSeek: jest.fn(),
-  onRemoteMove: jest.fn(),
+  onRemoteSeek: jest.fn((h: typeof mockEngine.remoteSeek) => void (mockEngine.remoteSeek = h)),
+  onRemoteMove: jest.fn((h: typeof mockEngine.remoteMove) => void (mockEngine.remoteMove = h)),
   onPlayAsked: jest.fn((h: Handler) => void (mockEngine.playAsked = h)),
   onPauseAsked: jest.fn((h: Handler) => void (mockEngine.pauseAsked = h)),
   onRemotePlay: jest.fn((h: Handler) => void (mockEngine.remotePlay = h)),
@@ -91,11 +93,13 @@ jest.mock('@/api/connection-clients', () => ({
 import { qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
 import { startBookInPlace, startUnderWay } from '@/components/player/start-book';
+import { stepSegment } from '@/components/player/transport';
 import { cancelEpisodeFetch, requestEpisodeFetch, useEpisodeFetch } from './episode-fetch';
 import { noPress, playedOnByItself, playPressed, startPressed } from './latest-press';
 import { bookPlayPressed } from './playing-claim';
 import { atShownPlace } from './shown-place';
 import { onPickedUpAgain, selectBookPosition, usePlayer } from './store';
+import { runTrackKey } from './track-keys';
 /* eslint-enable import/first */
 
 const book = (path: string): Book => ({
@@ -612,6 +616,8 @@ describe("a start whose place can't be read, of a book this device has a row of"
     expect(store().snapshot.state).toBe('error');
     mockSave.mockClear();
     mockSvc.load.mockClear();
+    mockSvc.seekTo.mockClear();
+    mockSvc.skipToTrack.mockClear();
   }
 
   it('shows the last place known, from its own row or the list, and saves none of it', async () => {
@@ -637,10 +643,54 @@ describe("a start whose place can't be read, of a book this device has a row of"
     expect(shown()).toBe(900);
   });
 
-  it('is where a skip counts from', async () => {
-    queryClient.setQueryData(qk.allProgress('c1'), [row]);
+  // Counted from the last known place, a skip saved over a newer one of another device's.
+  it.each([
+    ['known', [row]],
+    ['not known either', []],
+  ])('moves and saves nothing on a skip, the last place %s', async (_, rows) => {
+    queryClient.setQueryData(qk.allProgress('c1'), rows);
     await failP();
-    expect(store().landingPlace()).toEqual({ trackIndex: 0, position: 700 });
+    const before = store().snapshot;
+    await store().skipSeconds(30);
+    await store().skipSeconds(-30);
+    stepSegment(store(), 1);
+    stepSegment(store(), -1);
+    runTrackKey(store(), 1);
+    mockEngine.remoteSeek!(30, true);
+    await flush();
+    expect(store().snapshot).toBe(before);
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(mockSvc.seekTo).not.toHaveBeenCalled();
+    expect(mockSvc.skipToTrack).not.toHaveBeenCalled();
+    // Still Retry's to read.
+    mockPlace.mockResolvedValueOnce({ kind: 'progress', progress: { ...row, position: 900 } });
+    await store().retry();
+    report('playing', 900);
+    await store().skipSeconds(30);
+    expect(mockSvc.seekTo).toHaveBeenLastCalledWith(930, 0);
+  });
+
+  it('goes to a place the listener chooses, the start included, and skips count from there', async () => {
+    queryClient.setQueryData(qk.allProgress('c1'), [row]);
+    for (const [chosen, back] of [
+      [200, 230],
+      [0, 30],
+    ]) {
+      await failP();
+      await store().seekBook(chosen);
+      expect(shown()).toBe(chosen);
+      await store().skipSeconds(30);
+      expect(shown()).toBe(back);
+    }
+  });
+
+  it('takes no move of the book the engine is being emptied of', async () => {
+    queryClient.setQueryData(qk.allProgress('c1'), [row]);
+    mockSvc.reset.mockImplementationOnce(async () => mockEngine.remoteMove!(0, 50));
+    await failP();
+    await flush();
+    expect(shown()).toBe(700);
+    expect(mockSave).not.toHaveBeenCalled();
   });
 
   // Previous over files sharing a start, a skip and the scrubber without a whole-book length.

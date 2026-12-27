@@ -1248,7 +1248,11 @@ describe('WebPlaybackService Media Session (transcoded tracks)', () => {
     (handlers.get('seekforward') as () => void)();
     // The store's seek lowers the resume floor and saves; the engine is not seeked behind
     // its back.
-    expect(storeSeek.mock.calls).toEqual([[20], [235], [280]]);
+    expect(storeSeek.mock.calls).toEqual([
+      [20, false],
+      [235, true],
+      [280, true],
+    ]);
     expect(el().src).toBe(src);
   });
 

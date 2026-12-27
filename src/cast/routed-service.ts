@@ -10,6 +10,7 @@ import type {
   PlaybackTrack,
   RemoteMoveHandler,
   RemotePlayHandler,
+  RemoteSeekHandler,
 } from '@/playback/types';
 
 import { type CastPlaybackService, UnplayableCastBook } from './cast-service';
@@ -680,7 +681,7 @@ export class RoutedPlaybackService implements PlaybackService {
   onRemotePlay(handler: RemotePlayHandler | null) {
     this.remotePlay = handler;
   }
-  onRemoteSeek(handler: ((positionInTrack: number) => void) | null) {
+  onRemoteSeek(handler: RemoteSeekHandler | null) {
     this.local.onRemoteSeek?.(handler);
   }
   onTrackKey(handler: ((direction: 1 | -1) => void) | null) {

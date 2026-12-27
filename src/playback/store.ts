@@ -144,7 +144,7 @@ import {
 } from './playing-claim';
 import { clampRate } from './rate';
 import { createPlaybackService } from './service';
-import { atShownPlace, type QueuePlace } from './shown-place';
+import { atShownPlace, placeUnread, type QueuePlace } from './shown-place';
 import { provideSpanCut } from './span-cut';
 import { spanRecovered } from './span-recovery';
 import { bookSpeed } from './time-left';
@@ -1138,9 +1138,11 @@ export type NowPlaying = {
    * view field only. */
   episode?: true;
   /** Set only on a book whose start failed as its place could not be looked up: the place this
-   * device last knew of it, which screens show (`atShownPlace`) while the snapshot is at 0.
-   * Never saved, nor what Retry loads (it looks the place up again). */
-  unreadPlace?: QueuePlace;
+   * device last knew of it (null: none), which screens show (`atShownPlace`) while the snapshot
+   * is at 0. Never saved, nor what Retry loads (it looks the place up again), nor where a skip
+   * counts from (`placeUnread`). Gone once a move of the listener's own shows its place
+   * (`placeShown`). */
+  unreadPlace?: QueuePlace | null;
 };
 
 /** The loaded book as the player shows it, built the same way by every path that loads one
@@ -1237,6 +1239,8 @@ type PlayerState = {
   seekInTrack: (positionInTrack: number) => Promise<void>;
   /** Jump to a track by index (multi-file books without a reliable timeline). */
   goToTrack: (index: number) => Promise<void>;
+  /** Move `delta` seconds from the place (`landingPlace`). Nothing on a book whose place is still
+   * to be read (`placeUnread`). */
   skipSeconds: (delta: number) => Promise<void>;
   /** Where a move relative to the place begins (a skip, Previous/Next: `stepSegment`): the
    * target of a seek still landing, else the place shown (`atShownPlace`). Two quick presses
@@ -3293,6 +3297,9 @@ function showPlace(np: NowPlaying, trackIndex: number, position: number, faulted
 /** The snapshot shows `(trackIndex, position)` of `np`'s queue, its state kept, at the file's
  * server length (`showPlace`, without the fault). */
 function placeShown(np: NowPlaying, trackIndex: number, position: number) {
+  // The listener's own place from here, 0:00 included, no longer the last one known. In place:
+  // the fault, the asks and the engine's lengths are kept by this very `np`.
+  delete np.unreadPlace;
   const { snapshot } = usePlayer.getState();
   usePlayer.setState({ snapshot: { ...snapshot, ...shownAt(np, trackIndex, position, snapshot) } });
 }
@@ -5229,9 +5236,12 @@ async function createService(): Promise<PlaybackService> {
   });
   // The OS media controls' seeks (web Media Session) go through the store's own seek,
   // so a lock-screen scrub back lowers the resume floor and saves like any other seek.
-  svc.onRemoteSeek?.((positionInTrack) =>
-    quietly(usePlayer.getState().seekInTrack(positionInTrack)),
-  );
+  // Its Back and Forward count from the engine's place, which a book whose place is still to be
+  // read has none of (`placeUnread`).
+  svc.onRemoteSeek?.((positionInTrack, relative) => {
+    if (relative && placeUnread(usePlayer.getState())) return;
+    quietly(usePlayer.getState().seekInTrack(positionInTrack));
+  });
   svc.onTrackKey?.((direction) => runTrackKey(usePlayer.getState(), direction));
   // Native: the engine already moved for the lock screen, a headset or the car (its
   // snapshot holds the landed place once this returns: `service.native.ts`; the Cast
@@ -5251,7 +5261,8 @@ async function createService(): Promise<PlaybackService> {
     // save, a place that book never had. So is one at the download's index while the
     // hot-swap moves the playing file (`swapHold`).
     // And so is a move of another book the engine holds (`heldForAnother`).
-    if (state.loadingBook || heldForAnother()) return;
+    // Nor of the book the engine is still being emptied of (`emptiedFor`).
+    if (state.loadingBook || heldForAnother() || (np && emptiedFor === np)) return;
     // Native only forwards the current load's tag. A move on its queue proves the
     // download has landed, even when the load's promise is still on its way to JS.
     if (load !== undefined && swapHold && swapHold.nowPlaying === np) {
@@ -5657,7 +5668,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
           // (`emptiedFor`), or its ticks would save under the new path.
           clearPlaybackIntent();
           leftBook = null;
-          const failed = { ...loadedBook(), unreadPlace: lastKnownPlace(ref, queue) };
+          const failed = { ...loadedBook(), unreadPlace: lastKnownPlace(ref, queue) ?? null };
           emptiedFor = failed;
           set({
             rate: speed,
@@ -6202,7 +6213,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
 
   skipSeconds: async (delta) => {
     const np = get().nowPlaying;
-    if (!np) return;
+    if (!np || placeUnread(get())) return;
     const here = get().landingPlace();
     // No reliable whole-book timeline (file durations unknown): seek within the
     // current track using the engine's reported position instead.

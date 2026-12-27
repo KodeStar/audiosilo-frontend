@@ -30,7 +30,7 @@ import { quietly } from '@/lib/quietly';
 import { cn } from '@/lib/utils';
 import { useEpisodeFetch } from '@/playback/episode-fetch';
 import { selectCurrentChapter, usePlayer } from '@/playback/store';
-import { useShownPlayer } from '@/playback/use-shown-player';
+import { usePlaceUnread, useShownPlayer } from '@/playback/use-shown-player';
 import { useSettings } from '@/stores/settings';
 import { tabularNums } from '@/theme/tabular-nums';
 import { useThemeColors } from '@/theme/use-theme-colors';
@@ -178,6 +178,7 @@ export function MiniPlayer({ bottomOffset = 0 }: { bottomOffset?: DimensionValue
   const themed = useThemeColors();
   const nowPlaying = usePlayer((s) => s.nowPlaying);
   const skipSeconds = usePlayer((s) => s.skipSeconds);
+  const unread = usePlaceUnread();
   const skipBackward = useSettings((s) => s.skipBackward);
   const { heading, isChapter } = useMiniHeading();
   const { t } = useTranslation();
@@ -284,6 +285,7 @@ export function MiniPlayer({ bottomOffset = 0 }: { bottomOffset?: DimensionValue
           direction="back"
           seconds={skipBackward}
           onPress={() => quietly(skipSeconds(-skipBackward))}
+          disabled={unread}
           color={themed.foreground}
           fontSize={13}
           hitSlop={slopTo44(2.5)}

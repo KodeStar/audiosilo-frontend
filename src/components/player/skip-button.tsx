@@ -38,6 +38,7 @@ export function SkipButton({
   className = 'h-11 min-w-11 items-center justify-center px-1',
   hitSlop = 8,
   style,
+  disabled,
   accessibilityLabel,
 }: {
   direction: 'forward' | 'back';
@@ -51,6 +52,7 @@ export function SkipButton({
   hitSlop?: number;
   /** Extra style for the pressable (a fixed size). */
   style?: StyleProp<ViewStyle>;
+  disabled?: boolean;
   accessibilityLabel: string;
 }) {
   const label = `${direction === 'back' ? '-' : '+'}${seconds}s`;
@@ -61,6 +63,7 @@ export function SkipButton({
       hitSlop={hitSlop}
       className={className}
       style={style}
+      disabled={disabled}
       accessibilityLabel={accessibilityLabel}
     >
       <RNText

@@ -7,6 +7,7 @@
 import { type FilePlace, pathLeaf } from '@/lib/paths';
 import { quietly } from '@/lib/quietly';
 import { FINISHED_TOLERANCE, hasTiedFiles, locate, toBookPosition } from '@/playback/book-queue';
+import { placeUnread, type QueuePlace } from '@/playback/shown-place';
 
 /** The slice of the current chapter this needs (`Chapter` from the playback types). */
 type ChapterSpan = { book_offset: number; start: number; end: number };
@@ -181,6 +182,7 @@ export function stepInFileOrder(
 export type StepState = {
   nowPlaying: {
     queue: { total: number; chapters: readonly StepChapter[]; offsets: number[] };
+    unreadPlace?: QueuePlace | null;
   } | null;
   snapshot: { trackIndex: number; position: number };
   /** The store's: a seek still landing's target, else the snapshot's place. */
@@ -195,10 +197,11 @@ export type StepState = {
  * time. With a whole-book timeline it steps between chapter (else file) boundaries;
  * without one (`total <= 0`) it steps per FILE, and "previous" restarts the current file
  * when more than 3 seconds in. Files sharing a start step in file order (`stepInFileOrder`).
+ * Nothing on a book whose place is still to be read (`placeUnread`), as a skip.
  */
 export function stepSegment(state: StepState, dir: 1 | -1): void {
   const queue = state.nowPlaying?.queue;
-  if (!queue) return;
+  if (!queue || placeUnread(state)) return;
   // From a seek still landing (a second quick press), not where the engine still reports.
   const { trackIndex, position } = state.landingPlace?.() ?? state.snapshot;
   if (queue.total <= 0) {

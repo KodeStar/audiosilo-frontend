@@ -113,6 +113,25 @@ describe('TransportControls', () => {
     expect(player.getState().toggle).not.toHaveBeenCalled();
   });
 
+  // Its place is still to be read, so a skip has nothing to count from: only Retry works.
+  it('disables all but Retry on a book whose place could not be read', async () => {
+    player.setState({
+      nowPlaying: { ...player.getState().nowPlaying!, unreadPlace: null } as never,
+      snapshot: { state: 'error', trackIndex: 0, position: 0 },
+    });
+    await render(<TransportControls />);
+    const names = ['Previous chapter', 'Back 15 seconds', 'Forward 30 seconds', 'Next chapter'];
+    for (const name of names) {
+      expect(screen.getByRole('button', { name, disabled: true })).toBeTruthy();
+    }
+    expect(screen.getByRole('button', { name: 'Retry', disabled: false })).toBeTruthy();
+    // A chapter chosen: there is a place to count from.
+    await act(async () =>
+      player.setState({ snapshot: { state: 'error', trackIndex: 0, position: 600 } }),
+    );
+    expect(screen.queryAllByRole('button', { disabled: true })).toHaveLength(0);
+  });
+
   it('follows the skip lengths setting', async () => {
     useSettings.setState({ skipForward: 45, skipBackward: 10 });
     await render(<TransportControls />);
