@@ -69,8 +69,17 @@ import { useDownloads } from '@/downloads/store';
 import type { DownloadEntry } from '@/downloads/types';
 import { resetProfilesForTests, useProfiles } from '@/stores/profiles';
 
-import { pausePressed, playPressed } from '@/playback/latest-press';
-import { FRESH_SOURCE_WAIT_MS, startBookInPlace } from './start-book';
+import { overtaken, pausePressed, playPressed } from '@/playback/latest-press';
+import {
+  FRESH_SOURCE_WAIT_MS,
+  rememberRouteStart,
+  ROUTE_START_WAIT_MS,
+  routeStartPressed,
+  startBookInPlace,
+  startsSettled,
+  startUnderWay,
+  takeRouteStart,
+} from './start-book';
 /* eslint-enable import/first */
 
 const target = { connectionId: 'c1', libraryId: 2, path: 'Weir/Project Hail Mary' };
@@ -769,5 +778,69 @@ describe('startBookInPlace, a podcast episode', () => {
     mockFetchStarting = false;
     await expect(startBookInPlace(target, {}, { fetched: true })).resolves.toBe(false);
     expect(mockPlayBook).not.toHaveBeenCalled();
+  });
+});
+
+// fe#716, fe#731: the route reads its book itself, once it is on screen.
+describe('a start through the player route', () => {
+  it('is dated at the press, not once the route is on screen', () => {
+    rememberRouteStart('c:1:Q');
+    playPressed();
+    const start = takeRouteStart('c:1:Q')!;
+    expect(overtaken(start.press)).toBe(true);
+    // Taken once: the route opened again is a new press.
+    expect(takeRouteStart('c:1:Q')).toBeUndefined();
+    start.end(false);
+  });
+
+  it('knows no press for a book nothing pressed (a link), and drops the other one', () => {
+    rememberRouteStart('c:1:Q');
+    expect(takeRouteStart('c:1:Other')).toBeUndefined();
+    expect(startUnderWay()).toBe(false);
+    expect(takeRouteStart('c:1:Q')).toBeUndefined();
+  });
+
+  it('is on its way until the route says it is over, and waited for', async () => {
+    rememberRouteStart('c:1:Q');
+    expect(startUnderWay()).toBe(true);
+    const start = takeRouteStart('c:1:Q')!;
+    const settled = jest.fn();
+    const waiting = startsSettled().then(settled);
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    start.end(false);
+    expect(startUnderWay()).toBe(false);
+    await waiting;
+    expect(settled).toHaveBeenCalledWith(true);
+  });
+
+  it('is over for a play of the loaded book since', async () => {
+    const start = routeStartPressed('c:1:Q');
+    playPressed();
+    expect(startUnderWay()).toBe(false);
+    await expect(startsSettled()).resolves.toBe(false);
+    start.end(false);
+  });
+
+  it('is over by itself when no route takes it', () => {
+    jest.useFakeTimers();
+    try {
+      rememberRouteStart('c:1:Q');
+      jest.advanceTimersByTime(ROUTE_START_WAIT_MS - 1);
+      expect(startUnderWay()).toBe(true);
+      jest.advanceTimersByTime(1);
+      expect(startUnderWay()).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('leaves the one after it on its way when it ends', () => {
+    const first = routeStartPressed('c:1:Q');
+    const second = routeStartPressed('c:1:R');
+    first.end(false);
+    expect(startUnderWay()).toBe(true);
+    second.end(true);
+    expect(startUnderWay()).toBe(false);
   });
 });

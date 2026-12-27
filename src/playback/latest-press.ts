@@ -44,23 +44,6 @@ export function startPressed(): StartPress {
 /** The place among the presses of a start the listener did not ask for now. */
 export const noPress = (): StartPress => presses;
 
-// A phone's press opens the player route, which starts the book once it is on screen: another
-// press can come in between.
-let opening: { key: string; press: StartPress } | null = null;
-
-/** The book `key` (its content key) was asked to start by opening the player route. */
-export function rememberStart(key: string): void {
-  opening = { key, press: startPressed() };
-}
-
-/** The press that opened the player route for `key`, taken once. Undefined for a route no press
- * opened (a link), and one of another book is dropped. */
-export function takeStart(key: string): StartPress | undefined {
-  const asked = opening;
-  opening = null;
-  return asked?.key === key ? asked.press : undefined;
-}
-
 /** The listener played the loaded book, or asked for it while it plays (the car's tap on it, a
  * chapter row's Play). */
 export function playPressed(): void {

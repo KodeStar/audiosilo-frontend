@@ -35,7 +35,8 @@ let route: string | null = null;
 let rootRouter: ReturnType<typeof useRouter> | null = null;
 /** Calls waiting for a route (`whenRouted`). */
 const routeWaiters = new Set<() => void>();
-/** The book whose end credits wait for the app to come back (or a root layout to mount):
+/** The book whose end credits wait for the app to come back (or a root layout to mount, or a
+ * start on its way to end):
  * the last book to end while away, so several ends (a car session playing one book after
  * another) open one credits screen, the latest, not one stacked over another (fe#354). */
 let waitingCredits: FinishedBook | null = null;
@@ -127,7 +128,7 @@ function bookEnded(): void {
 function handleBookEnded(info: FinishedBook, held: boolean): void {
   // A finished book is no longer "up next". The credits opened by the end (`auto=1`)
   // take it off the queue themselves (so does "Mark as finished", which opens them the
-  // same way); the two paths that don't open them right away do it here, at once.
+  // same way); the paths that don't open them right away do it here, at once.
   const finished: BookRef = { library_id: info.libraryId, path: info.path };
 
   if (info.episode) {
@@ -164,22 +165,36 @@ function handleBookEnded(info: FinishedBook, held: boolean): void {
     waitingCredits = info;
     void (async () => {
       if (!held && useSettings.getState().autoPlayNext && (await playNextInPlace(info))) return;
-      whenActive(() =>
-        whenRouted(() => {
-          // Something else started meanwhile (the lock screen, a widget, the car), or is on
-          // its way: the credits would talk over it.
-          unlessStarted(() => {
-            if (waitingCredits !== info) return;
-            waitingCredits = null;
-            goToFinished(info, route);
-          });
-        }),
-      );
+      openWaitingCredits(info);
     })();
     return;
   }
 
+  // In the foreground, but another book was tapped as this one ended: it is what shows, and
+  // the credits open only once its start came to nothing.
+  if (startUnderWay()) {
+    void dropFromQueue(info.connectionId, [finished]);
+    waitingCredits = info;
+    openWaitingCredits(info);
+    return;
+  }
+
   goToFinished(info, route);
+}
+
+/** The credits of the book in `waitingCredits`, once they have a screen to open over. */
+function openWaitingCredits(info: FinishedBook): void {
+  whenActive(() =>
+    whenRouted(() => {
+      // Something else started meanwhile (the lock screen, a widget, the car), or is on
+      // its way: the credits would talk over it.
+      unlessStarted(() => {
+        if (waitingCredits !== info) return;
+        waitingCredits = null;
+        goToFinished(info, route);
+      });
+    }),
+  );
 }
 
 /**

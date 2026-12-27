@@ -9,9 +9,7 @@ import {
   playedOnByItself,
   playPressed,
   playReported,
-  rememberStart,
   startPressed,
-  takeStart,
 } from './latest-press';
 
 /** What a start pressed at `press` does now. */
@@ -100,21 +98,5 @@ describe('the last press wins (fe#716)', () => {
     const again = startPressed();
     playReported();
     expect(ends(again)).toBe('gives way');
-  });
-
-  describe('a start through the player route', () => {
-    it('is dated at the press, not once the route is on screen', () => {
-      rememberStart('c:1:Q');
-      playPressed();
-      expect(ends(takeStart('c:1:Q')!)).toBe('gives way');
-      // Taken once: the route opened again is a new press.
-      expect(takeStart('c:1:Q')).toBeUndefined();
-    });
-
-    it('knows no press for a book nothing pressed (a link), and drops the other one', () => {
-      rememberStart('c:1:Q');
-      expect(takeStart('c:1:Other')).toBeUndefined();
-      expect(takeStart('c:1:Q')).toBeUndefined();
-    });
   });
 });

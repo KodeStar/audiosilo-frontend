@@ -6,6 +6,10 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 // route to Expo Router.
 
 let mockParams: Record<string, string | undefined> = {};
+const mockToast = jest.fn();
+jest.mock('@/components/player/play-failed', () => ({
+  playFailedToast: (err: unknown) => mockToast(err),
+}));
 const mockRouter = { back: jest.fn(), canGoBack: jest.fn(() => false), dismissTo: jest.fn() };
 jest.mock('expo-router', () => ({
   // Read at call time: the factory runs before this file's consts are set.
@@ -89,14 +93,18 @@ jest.mock('@/playback/store', () => {
 import { ApiError } from '@/api/client';
 import { useReachability } from '@/api/reachability';
 import PlayerScreen from '@/app/player';
-import { startBookInPlace } from '@/components/player/start-book';
+import {
+  rememberRouteStart,
+  ROUTE_START_WAIT_MS,
+  startBookInPlace,
+  startUnderWay,
+} from '@/components/player/start-book';
 import { setConnectionAliases } from '@/lib/connection-id';
 import {
   overtaken,
   pausedAfter,
   pausePressed,
   playPressed,
-  rememberStart,
   startPressed,
 } from '@/playback/latest-press';
 import { rememberPlayerPress, resetTabClaimsForTests } from '@/playback/playing-claim';
@@ -106,6 +114,9 @@ import { resetProfilesForTests, useProfiles } from '@/stores/profiles';
 import { useSession } from '@/stores/session';
 import { fakeBrowser } from '@/testing/fake-browser';
 /* eslint-enable import/first */
+
+/** The route's book, still being read from its server. */
+const READING = { data: undefined, isLoading: true, fetchStatus: 'fetching' };
 
 type Loaded = { connectionId: string; libraryId: number; path: string } | null;
 const THIS_BOOK = { connectionId: 'c', libraryId: 1, path: 'Author/Book' };
@@ -131,6 +142,7 @@ beforeEach(() => {
   mockGoToTrack.mockReset();
   mockPlayBook.mockReset().mockResolvedValue(undefined);
   mockDrop.mockReset();
+  mockToast.mockReset();
   mockDismissBookmarkToast.mockReset();
   mockRequestFetch.mockReset();
   mockBook = plainBook;
@@ -230,7 +242,7 @@ describe('the player route', () => {
       rememberPlayerPress('c', 'c:1:Author/Book');
       clock.mockReturnValue(2000);
       routeTo({});
-      mockBookQuery = { isLoading: true };
+      mockBookQuery = READING;
       const screen = await render(<PlayerScreen />);
       expect(mockPlayBook).not.toHaveBeenCalled();
       mockBookQuery = null;
@@ -251,7 +263,7 @@ describe('the player route', () => {
     async function pressWhileReading(press: () => void) {
       setNowPlaying(OTHER);
       routeTo({});
-      mockBookQuery = { isLoading: true };
+      mockBookQuery = READING;
       const r = await render(<PlayerScreen />);
       press();
       mockBookQuery = null;
@@ -287,6 +299,95 @@ describe('the player route', () => {
     });
   });
 
+  // fe#731: the rest of the app asks `startUnderWay` before it plays, closes or opens anything by
+  // itself (the loaded book's end does).
+  describe('its start, while another book plays', () => {
+    const OTHER = { connectionId: 'c', libraryId: 1, path: 'Author/Loaded' };
+    beforeEach(() => {
+      setNowPlaying(OTHER);
+      routeTo({});
+      mockBookQuery = READING;
+    });
+
+    it('is on its way from the tap until its book is loaded', async () => {
+      rememberRouteStart('c:1:Author/Book');
+      expect(startUnderWay()).toBe(true);
+      const r = await render(<PlayerScreen />);
+      expect(startUnderWay()).toBe(true);
+      let loads!: () => void;
+      mockPlayBook.mockReturnValue(new Promise<void>((done) => (loads = done)));
+      mockBookQuery = null;
+      await r.rerender(<PlayerScreen />);
+      expect(mockPlayBook).toHaveBeenCalledTimes(1);
+      expect(startUnderWay()).toBe(true);
+      await act(async () => {
+        setNowPlaying(THIS_BOOK);
+        loads();
+      });
+      expect(startUnderWay()).toBe(false);
+    });
+
+    it("is a link's too, and over once the player is closed", async () => {
+      const r = await render(<PlayerScreen />);
+      expect(startUnderWay()).toBe(true);
+      await r.unmount();
+      expect(startUnderWay()).toBe(false);
+    });
+
+    it('goes on when the player is closed after its book was read', async () => {
+      mockBookQuery = null;
+      let loads!: () => void;
+      mockPlayBook.mockReturnValue(new Promise<void>((done) => (loads = done)));
+      const r = await render(<PlayerScreen />);
+      await r.unmount();
+      expect(startUnderWay()).toBe(true);
+      await act(async () => loads());
+      expect(startUnderWay()).toBe(false);
+    });
+
+    it("is over, and says so, when its book can't be read", async () => {
+      const r = await render(<PlayerScreen />);
+      const error = new TypeError('Network request failed');
+      mockBookQuery = { data: undefined, isError: true, error, fetchStatus: 'idle' };
+      await r.rerender(<PlayerScreen />);
+      expect(startUnderWay()).toBe(false);
+      expect(mockToast.mock.calls).toEqual([[error]]);
+      await r.rerender(<PlayerScreen />);
+      expect(mockToast).toHaveBeenCalledTimes(1);
+    });
+
+    it('is over when the device is offline and holds no copy', async () => {
+      mockBookQuery = { data: undefined, isLoading: false, fetchStatus: 'paused' };
+      await render(<PlayerScreen />);
+      expect(startUnderWay()).toBe(false);
+      expect(mockToast).toHaveBeenCalledTimes(1);
+    });
+
+    it('is over, with the page saying why, for a book that is not in the library', async () => {
+      const error = new ApiError(404, 'not found');
+      mockBookQuery = { data: undefined, isError: true, error, fetchStatus: 'idle' };
+      const r = await render(<PlayerScreen />);
+      expect(startUnderWay()).toBe(false);
+      expect(r.getByTestId('not-in-library-book')).toBeTruthy();
+      expect(mockToast).not.toHaveBeenCalled();
+    });
+
+    it('is over when its server never says whether it fetches the episode', async () => {
+      jest.useFakeTimers();
+      try {
+        mockBook = { ...plainBook, episode: { show_path: 'Show', downloaded: false } };
+        mockPodcastFetch = undefined;
+        mockBookQuery = null;
+        await render(<PlayerScreen />);
+        expect(startUnderWay()).toBe(true);
+        await act(async () => jest.advanceTimersByTime(ROUTE_START_WAIT_MS));
+        expect(startUnderWay()).toBe(false);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+  });
+
   // Nothing is loaded, this book is tapped on the phone, then another in the car: this one is
   // over, and the other's reads can still fail.
   describe('a start of another book that wins with nothing loaded', () => {
@@ -294,8 +395,8 @@ describe('the player route', () => {
     const COULD_NOT = "Couldn't start this book. Try again.";
     async function laterStart() {
       routeTo({ position: '600' });
-      rememberStart('c:1:Author/Book');
-      mockBookQuery = { isLoading: true };
+      rememberRouteStart('c:1:Author/Book');
+      mockBookQuery = READING;
       const r = await render(<PlayerScreen />);
       let settle!: { answer: (source: object) => void; fail: (err: Error) => void };
       mockSource
@@ -409,7 +510,7 @@ describe('the player route', () => {
       });
       routeTo({});
       // Its tap is dropped at the gate: a play since (of the other person's book) ends nothing.
-      rememberStart('c:1:Author/Book');
+      rememberRouteStart('c:1:Author/Book');
       const r = await render(<PlayerScreen />);
       expect(r.getByTestId('other-person-gate', { includeHiddenElements: true })).toBeTruthy();
       expect(mockPlayBook).not.toHaveBeenCalled();
@@ -573,8 +674,11 @@ describe('a player route with no book to show', () => {
     routeTo({});
     const r = await render(<PlayerScreen />);
     expect(r.queryByTestId('not-in-library-book')).toBeNull();
+    expect(startUnderWay()).toBe(false);
     await fireEvent.press(r.getByText('Retry'));
     expect(refetch).toHaveBeenCalled();
+    // A press of its own, on its way again.
+    expect(startUnderWay()).toBe(true);
   });
 
   // fe#603: opened while its server is down, the player said "Could not load this book."

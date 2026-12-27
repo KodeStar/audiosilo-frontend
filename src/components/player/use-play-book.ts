@@ -5,7 +5,7 @@ import { useLayout } from '@/lib/layout';
 import { useOpen } from '@/lib/open';
 import type { BookPlace } from '@/lib/paths';
 import { currentNavState } from '@/lib/root-stack';
-import { playPressed, rememberStart } from '@/playback/latest-press';
+import { playPressed } from '@/playback/latest-press';
 import { bookPlayPressed, rememberPlayerPress } from '@/playback/playing-claim';
 import {
   playOnDue,
@@ -17,7 +17,7 @@ import {
 
 import { navFor, type PlayTarget, playRoute } from './play-route';
 import { selectIsLoaded } from './playing-target';
-import { startBookInPlace } from './start-book';
+import { rememberRouteStart, startBookInPlace } from './start-book';
 
 export type { PlayTarget } from './play-route';
 
@@ -76,7 +76,7 @@ export function usePlayBook() {
         return;
       case 'player':
         if (!loaded) {
-          rememberStart(contentKeyOf(target));
+          rememberRouteStart(contentKeyOf(target));
           if (Platform.OS === 'web') rememberPlayerPress(connectionId, contentKeyOf(target));
         }
         if (route.bookPage) openBook(connectionId, libraryId, path);

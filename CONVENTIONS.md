@@ -3142,7 +3142,7 @@ media GETs only.
   path (MediaToolbox `-12864`) and lose chapter info.
 - **The listener's last press wins over a start still being looked up** (fe#716,
   `src/playback/latest-press.ts`). A start takes its press when it is asked for (`startPressed`;
-  a phone's at the tap, `rememberStart` / `takeStart`, as the player route mounts later; an
+  a phone's at the tap, `rememberRouteStart` / `takeRouteStart`, as the player route mounts later; an
   episode's Try again in `requestEpisodeFetch`) and
   hands it on (`StartHow.press`, `playBook`'s `press`), and `startBookInPlace`, the player route
   and `playBook` ask it after each read. **A play of the loaded book since** (`playedAfter`)
@@ -3157,7 +3157,13 @@ media GETs only.
   ends no start, a press after it ends it, and the next book and the address move stand back
   while a start is on its way (`startUnderWay`; the credits don't open over one, nor does an
   episode's end close the full player on it, until that start came to nothing: `unlessStarted`,
-  as a player left open with nothing loaded is a spinner). An address move ended by a press is
+  as a player left open with nothing loaded is a spinner). **The player route's start counts from
+  its press** (`RouteStart` in `start-book.ts`, fe#731: a book tapped as another ended lost to the
+  auto-play next, or to the credits): the route reads its book itself, so it says when its start is over
+  (`end`), on every way out: handed on and answered by the store, handed to the episode's fetch,
+  pressed over, its book unreadable (said in a toast when another book was loaded, whose player
+  shows), the player closed. A tap no route takes, and a wait for a server's flags, end after
+  `ROUTE_START_WAIT_MS`. An address move ended by a press is
   made at a later report. The play-on past a partial download (`playOnNow`) ends only for a start
   of another book: a play of its own book asks for the same, and it starts again. **A pause
   since** (`pausedAfter`) wins too: the book loads paused, as one pressed off while it loads
