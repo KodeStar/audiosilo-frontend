@@ -4429,7 +4429,10 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     lands short of it and stays paused, with the same notice. A Play pressed at that end
     (`toggle`, while the engine's last word is that `ended`: `atPartialEnd`) starts no
     attempt, since the ended engine reports no `playing` and the stall watchdog would call
-    it an error: the notice again. **Online again in the same session** it streams on
+    it an error: the notice again. A Play on the web's media controls does the same
+    (`onRemotePlay` answers true and the web engine starts nothing, fe#729); on Android the
+    media session plays before JS hears of it, so its Play there still restarts the last file.
+    **Online again in the same session** it streams on
     (`playOnPastPart`): a Play pressed at that end, or the engine reaching it with the device
     online and the server marked reachable, asks the server's chapters (for
     `SERVED_ORDER_WAIT_MS`; a press asks a server marked down too, as the mark can predate

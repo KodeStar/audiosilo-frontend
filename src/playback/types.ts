@@ -155,6 +155,9 @@ export function clampVolume(volume: number): number {
   return Math.min(1, Math.max(0, volume));
 }
 
+/** Whether the handler plays the book itself (see `onRemotePlay`). */
+export type RemotePlayHandler = () => boolean;
+
 /** A native move can name the load whose file indexes it uses. */
 export type RemoteMoveHandler = (
   trackIndex: number,
@@ -265,8 +268,9 @@ export interface PlaybackService {
    * return true; web checks for the AirPlay picker.
    */
   canShowRoutePicker?(): boolean;
-  /** A play pressed on the OS media controls, before the engine starts it (web Media Session). */
-  onRemotePlay?(handler: (() => void) | null): void;
+  /** A play pressed on the OS media controls, before the engine starts it (web Media Session).
+   * `true` from the handler: it plays the book itself, and the engine starts nothing. */
+  onRemotePlay?(handler: RemotePlayHandler | null): void;
   /**
    * Route the seeks the OS media controls make on the engine itself (web: the Media
    * Session's seekto, seekbackward and seekforward) through `handler`, a track-absolute

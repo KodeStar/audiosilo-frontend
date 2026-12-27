@@ -5213,11 +5213,17 @@ async function createService(): Promise<PlaybackService> {
   svc.subscribe(onReport);
   svc.onRemotePlay?.(() => {
     const { nowPlaying, snapshot } = usePlayer.getState();
-    if (!nowPlaying || isPlayingState(snapshot.state)) return;
+    if (!nowPlaying || isPlayingState(snapshot.state)) return false;
     playPressed();
+    // The ended engine would only start its last file over (fe#729).
+    if (!pressableStart() && standsAtPartialEnd()) {
+      quietly(playPastPartialEnd(bookPlayPressed(nowPlaying.connectionId)));
+      return true;
+    }
     // The engine owns this start. An early OS pause or an autoplay refusal remains a
     // pause, including when the engine was already paused before the press.
     notePlayAsked(Date.now(), 'remote');
+    return false;
   });
   // The OS media controls' seeks (web Media Session) go through the store's own seek,
   // so a lock-screen scrub back lowers the resume floor and saves like any other seek.
@@ -5891,12 +5897,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       if (nowPlaying && pressedAt === undefined) playPressed();
       if (nowPlaying && askedAt !== undefined && newerTabPlay(nowPlaying.connectionId, askedAt))
         return;
-      // At the end of a partial download (D3, fe#185) nothing plays: the engine, ended,
-      // reports no `playing`, and the stall watchdog would call the attempt an error. The
-      // listener is told again instead.
-      // Online again since the queue was built offline, it plays on, streaming the rest.
-      if (atPartialEnd && endsPartial(get().nowPlaying)) {
-        if (!(await playOnPastPart(true, askedAt))) tellPartialEnd();
+      if (standsAtPartialEnd()) {
+        await playPastPartialEnd(askedAt);
         return;
       }
       // A faulted engine is never just resumed (it sits where the book is not), nor one in
@@ -7234,6 +7236,18 @@ async function playOnPastPart(evenMarkedDown: boolean, askedAt = playAskedAt): P
     playingOn = null;
   });
   return playingOn;
+}
+
+/** Whether the loaded book stands at the end of a partial download (D3, fe#185), where the
+ * ended engine has nothing left to play. */
+const standsAtPartialEnd = () => atPartialEnd && endsPartial(usePlayer.getState().nowPlaying);
+
+/** A Play pressed there (`standsAtPartialEnd`), in the app or on the web's media controls. No
+ * attempt is begun: the ended engine reports no `playing`, and the stall watchdog would call it
+ * an error. Online again since the queue was built offline, the book plays on, streaming the
+ * rest; else the listener is told again. */
+async function playPastPartialEnd(askedAt?: number): Promise<void> {
+  if (!(await playOnPastPart(true, askedAt))) tellPartialEnd();
 }
 
 /** The `playOnPastPart` on its way, if any. */

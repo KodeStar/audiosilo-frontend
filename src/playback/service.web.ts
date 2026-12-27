@@ -15,6 +15,7 @@ import {
   type PlaybackService,
   type PlaybackSnapshot,
   type PlaybackTrack,
+  type RemotePlayHandler,
   type SwapOutcome,
 } from './types';
 import {
@@ -269,7 +270,7 @@ class WebPlaybackService implements PlaybackService {
    * (`stop`) is aborted when the cover changes first, and gives up after
    * `ARTWORK_FETCH_MS`. */
   private artwork: { src: string; url: string | null; stop: AbortController } | null = null;
-  private remotePlay: (() => void) | null = null;
+  private remotePlay: RemotePlayHandler | null = null;
   private pauseAsked: (() => void) | null = null;
   /** The store's seek, for the OS media controls (see `onRemoteSeek`). */
   private remoteSeek: ((positionInTrack: number) => void) | null = null;
@@ -937,7 +938,7 @@ class WebPlaybackService implements PlaybackService {
     }
   }
 
-  onRemotePlay(handler: (() => void) | null) {
+  onRemotePlay(handler: RemotePlayHandler | null) {
     this.remotePlay = handler;
   }
 
@@ -976,7 +977,7 @@ class WebPlaybackService implements PlaybackService {
     try {
       this.writeMetadata(track, this.artworkFor(track));
       navigator.mediaSession.setActionHandler('play', () => {
-        this.remotePlay?.();
+        if (this.remotePlay?.()) return;
         void this.play().catch(() => this.pauseAsked?.());
       });
       navigator.mediaSession.setActionHandler('pause', () => {

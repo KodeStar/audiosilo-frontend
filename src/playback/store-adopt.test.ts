@@ -25,6 +25,8 @@ const INITIAL: PlaybackSnapshot = {
 };
 /** Android's word that the engine was asked to play (`onPlayAsked`). */
 let playAsked: (() => void) | null = null;
+/** A Play on the web's media controls (`onRemotePlay`): whether the store plays it itself. */
+let remotePlay: (() => boolean) | null = null;
 /** The engine's word of a move made outside the app (`onRemoteMove`) and of a speed the OS
  * set (`onRateChange`). */
 let remoteMove: ((trackIndex: number, positionInTrack: number) => void) | null = null;
@@ -41,6 +43,9 @@ const mockSvc = {
   onRemoteSeek: jest.fn(),
   onPlayAsked: jest.fn((handler: (() => void) | null) => {
     playAsked = handler;
+  }),
+  onRemotePlay: jest.fn((handler: typeof remotePlay) => {
+    remotePlay = handler;
   }),
   onRemoteMove: jest.fn((handler: typeof remoteMove) => {
     remoteMove = handler;
@@ -1344,6 +1349,27 @@ describe('adoptLoaded', () => {
         await usePlayer.getState().pause();
       });
 
+      // fe#729: the browser's own play started the last file over from its start.
+      it('a Play on the media controls streams on too, the engine asked for nothing', async () => {
+        const told = jest.fn();
+        const stopTelling = onPartialDownloadEnd(told);
+        await atPartialEnd();
+        serverAnswers(withB3);
+        expect(remotePlay!()).toBe(true);
+        // Pressed again while it asks: the same play-on.
+        expect(remotePlay!()).toBe(true);
+        await untilCalled(mockSvc.load as jest.Mock);
+        await flushMicrotasks();
+        expect((mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3))).toEqual([[2, 0]]);
+        expect(usePlayer.getState().nowPlaying?.queue.tracks).toHaveLength(3);
+        // Playing on in the server's queue: the engine's own play again.
+        expect(told).toHaveBeenCalledTimes(1);
+        stopTelling();
+        await usePlayer.getState().pause();
+        expect(remotePlay!()).toBe(false);
+        await usePlayer.getState().pause();
+      });
+
       it('tells again and stays when the server does not answer', async () => {
         const told = jest.fn();
         const stopTelling = onPartialDownloadEnd(told);
@@ -1515,11 +1541,16 @@ describe('adoptLoaded', () => {
         expect(told).toHaveBeenCalledTimes(2);
         jest.advanceTimersByTime(60_000);
         expect(usePlayer.getState().snapshot.state).toBe('paused');
+        // The media controls' Play says it too (fe#729).
+        expect(remotePlay!()).toBe(true);
+        await flushMicrotasks();
+        expect(told).toHaveBeenCalledTimes(3);
         // Moved back from the end, the engine reports another state: Play plays again.
         pushSnapshot(snap('paused', 1, 20));
+        expect(remotePlay!()).toBe(false);
         await usePlayer.getState().toggle();
         expect(mockSvc.play).toHaveBeenCalledTimes(1);
-        expect(told).toHaveBeenCalledTimes(2);
+        expect(told).toHaveBeenCalledTimes(3);
         stopTelling();
       } finally {
         await usePlayer.getState().pause();
