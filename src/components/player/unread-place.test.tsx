@@ -11,10 +11,23 @@ jest.mock('react-native-gesture-handler', () => ({
   GestureDetector: ({ children }: { children: React.ReactNode }) => children,
 }));
 
+const mockAddBookmark = jest.fn(async (..._a: unknown[]) => ({}));
+jest.mock('@/api/connection-clients', () => ({
+  ...jest.requireActual('@/api/connection-clients'),
+  resolveClient: () => ({ addBookmark: mockAddBookmark }),
+}));
+
 /* eslint-disable import/first */
+import { QueryClientProvider } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
+
+import { queryClient } from '@/api/provider';
+import { usePlaceIn } from '@/components/annotations/use-book-place';
+import i18n from '@/i18n';
 import { usePlayer } from '@/playback/store';
 
 import { BookProgressLine } from './book-progress';
+import { addBookmarkHere } from './player-shortcuts';
 import { SleepSheet } from './sleep-timer-button';
 import { SpeedSheet } from './speed-button';
 import { usePlayingSegment } from './use-playing-segment';
@@ -73,4 +86,15 @@ it("counts the speed sheet's time left from there", async () => {
 it('offers the sleep timer the chapters from there on', async () => {
   await mountWithPortal(<SleepSheet visible onClose={jest.fn()} />);
   expect(screen.getByRole('button', { name: /^This chapter, Chapter 3,/ })).toBeTruthy();
+});
+
+it('bookmarks the place shown, as its button says', async () => {
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+  const target = { connectionId: 'c1', libraryId: 1, path: 'P' };
+  const { result } = await renderHook(() => usePlaceIn(target), { wrapper });
+  expect(result.current).toBe(2100);
+  await addBookmarkHere(i18n.t);
+  expect(mockAddBookmark).toHaveBeenCalledWith(1, 'P', 2100, '');
 });

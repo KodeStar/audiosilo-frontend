@@ -13,8 +13,9 @@ type Shown = {
  * listener is far into it (fe#729): until something moves, the place this device last knew of
  * it (`NowPlaying.unreadPlace`) shows instead. Any other state is itself.
  *
- * For what is shown, and for where a skip counts from (`landingPlace`), never for what is
- * saved: that place can be older than the server's, and Retry looks it up again.
+ * For what is shown, where a skip counts from (`landingPlace`) and where a bookmark or a note is
+ * made, never for the place saved: it can be older than the server's, and Retry looks it up
+ * again.
  */
 export function atShownPlace<S extends Shown>(s: S): S {
   const place = s.nowPlaying?.unreadPlace;
