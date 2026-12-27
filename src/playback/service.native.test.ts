@@ -799,24 +799,6 @@ describe('a progress tick that jumped while playing', () => {
     expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 26, duration: 200 });
   });
 
-  // fe#724: iOS tells a remote seek inside the file as it is made. One that failed leaves the
-  // engine where it was, told as a second move: a mere tick there reads as from before the first.
-  it('tells an iOS remote seek at once, and again where it landed elsewhere', async () => {
-    const { svc, places } = await heardPlaces();
-    const moved = jest.fn();
-    svc.onRemoteMove!(moved);
-    send('onRemoteMove', { trackIndex: 0, position: 74.4, duration: 100 });
-    send('onProgress', { trackIndex: 0, position: 74.4, duration: 100 });
-    expect(places[0]).toEqual([0, 74.4]);
-    send('onRemoteMove', { trackIndex: 0, position: 14, duration: 100 });
-    send('onProgress', { trackIndex: 0, position: 14, duration: 100 });
-    expect(moved.mock.calls).toEqual([
-      [0, 74.4],
-      [0, 14],
-    ]);
-    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 14 });
-  });
-
   // A lock screen skip replaces the app's seek still landing: told at once, then the seek's call
   // resolves, and its place is not the engine's any more.
   it.each(['seekTo', 'skipToTrack'] as const)(

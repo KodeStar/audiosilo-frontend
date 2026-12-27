@@ -88,7 +88,7 @@ class NativePlaybackService implements PlaybackService {
   private subscriptions: EventSubscription[] = [];
   private setupDone = false;
   private remoteMove: RemoteMoveHandler | null = null;
-  /** The remote moves heard so far (`ownMoveTaken`). */
+  /** The remote moves heard so far (`ownMove`). */
   private remoteMoves = 0;
   /** Last load whose own remote move reached JS before its load acknowledgement. */
   private movedLoad = 0;
@@ -401,8 +401,8 @@ class NativePlaybackService implements PlaybackService {
           typeof position === 'number' && Number.isFinite(position) ? position : undefined;
         if (file !== undefined) this.fileChanged(file, lengthOf(duration), place);
       }),
-      // The engine already moved (the lock screen, a headset, the car): the store hears of
-      // the move first, its landed place (this snapshot's, `getSnapshot`) right after, so its
+      // The engine moved, or on iOS is moving (the lock screen, a headset, the car): the store
+      // hears of the move first, its place (this snapshot's, `getSnapshot`) right after, so its
       // listening span ends where the engine was, never at the landed place (fe#211). A tick
       // held for it (`progress`) is replaced, its length kept only when it is the destination
       // file's (iOS tells that length with the move; Android's first tick after it does). The
@@ -529,35 +529,34 @@ class NativePlaybackService implements PlaybackService {
   }
   async seekTo(positionInTrack: number, file?: number) {
     const trackIndex = file ?? this.snapshot.trackIndex;
-    const moves = this.remoteMoves;
+    const place = { trackIndex, position: positionInTrack };
     if (AudiosiloPlayer.supportsIndexedSeek) {
-      await this.ownMove(() => AudiosiloPlayer.seekTo(positionInTrack, trackIndex));
+      await this.ownMove(place, () => AudiosiloPlayer.seekTo(positionInTrack, trackIndex));
     } else {
       // Older Expo functions reject extra arguments. Their indexed skip can still
       // address the displayed file, even if a remote move is on its way to JS.
       if (file !== undefined || (this.held?.trackIndex ?? trackIndex) !== trackIndex) {
         return this.skipToTrack(trackIndex, positionInTrack);
       }
-      await this.ownMove(() => AudiosiloPlayer.seekTo(positionInTrack));
+      await this.ownMove(place, () => AudiosiloPlayer.seekTo(positionInTrack));
     }
-    this.ownMoveTaken({ trackIndex, position: positionInTrack }, moves);
   }
   async skipToTrack(index: number, positionInTrack = 0) {
+    await this.ownMove({ trackIndex: index, position: positionInTrack }, () =>
+      AudiosiloPlayer.skipToTrack(index, positionInTrack),
+    );
+  }
+  /** `call` makes the app's own move to `place`: its ticks are taken at once while it is out
+   * (`progress`), and once it resolves `place` is the engine's. Not on iOS once a remote move was
+   * heard meanwhile: a skip from the lock screen that replaced a seek still landing is told as it
+   * is made, before the replaced call resolves, whose place would undo it (fe#724). iOS tells
+   * each move's place before it answers, so the snapshot holds the later one whichever came
+   * first. */
+  private async ownMove(
+    place: { trackIndex: number; position: number },
+    call: () => Promise<void>,
+  ) {
     const moves = this.remoteMoves;
-    await this.ownMove(() => AudiosiloPlayer.skipToTrack(index, positionInTrack));
-    this.ownMoveTaken({ trackIndex: index, position: positionInTrack }, moves);
-  }
-  /** The app's own move resolved: its place is the engine's. Not on iOS once a remote move was
-   * heard while it was out (`moves`: those before it): a skip from the lock screen that replaced
-   * a seek still landing is told as it is made, before the replaced call resolves, whose place
-   * would undo it (fe#724). iOS tells each move's place before it answers, so the snapshot
-   * holds the later one whichever came first. */
-  private ownMoveTaken(place: { trackIndex: number; position: number }, moves: number) {
-    if (Platform.OS !== 'android' && this.remoteMoves !== moves) return;
-    this.update(place);
-  }
-  /** `call` makes the app's own move: its ticks are taken at once while it is out (`progress`). */
-  private async ownMove(call: () => Promise<void>) {
     this.moving++;
     this.movedAt = performance.now();
     try {
@@ -565,6 +564,7 @@ class NativePlaybackService implements PlaybackService {
     } finally {
       this.moving--;
     }
+    if (Platform.OS === 'android' || this.remoteMoves === moves) this.update(place);
   }
   /** Is a move of the app's own out? Not one out `OWN_MOVE_MAX_MS` or more: a call that never
    * settles would otherwise leave every later tick taken at once, no jump held for its move. */

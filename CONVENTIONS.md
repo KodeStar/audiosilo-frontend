@@ -2594,7 +2594,7 @@ media GETs only.
   from the place a move left is dropped as one sent before the move (`staleSinceSeek`). An item
   that failed meanwhile keeps the place told. As the move can be told while a `seekTo` or
   `skipToTrack` of the app's own is still out (it replaced it), on iOS that call's place is not
-  taken as it resolves (`ownMoveTaken`). A JS `seekTo(position, fileIndex)` carries the file the scrubber
+  taken as it resolves (`ownMove`). A JS `seekTo(position, fileIndex)` carries the file the scrubber
   showed. iOS rebuilds if the player has moved to another file. Android maps that file and
   position to a chapter item, even if the controller has already published a remote move.
   Older JS can omit the index. On older binaries without `supportsIndexedSeek`, JS uses
