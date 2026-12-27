@@ -20,6 +20,7 @@ import { MINI_TITLE_CLASS, Text } from '@/components/ui/text';
 import { useLayout } from '@/lib/layout';
 import { quietly } from '@/lib/quietly';
 import { usePlayer } from '@/playback/store';
+import { usePlaceUnread } from '@/playback/use-shown-player';
 import { useSettings } from '@/stores/settings';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
@@ -48,6 +49,7 @@ export function AccessoryPlayer() {
   const nowPlaying = usePlayer((s) => s.nowPlaying);
   const fetchLine = useEpisodeFetchLine();
   const skipSeconds = usePlayer((s) => s.skipSeconds);
+  const unread = usePlaceUnread();
   const skipBackward = useSettings((s) => s.skipBackward);
   const { heading, isChapter } = useMiniHeading();
   // The tab bar (and so the accessory) is hidden on tablet/desktop, but iOS still renders
@@ -139,6 +141,7 @@ export function AccessoryPlayer() {
           direction="back"
           seconds={skipBackward}
           onPress={() => quietly(skipSeconds(-skipBackward))}
+          disabled={unread}
           color={themed.foreground}
           fontSize={12}
           hitSlop={slopTo44(2.5)}

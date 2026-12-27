@@ -1422,9 +1422,11 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   then `ReaderStartError`. A death `STABLE_MS` (60 s) or more after that WebView's `opened`
   starts the count again (the system took a book that stayed open); never `opened` alone (a
   book that dies on its first page would reload for good), never Android's `didCrash`. A death
-  while `AppState.currentState === 'background'` makes the new WebView only once the app is
-  back (`whenActive`): made away, it may get no running process and its start timeout would run
-  out. Each new document is told to the screen (`onReopen`; the web host too, when its frame
+  off screen makes the new WebView only once the app is back (`whenOnScreen`: Android's
+  activity visibility, as `quietOffScreen` below reads it, so a reader seen in split screen
+  reloads at once, and one behind a permission dialog as the dialog closes, when Android draws
+  it, fe#468; `AppState` elsewhere): made away, it may
+  get no running process and its start timeout would run out. Each new document is told to the screen (`onReopen`; the web host too, when its frame
   says `ready` after an open reached it): the screen clears `opened`, so the edges, toolbar and
   Jump offer wait for the next `opened`. A `drm` or `unreadable` after the book showed once on
   the screen is said as `start` (the same file opened before), and Try again reopens where the
@@ -2466,8 +2468,14 @@ answer's rows reach this cache the same way (`applyAnswer` stores `bookPlace` of
 never the row alone.
 The profile's progress lists and lookups share this overlay (`useAllProgressAll`,
 `useProgressLookup`, `useWithLocalPlaces`). List changes and bursts of outbox changes
-share one storage read. Home and Up next place a saved file on the cached chapters'
-timeline (`savedTimeline`). The Now card reads a loaded book on the player's own
+share one storage read. **A saved place has one percent**: those lists come on each book's own
+timeline (`savedTimeline`: the cached chapters' files and total, `useOnSavedTimelines`, never
+asking for them), so Up next, Home's tiles, Downloads and the palette say what the Now card
+says; never divide a row's raw `position` by another length. The chapters a launch seeds from a
+download that ends before its book does are no timeline (`isPartChapters`). A screen that reads the chapters
+itself (the Now card, the "Your library is ready" place) holds its figures until they are in, so no
+other percent shows first. A cover tile's own bar (`useSavedProgress`) still reads the row. The Now
+card reads a loaded book on the player's own
 queue (its chapters and total; never its synthetic slices), so Home's percent is the
 player's after an offline run and after a server reorder. With
 no server answer it reads this device's records alone (the mirror and the offline queue)
@@ -3133,7 +3141,17 @@ media GETs only.
   press still reloads. So does a fault an ask called off, and an ask still standing, in the same file of the download's queue (`moveAsk`),
   a run held for the listener's move with it (`EngineAsk.held`, its report the engine's own,
   read through the swap when its wait ends). A start whose load rejects shows the place it
-  asked for in its error state at once (Retry loads there), never the snapshot it had. Once the
+  asked for in its error state at once (Retry loads there), never the snapshot it had. A start
+  whose place could not be looked up at all has none to load: the snapshot stays at 0 (so nothing
+  is saved), and the screens show the place this device last knew of the book
+  (`NowPlaying.unreadPlace`), read through `atShownPlace` (`src/playback/shown-place.ts`, fe#729).
+  A component that shows the live place or chapter reads it with `useShownPlayer`, never
+  `usePlayer`; a bookmark or a note made then lands there too. A move relative to the place (a skip,
+  Previous/Next, the media keys) has nothing to count from there: it does nothing (`placeUnread`),
+  its buttons disabled, until Retry has read the place or the listener chose one (a chapter, the
+  seek bar), so it never saves over a newer place of another device's. Nor is a download that lands
+  then swapped in (`switchCurrentBookSource`): Retry plays it. A chapter sleep timer and a reader's
+  followed place count from the shown place too. Once the
   engine has played on, its moves and its end are the book's, as for any book: a server length
   can overestimate the audio (ffprobe's bitrate estimate for a header-less VBR file), and the
   listener who played to the real end has finished.
@@ -3142,7 +3160,7 @@ media GETs only.
   path (MediaToolbox `-12864`) and lose chapter info.
 - **The listener's last press wins over a start still being looked up** (fe#716,
   `src/playback/latest-press.ts`). A start takes its press when it is asked for (`startPressed`;
-  a phone's at the tap, `rememberStart` / `takeStart`, as the player route mounts later; an
+  a phone's at the tap, `rememberRouteStart` / `takeRouteStart`, as the player route mounts later; an
   episode's Try again in `requestEpisodeFetch`) and
   hands it on (`StartHow.press`, `playBook`'s `press`), and `startBookInPlace`, the player route
   and `playBook` ask it after each read. **A play of the loaded book since** (`playedAfter`)
@@ -3152,12 +3170,23 @@ media GETs only.
   are in `playBook`, the later press that got there has the player (`playerTakenAfter`: one only
   asked for can still fail its own reads). The player route waits for the start that won over its
   own (`startsSettled`), and with nothing loaded then it says the book couldn't start, with a
-  Retry and a Close. A start the player makes by itself (the next book
+  Retry and a Close; with another book loaded the route drops its params (it is that book's player
+  now), so the same link opened again is a new start. A start the player makes by itself (the next book
   after an end, `followPlayingBook`, a fetched episode, a retry) takes no press (`noPress`): it
   ends no start, a press after it ends it, and the next book and the address move stand back
   while a start is on its way (`startUnderWay`; the credits don't open over one, nor does an
   episode's end close the full player on it, until that start came to nothing: `unlessStarted`,
-  as a player left open with nothing loaded is a spinner). An address move ended by a press is
+  as a player left open with nothing loaded is a spinner). **The player route's start counts from
+  its press** (`RouteStart` in `start-book.ts`, fe#731: a book tapped as another ended lost to the
+  auto-play next, or to the credits): the route reads its book itself, so it says when its start is over
+  (`end`), on every way out: handed on and answered by the store, handed to the episode's fetch,
+  pressed over, its book unreadable (said in a toast when another book was loaded, whose player
+  shows), the player closed. A tap no route takes, and a wait for a server's flags, end after
+  `ROUTE_START_WAIT_MS`, and a route still reading its book after `ROUTE_READ_WAIT_MS` (from
+  `read` on, the store its place: as long again), timed by `engineTimeout` (Android stops plain timers with the screen
+  off, the client's own request timeout among them). A book read later still starts, unless
+  something else was started or played since.
+  An address move ended by a press is
   made at a later report. The play-on past a partial download (`playOnNow`) ends only for a start
   of another book: a play of its own book asks for the same, and it starts again. **A pause
   since** (`pausedAfter`) wins too: the book loads paused, as one pressed off while it loads
@@ -3962,7 +3991,9 @@ media GETs only.
   flashed then reverted; stuck at a dead `ready` play button; spinner that never armed the
   watchdog because the spurious `paused` cleared intent). So instead: while
   `startingPlayback`, `subscribe` **collapses every non-`playing`/non-`error` state to
-  `loading`** (spinner), and the action-armed watchdog guarantees resolution. A genuine
+  `loading`** (spinner), and the action-armed watchdog guarantees resolution. A press on that
+  spinner calls the start off (`toggle`), so every play/pause button is named by
+  `selectIsTransportLive` (Pause), never Play (fe#729). A genuine
   user/lock-screen pause arrives AFTER `playing` (startingPlayback already false), so it
   still reads as `paused`.
 - The synthesized `error` is also **held** against the engine's continued re-reports:
@@ -4411,7 +4442,12 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     lands short of it and stays paused, with the same notice. A Play pressed at that end
     (`toggle`, while the engine's last word is that `ended`: `atPartialEnd`) starts no
     attempt, since the ended engine reports no `playing` and the stall watchdog would call
-    it an error: the notice again. **Online again in the same session** it streams on
+    it an error: the notice again. A Play on the web's media controls does the same
+    (`onRemotePlay` answers true and the web engine starts nothing, fe#729), and a Pause there
+    (`onPauseAsked`) ends the play-on below while it asks the server (on the web only: Android tells
+    of the app's own pause too, late enough to end a Play pressed since); on Android the
+    media session plays before JS hears of it, so its Play there still restarts the last file.
+    **Online again in the same session** it streams on
     (`playOnPastPart`): a Play pressed at that end, or the engine reaching it with the device
     online and the server marked reachable, asks the server's chapters (for
     `SERVED_ORDER_WAIT_MS`; a press asks a server marked down too, as the mark can predate
@@ -6816,7 +6852,9 @@ are asked, at most 10,000 rows.
   planner plans it again once Wi-Fi is back or the setting is on. The book you start and the listener's own are
   never asked, nor a waiting next book they start or ask for (it takes that origin). After held
   reads, the controller checks the loaded book and settings before publishing slots or downloading.
-  A book change schedules a plan for the new book.
+  A book change schedules a plan for the new book. A setting or the network that changes also says
+  at once what the books planned last mean now (`restateKeepAhead`, no reads, starts nothing): the
+  plan it asks for can be held for the network, and the page went on saying "downloading" (fe#468).
 - **Keep the latest episodes** (`keepEpisodes`: Off / 1 / 3 / 5 per show, per device, default Off,
   fe#279; the rules card and Settings, only under `useDownloadsOffered`). Each followed show's newest
   N episodes that are ON their server are kept here; the app never asks a server to fetch one for it

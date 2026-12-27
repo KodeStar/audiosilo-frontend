@@ -2,10 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { WebView as BaseWebView, type WebViewMessageEvent } from 'react-native-webview';
 
 import { downloadedEntryOf } from '@/downloads/store';
-import { isOffScreen } from '@/lib/app-activity';
 import { contentKey } from '@/lib/content-key';
 import { useLatestRef } from '@/lib/use-latest';
-import { whenActive } from '@/lib/when-active';
+import { whenOnScreen } from '@/lib/when-active';
 
 import { sendInChunks } from './book-chunks';
 import type { OpenedEbook } from './ebook-identity';
@@ -254,8 +253,9 @@ export function ReaderHost({
   // The content process died (iOS) or the renderer is gone (Android): a new WebView, up to
   // MAX_RELOADS times in a row; then the reader says it could not start. A WebView that
   // showed the book for STABLE_MS was taken by the system, so its death starts the count
-  // again. One that dies while the app is in the background is made again once the app is
-  // back: made away, it may get no running content process and its start timeout runs out.
+  // again. One that dies while the app is off screen is made again once it is back
+  // (`whenOnScreen`): made away, it may get no running content process and its start timeout
+  // runs out.
   const reloads = useRef(0);
   // A new WebView waiting for the app to come back (its cancel); a reader closed meanwhile
   // makes none.
@@ -274,15 +274,7 @@ export function ReaderHost({
     reloads.current++;
     latest.current.onReopen?.();
     deferred.current?.();
-    deferred.current = null;
-    if (isOffScreen()) {
-      deferred.current = whenActive(() => {
-        deferred.current = null;
-        setGeneration((n) => n + 1);
-      });
-    } else {
-      setGeneration((n) => n + 1);
-    }
+    deferred.current = whenOnScreen(() => setGeneration((n) => n + 1));
   };
 
   return (

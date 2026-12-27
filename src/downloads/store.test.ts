@@ -228,6 +228,7 @@ import {
   downloadBookLength,
   downloadEndsBefore,
   isKeptOffline,
+  isPartChapters,
   refreshKeptMeta,
 } from '@/downloads/kept-offline';
 import { bookFileSpecs } from '@/playback/book-queue';
@@ -2552,6 +2553,23 @@ describe("refreshing a downloaded book's chapters", () => {
         mockGetQueryData.mockImplementation(() => undefined);
       }
       expect(useDownloads.getState().entries[key]).toBe(e);
+    });
+
+    // The saved-place lists count no percent on them (`useOnSavedTimelines`).
+    it("says a launch's seed is only a part of the book when the download ends early", async () => {
+      const key = downloadKey('c1', 2, 'A/Book');
+      const seeded = async (endsBefore?: string) => {
+        const e = downloadedEntry();
+        e.manifest.chapters = fresh();
+        if (endsBefore) e.manifest.endsBefore = endsBefore;
+        await seed({ [key]: e });
+        mockSeedQuery.mockClear();
+        await useDownloads.getState().hydrate();
+        const call = mockSeedQuery.mock.calls.find(([k]) => (k as string[])[0] === 'chapters')!;
+        return isPartChapters(call[1] as object);
+      };
+      expect(await seeded('A/Book/03.mp3')).toBe(true);
+      expect(await seeded()).toBe(false);
     });
 
     it('stops listening once unsubscribed', () => {

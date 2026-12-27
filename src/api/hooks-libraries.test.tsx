@@ -24,6 +24,7 @@ const mockApis = [
   },
 ];
 jest.mock('@/api/provider', () => ({
+  queryClient: new (jest.requireActual('@tanstack/react-query').QueryClient)(),
   useApis: () => mockApis,
   useOptionalApi: () => mockApis[0].client,
   useCid: (id?: string) => id ?? 'a',

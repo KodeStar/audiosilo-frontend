@@ -26,6 +26,7 @@ import { percentHeard } from '@/lib/progress-view';
 import { linesFor, useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { selectBookLength, selectBookPosition, selectIsPlaying, usePlayer } from '@/playback/store';
+import { useShownPlayer } from '@/playback/use-shown-player';
 import { useSession } from '@/stores/session';
 import { tabularNums } from '@/theme/tabular-nums';
 import { useThemeColors } from '@/theme/use-theme-colors';
@@ -182,7 +183,7 @@ export function PlayerHeader({
 
 /** The percentage heard, in whole percent (a leaf: it redraws when the number moves). */
 function usePlayingPercent(): number {
-  return usePlayer((s) =>
+  return useShownPlayer((s) =>
     s.nowPlaying ? percentHeard(selectBookPosition(s), selectBookLength(s), false) : 0,
   );
 }

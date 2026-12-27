@@ -9,6 +9,8 @@ import type {
   PlaybackSnapshot,
   PlaybackTrack,
   RemoteMoveHandler,
+  RemotePlayHandler,
+  RemoteSeekHandler,
 } from '@/playback/types';
 
 import { type CastPlaybackService, UnplayableCastBook } from './cast-service';
@@ -101,7 +103,7 @@ export class RoutedPlaybackService implements PlaybackService {
   private rateChange: ((rate: number) => void) | null = null;
   private landed: (() => void) | null = null;
   private playAsked: (() => void) | null = null;
-  private remotePlay: (() => void) | null = null;
+  private remotePlay: RemotePlayHandler | null = null;
   private ownLoad: OwnLoadHandler | null = null;
   private pauseAsked: (() => void) | null = null;
   private loadedPlace: (() => PlaybackSnapshot | null) | null = null;
@@ -130,9 +132,7 @@ export class RoutedPlaybackService implements PlaybackService {
     local.onPlayAsked?.(() => {
       if (this.mode === 'local') this.playAsked?.();
     });
-    local.onRemotePlay?.(() => {
-      if (this.mode === 'local') this.remotePlay?.();
-    });
+    local.onRemotePlay?.(() => (this.mode === 'local' && this.remotePlay?.()) || false);
     local.onPauseAsked?.(() => {
       if (this.mode === 'local') this.pauseAsked?.();
     });
@@ -678,10 +678,10 @@ export class RoutedPlaybackService implements PlaybackService {
   async showRoutePicker() {
     return (await this.local.showRoutePicker?.()) ?? false;
   }
-  onRemotePlay(handler: (() => void) | null) {
+  onRemotePlay(handler: RemotePlayHandler | null) {
     this.remotePlay = handler;
   }
-  onRemoteSeek(handler: ((positionInTrack: number) => void) | null) {
+  onRemoteSeek(handler: RemoteSeekHandler | null) {
     this.local.onRemoteSeek?.(handler);
   }
   onTrackKey(handler: ((direction: 1 | -1) => void) | null) {

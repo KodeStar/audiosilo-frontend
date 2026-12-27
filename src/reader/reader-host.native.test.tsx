@@ -1,6 +1,6 @@
 import { act, render, waitFor } from '@testing-library/react-native';
 import type { Ref } from 'react';
-import { AppState, type AppStateStatus } from 'react-native';
+import { AppState, type AppStateStatus, Platform } from 'react-native';
 
 import type { ApiClient } from '@/api/client';
 
@@ -41,6 +41,22 @@ jest.mock('react-native-webview', () => {
   }
   return { WebView };
 });
+
+/** Android's own word on the activity (`AudiosiloActivityVisibility`), as the test sets it. */
+const mockActivity = { visible: true, changed: new Set<() => void>() };
+jest.mock('expo', () => ({
+  ...jest.requireActual('expo'),
+  requireOptionalNativeModule: (name: string) =>
+    name === 'AudiosiloActivityVisibility'
+      ? {
+          isVisible: () => mockActivity.visible,
+          addListener: (_event: string, listener: () => void) => {
+            mockActivity.changed.add(listener);
+            return { remove: () => mockActivity.changed.delete(listener) };
+          },
+        }
+      : jest.requireActual('expo').requireOptionalNativeModule(name),
+}));
 
 const mockLocalEbook = jest.fn(async (_a: unknown) => ({
   uri: 'file:///cache/book.epub',
@@ -426,6 +442,36 @@ describe('ReaderHost (app)', () => {
       expect(app.listening()).toBe(0);
       expect(onLoadError).not.toHaveBeenCalled();
     } finally {
+      app.restore();
+    }
+  });
+
+  // fe#468: AppState says `background` behind a permission dialog or in split screen too.
+  it('reloads at once on Android while seen, and waits only while it is not', async () => {
+    const app = fakeAppState();
+    const os = Platform.OS;
+    Platform.OS = 'android';
+    try {
+      const { unmount } = await mount();
+      await app.change('background');
+      await act(async () => latest().props.onRenderProcessGone());
+      expect(mockViews).toHaveLength(2);
+      mockActivity.visible = false;
+      await act(async () => latest().props.onRenderProcessGone());
+      const changed = () => act(async () => [...mockActivity.changed].forEach((l) => l()));
+      await changed();
+      expect(mockViews).toHaveLength(2);
+      mockActivity.visible = true;
+      await changed();
+      expect(mockViews).toHaveLength(3);
+      // A reader closed while its new WebView waits makes none.
+      mockActivity.visible = false;
+      await act(async () => latest().props.onRenderProcessGone());
+      await unmount();
+      expect(mockActivity.changed.size).toBe(0);
+    } finally {
+      Platform.OS = os;
+      mockActivity.visible = true;
       app.restore();
     }
   });

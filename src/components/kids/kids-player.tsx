@@ -17,9 +17,10 @@ import {
   selectBookKey,
   selectBookPosition,
   selectCurrentChapter,
-  selectIsPlaying,
+  selectIsTransportLive,
   usePlayer,
 } from '@/playback/store';
+import { usePlaceUnread, useShownPlayer } from '@/playback/use-shown-player';
 import { tabularNums } from '@/theme/tabular-nums';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
@@ -77,6 +78,7 @@ function RoundButton({
   className,
   testID,
   busy,
+  disabled,
   children,
 }: {
   size: number;
@@ -85,6 +87,7 @@ function RoundButton({
   className?: string;
   testID?: string;
   busy?: boolean;
+  disabled?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -92,11 +95,13 @@ function RoundButton({
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={busy ? { busy: true } : undefined}
+      disabled={disabled}
+      accessibilityState={busy ? { busy: true } : disabled ? { disabled: true } : undefined}
       testID={testID}
       className={cn(
         'items-center justify-center rounded-full',
         className,
+        disabled && 'opacity-45',
         Platform.select({ web: cn('cursor-pointer', FOCUS_RING_OFFSET_CLASS) }),
       )}
       style={{ width: size, height: size }}
@@ -124,12 +129,14 @@ export function KidsPlayer({ width }: { width: number }) {
   // button over a story that is on its way (8b-1, D2).
   const loadingIn = usePlayer((s) => s.loadingBook !== null && s.loadingBook === selectBookKey(s));
   const busy = state === 'loading' || loadingIn;
-  const playing = usePlayer(selectIsPlaying);
-  const chapter = usePlayer(selectCurrentChapter);
-  const bookPosition = usePlayer(selectBookPosition);
-  const trackPosition = usePlayer((s) => s.snapshot.position);
+  // On its way to playing counts: a press then calls it off.
+  const live = usePlayer(selectIsTransportLive);
+  const chapter = useShownPlayer(selectCurrentChapter);
+  const bookPosition = useShownPlayer(selectBookPosition);
+  const trackPosition = useShownPlayer((s) => s.snapshot.position);
   const trackDuration = usePlayer((s) => s.snapshot.duration);
   const rate = usePlayer((s) => s.rate);
+  const unread = usePlaceUnread();
   if (!nowPlaying) return null;
 
   const d = kidsPlayerLayout(width);
@@ -150,7 +157,7 @@ export function KidsPlayer({ width }: { width: number }) {
   const store = () => usePlayer.getState();
   const playLabel = isError
     ? t('kids.player.retry')
-    : playing
+    : live
       ? t('kids.player.pause')
       : t('kids.player.play');
 
@@ -205,6 +212,7 @@ export function KidsPlayer({ width }: { width: number }) {
             size={d.button}
             label={t('kids.player.previous')}
             onPress={() => stepSegment(store(), -1)}
+            disabled={unread}
             className="bg-secondary"
             testID="kids-previous"
           >
@@ -214,6 +222,7 @@ export function KidsPlayer({ width }: { width: number }) {
             size={d.button}
             label={t('kids.player.back', { count: KIDS_BACK_SECONDS })}
             onPress={() => quietly(store().skipSeconds(-KIDS_BACK_SECONDS))}
+            disabled={unread}
             className="bg-secondary"
             testID="kids-back"
           >
@@ -239,9 +248,9 @@ export function KidsPlayer({ width }: { width: number }) {
             {busy ? (
               <Spinner size="large" color={themed.primaryForeground} />
             ) : (
-              <View style={playing || isError ? undefined : { marginLeft: d.playIcon * 0.12 }}>
+              <View style={live || isError ? undefined : { marginLeft: d.playIcon * 0.12 }}>
                 <Icon
-                  name={isError ? 'rotate' : playing ? 'pause' : 'play'}
+                  name={isError ? 'rotate' : live ? 'pause' : 'play'}
                   size={d.playIcon}
                   color={themed.primaryForeground}
                 />
@@ -252,6 +261,7 @@ export function KidsPlayer({ width }: { width: number }) {
             size={d.button}
             label={t('kids.player.next')}
             onPress={() => stepSegment(store(), 1)}
+            disabled={unread}
             className="bg-secondary"
             testID="kids-next"
           >

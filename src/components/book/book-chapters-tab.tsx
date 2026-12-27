@@ -22,6 +22,7 @@ import { quietly } from '@/lib/quietly';
 import { cn } from '@/lib/utils';
 import { prettifyChapterTitle } from '@/playback/prettify-title';
 import { selectBookPosition, usePlayer } from '@/playback/store';
+import { useShownPlayer } from '@/playback/use-shown-player';
 import { tabularNums } from '@/theme/tabular-nums';
 import type { ThemeColors } from '@/theme/tokens';
 import { useThemeColors } from '@/theme/use-theme-colors';
@@ -265,7 +266,7 @@ function WholeBook({
 }) {
   const { t } = useTranslation();
   const themed = useThemeColors();
-  const live = usePlayer((s) =>
+  const live = useShownPlayer((s) =>
     loaded ? timelinePosition(selectBookPosition(s), total, starts) : -1,
   );
   const seekBook = usePlayer((s) => s.seekBook);

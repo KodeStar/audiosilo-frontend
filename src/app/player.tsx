@@ -1,5 +1,5 @@
-import { router } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { router, useNavigation } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -13,7 +13,14 @@ import { PlayerView } from '@/components/player/player-view';
 import { dropStartedBook } from '@/components/player/drop-started';
 import { playFailedToast } from '@/components/player/play-failed';
 import { selectIsLoaded } from '@/components/player/playing-target';
-import { startsSettled } from '@/components/player/start-book';
+import {
+  dropRouteStart,
+  ROUTE_START_WAIT_MS,
+  type RouteStart,
+  routeStartPressed,
+  startsSettled,
+  takeRouteStart,
+} from '@/components/player/start-book';
 import { dismissBookmarkToast } from '@/components/player/player-shortcuts';
 import { EpisodeFetchPanel } from '@/components/podcasts/episode-fetch-panel';
 import { Button } from '@/components/ui/button';
@@ -22,10 +29,11 @@ import { useIsDownloaded } from '@/downloads/store';
 import { backOrHome } from '@/lib/back-or-home';
 import { sameConnection } from '@/lib/connection-id';
 import { contentKey } from '@/lib/content-key';
-import { bookTitle, idParam, segmentsToPath } from '@/lib/paths';
+import { bookTitle, idParam, NO_PLAYER_PARAMS, segmentsToPath } from '@/lib/paths';
 import { quietly } from '@/lib/quietly';
 import { useRouteParams } from '@/lib/route-params';
 import { usePageTitle } from '@/lib/use-page-title';
+import { engineTimeout } from '@/playback/engine-ticks';
 import {
   cancelEpisodeFetchOf,
   cancelEpisodeFetchUnless,
@@ -34,19 +42,27 @@ import {
   useEpisodeFetch,
 } from '@/playback/episode-fetch';
 import { isAbsentEpisode } from '@/playback/episode-fetch-rules';
-import {
-  noPress,
-  overtaken,
-  pausedAfter,
-  startPressed,
-  type StartPress,
-  takeStart,
-} from '@/playback/latest-press';
+import { noPress, overtaken, pausedAfter, type StartPress } from '@/playback/latest-press';
 import { takePlayerPress } from '@/playback/playing-claim';
 import { usePlayer } from '@/playback/store';
 
+/** The route's own start of its book. */
+type Asked = {
+  key: string;
+  press: StartPress;
+  /** The press's date for the web's other tabs (`playing-claim.ts`). */
+  askedAt?: number;
+  /** The start, while the route still has it: on its way (`startUnderWay`) until the route ends
+   * it, or hands it on to the store. Null for a route that only shows the loaded book. */
+  start: RouteStart | null;
+  /** Another book was loaded at the press: its player shows meanwhile, so a start that fails
+   * says so in a toast. */
+  overAnother: boolean;
+};
+
 export default function PlayerScreen() {
   const { t } = useTranslation();
+  const navigation = useNavigation<{ setParams(params: Record<string, undefined>): void }>();
   const {
     connection,
     libraryId: libParam,
@@ -110,37 +126,58 @@ export default function PlayerScreen() {
   // target still starts. The end of a book is not such a target: the credits start the
   // next book in place (`advanceTo`) and only then show it here, already playing.
   const startedKeyRef = useRef<string | null>(null);
-  // When this route's book was asked for, among the listener's presses: a play of the loaded book,
-  // or another start, while its item and chapters are read ends its start (`latest-press.ts`,
-  // fe#716). A link is a press now, but not a route that only shows the book already loaded.
-  // Behind the gate the press is dropped: the book starts once the listener switches.
-  // `askedAt` is its date for the web's other tabs (`playing-claim.ts`).
-  const pressRef = useRef<{ key: string; press: StartPress; askedAt?: number } | null>(null);
-  useEffect(() => {
-    const key = contentKey(cid, libraryId, path);
-    if (!routeNamesBook || gated) {
-      takeStart(key);
-      pressRef.current = null;
-      return;
-    }
-    if (pressRef.current?.key === key) return;
-    const shown = selectIsLoaded({ connectionId: cid, libraryId, path })(usePlayer.getState());
-    pressRef.current = {
-      key,
-      press: takeStart(key) ?? (shown ? noPress() : startPressed()),
-      askedAt: Platform.OS === 'web' ? takePlayerPress(cid, key) : undefined,
-    };
-  }, [cid, libraryId, path, routeNamesBook, gated]);
-  // Closing the player takes its "Bookmark added" toast along (fe#197 PLAYER-13).
-  useEffect(() => dismissBookmarkToast, []);
   // The route's jump (`?position=` / `?track=`: a chapter, file, bookmark or history tap)
   // is applied ONCE per book and params, remembered here as `${key}|position|track`. The
-  // effect below re-runs whenever `nowPlaying` is replaced, and that happens for the
+  // start effect re-runs whenever `nowPlaying` is replaced, and that happens for the
   // SAME book while the player is open: the hot-swap to the downloaded copy when the
   // book's download lands mid-listen. Jumping again then threw the listener back to the
   // tapped place and saved that older place over the real one. A navigation with other
   // params is a new jump.
   const jumpedKeyRef = useRef<string | null>(null);
+  // When this route's book was asked for, among the listener's presses: a play of the loaded book,
+  // or another start, while its item and chapters are read ends its start (`latest-press.ts`,
+  // fe#716). A link is a press now, but not a route that only shows the book already loaded.
+  // Behind the gate the press is dropped: the book starts once the listener switches. The start
+  // is on its way for the rest of the app from the press (`startUnderWay`, fe#731), so the route
+  // says when it is over, however it ends.
+  const pressRef = useRef<Asked | null>(null);
+  useEffect(() => {
+    const key = contentKey(cid, libraryId, path);
+    if (routeNamesBook && !gated && pressRef.current?.key === key) return;
+    pressRef.current?.start?.end(false);
+    if (!routeNamesBook || gated) {
+      dropRouteStart();
+      pressRef.current = null;
+      // A route with no book has started none: one it names later is a new target.
+      if (!routeNamesBook) startedKeyRef.current = jumpedKeyRef.current = null;
+      return;
+    }
+    const player = usePlayer.getState();
+    const shown = selectIsLoaded({ connectionId: cid, libraryId, path })(player);
+    const start = takeRouteStart(key) ?? (shown ? null : routeStartPressed(key));
+    pressRef.current = {
+      key,
+      press: start?.press ?? noPress(),
+      askedAt: Platform.OS === 'web' ? takePlayerPress(cid, key) : undefined,
+      start,
+      overAnother: !shown && player.nowPlaying !== null,
+    };
+  }, [cid, libraryId, path, routeNamesBook, gated]);
+  // Closed before its book was read: nothing starts. Later, the store has the start.
+  useEffect(
+    () => () => {
+      pressRef.current?.start?.end(false);
+      pressRef.current = null;
+    },
+    [],
+  );
+  // The route's book won't start while another one is loaded: it is that one's player from here
+  // on, so the same link opened again is a new start (fe#729).
+  const showLoaded = useCallback(() => {
+    navigation.setParams(NO_PLAYER_PARAMS);
+  }, [navigation]);
+  // Closing the player takes its "Bookmark added" toast along (fe#197 PLAYER-13).
+  useEffect(() => dismissBookmarkToast, []);
   // An episode not on its server yet starts through the fetch (`episode-fetch.ts`), and
   // the fetch shows here in place of the player until it starts (Bridge Phase 2d-1): the
   // route's own, or any while nothing is loaded and the route has no target of its own
@@ -193,7 +230,10 @@ export default function PlayerScreen() {
     // nowPlaying.path, which can differ from the decoded route param. Using the
     // route param here made the guard never match for some paths, re-invoking
     // playBook every render (hammering getProgress + restarting playback).
+    const asked = pressRef.current;
+    if (!asked) return;
     if (routePlaying) {
+      asked.start?.end(true);
       startedKeyRef.current = key; // this target is handled; don't auto-start it again
       if (jumpedKeyRef.current === jumpKey) return; // this jump is already done
       jumpedKeyRef.current = jumpKey;
@@ -204,31 +244,46 @@ export default function PlayerScreen() {
     // Already auto-started this exact target (nowPlaying has since been cleared, e.g. by
     // the finishBook teardown) - do NOT restart it just because the guard above no longer
     // matches. A new target (different key) falls through and starts.
-    if (startedKeyRef.current === key) return;
+    if (startedKeyRef.current === key) {
+      // One handed on to the store ends once that has its answer.
+      asked.start?.end(false);
+      return;
+    }
     // An episode not on its server: wait for the server's flags before choosing a start,
-    // so it never streams a file that isn't there yet.
-    if (!onDevice && isAbsentEpisode(book) && podcastFetch === undefined) return;
+    // so it never streams a file that isn't there yet. They may never come (its server is
+    // gone): the end of the loaded book doesn't wait for that.
+    if (!onDevice && isAbsentEpisode(book) && podcastFetch === undefined) {
+      const timer = engineTimeout(() => asked.start?.end(false), ROUTE_START_WAIT_MS);
+      return () => timer.cancel();
+    }
     startedKeyRef.current = key;
     // The start below lands on the jump itself, so the book showing up as `nowPlaying`
     // must not jump there a second time.
     jumpedKeyRef.current = jumpKey;
     const here = contentKey(cid, libraryId, book.rel_path);
     // A start that ended without its book: once the press that won over it has come to its end,
-    // with nothing loaded, there is nothing to wait for.
-    const endedWithout = () =>
-      startsSettled().then(() => {
-        if (startedKeyRef.current === key && !usePlayer.getState().nowPlaying)
-          setUnstartedKey(here);
+    // with nothing loaded, there is nothing to wait for; else the player is that book's.
+    const { start, press } = asked;
+    asked.start = null;
+    start?.read();
+    const endedWithout = () => {
+      const isHere = selectIsLoaded({ connectionId: cid, libraryId, path: book.rel_path });
+      start?.end(isHere(usePlayer.getState()));
+      return startsSettled().then(() => {
+        const player = usePlayer.getState();
+        if (startedKeyRef.current !== key || pressRef.current !== asked) return;
+        if (!player.nowPlaying) setUnstartedKey(here);
+        else if (!isHere(player)) showLoaded();
       });
-    const press = pressRef.current?.press;
-    if (press !== undefined && overtaken(press)) {
+    };
+    if (overtaken(press)) {
       void endedWithout();
       return;
     }
     const startAt = hasPos ? posParam : undefined;
     if (!onDevice && needsEpisodeFetch(book, podcastFetch)) {
       // Nothing to load paused, and it would sound once ready.
-      if (press !== undefined && pausedAfter(press)) {
+      if (pausedAfter(press)) {
         void endedWithout();
         return;
       }
@@ -240,8 +295,9 @@ export default function PlayerScreen() {
           ...(filePlace ? { file: filePlace } : {}),
           track: hasTrack ? trackParam : undefined,
         },
-        { askedAt: pressRef.current?.askedAt },
+        { askedAt: asked.askedAt },
       );
+      start?.end(true);
       return;
     }
     // Played here: a fetch of anything else ends (the last tap wins), and so does one of
@@ -262,7 +318,7 @@ export default function PlayerScreen() {
         undefined,
         undefined,
         undefined,
-        pressRef.current?.askedAt,
+        asked.askedAt,
         press,
       )
       .then(() => dropStartedBook(cid, libraryId, book.rel_path, path))
@@ -287,11 +343,35 @@ export default function PlayerScreen() {
     podcastFetch,
     onDevice,
     unstartedKey,
+    showLoaded,
   ]);
-  // A press of its own: the effect above starts the book again.
+  // The book can't be read (its server failed, or the device is offline and holds no copy): the
+  // start is over. Said here when another book was loaded at the press, as this page is that
+  // book's player; a book that isn't in the library says so in its place. Another book loaded
+  // since the press (the car's) has the page too.
+  const unread = routeNamesBook && !gated && !book && bookQuery.fetchStatus !== 'fetching';
+  const readError = bookQuery.error;
+  useEffect(() => {
+    const asked = pressRef.current;
+    if (!unread || !asked?.start) return;
+    asked.start.end(false);
+    asked.start = null;
+    if (isNotInLibraryError(readError)) return;
+    if (asked.overAnother && !overtaken(asked.press)) playFailedToast(readError);
+    if (usePlayer.getState().nowPlaying) showLoaded();
+  });
+  // A press of its own.
+  const pressAgain = () => {
+    const asked = pressRef.current;
+    if (!asked) return;
+    asked.start?.end(false);
+    const start = routeStartPressed(asked.key);
+    pressRef.current = { key: asked.key, press: start.press, start, overAnother: false };
+  };
+  // The effect above starts the book again.
   const startAgain = () => {
     startedKeyRef.current = null;
-    if (pressRef.current) pressRef.current = { key: pressRef.current.key, press: startPressed() };
+    pressAgain();
     setUnstartedKey(null);
   };
 
@@ -336,7 +416,10 @@ export default function PlayerScreen() {
             <LoadFailedNote
               cid={cid}
               message={t('book.loadError')}
-              onRetry={() => void bookQuery.refetch()}
+              onRetry={() => {
+                pressAgain();
+                void bookQuery.refetch();
+              }}
               error={bookQuery.error}
             />
           </View>

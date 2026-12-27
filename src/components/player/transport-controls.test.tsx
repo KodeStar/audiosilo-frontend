@@ -19,6 +19,7 @@ jest.mock('@/playback/store', () => {
   return {
     usePlayer: create(() => ({})),
     selectIsPlaying: (s: MockPlayer) => s.snapshot.state === 'playing',
+    selectIsTransportLive: (s: MockPlayer) => ['playing', 'loading'].includes(s.snapshot.state),
   };
 });
 
@@ -95,10 +96,13 @@ describe('TransportControls', () => {
     expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy();
   });
 
-  it('spins while loading', async () => {
+  // fe#729: a second press on the spinner calls the start off, so it isn't "Play".
+  it('spins while loading, named for what a press does', async () => {
     player.setState({ snapshot: { state: 'loading', trackIndex: 0, position: 0 } });
     await render(<TransportControls />);
-    expect(screen.getByRole('button', { name: 'Play', busy: true })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Pause', busy: true })).toBeTruthy();
+    await press('Pause');
+    expect(player.getState().toggle).toHaveBeenCalled();
   });
 
   it('offers Retry when playback failed', async () => {
@@ -107,6 +111,25 @@ describe('TransportControls', () => {
     await press('Retry');
     expect(player.getState().retry).toHaveBeenCalled();
     expect(player.getState().toggle).not.toHaveBeenCalled();
+  });
+
+  // Its place is still to be read, so a skip has nothing to count from: only Retry works.
+  it('disables all but Retry on a book whose place could not be read', async () => {
+    player.setState({
+      nowPlaying: { ...player.getState().nowPlaying!, unreadPlace: null } as never,
+      snapshot: { state: 'error', trackIndex: 0, position: 0 },
+    });
+    await render(<TransportControls />);
+    const names = ['Previous chapter', 'Back 15 seconds', 'Forward 30 seconds', 'Next chapter'];
+    for (const name of names) {
+      expect(screen.getByRole('button', { name, disabled: true })).toBeTruthy();
+    }
+    expect(screen.getByRole('button', { name: 'Retry', disabled: false })).toBeTruthy();
+    // A chapter chosen: there is a place to count from.
+    await act(async () =>
+      player.setState({ snapshot: { state: 'error', trackIndex: 0, position: 600 } }),
+    );
+    expect(screen.queryAllByRole('button', { disabled: true })).toHaveLength(0);
   });
 
   it('follows the skip lengths setting', async () => {

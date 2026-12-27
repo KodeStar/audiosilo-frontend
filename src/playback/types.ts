@@ -155,6 +155,13 @@ export function clampVolume(volume: number): number {
   return Math.min(1, Math.max(0, volume));
 }
 
+/** Whether the handler plays the book itself (see `onRemotePlay`). */
+export type RemotePlayHandler = () => boolean;
+
+/** A seek the OS media controls ask for, `relative` when counted from the engine's own place (see
+ * `onRemoteSeek`). */
+export type RemoteSeekHandler = (positionInTrack: number, relative?: boolean) => void;
+
 /** A native move can name the load whose file indexes it uses. */
 export type RemoteMoveHandler = (
   trackIndex: number,
@@ -265,17 +272,19 @@ export interface PlaybackService {
    * return true; web checks for the AirPlay picker.
    */
   canShowRoutePicker?(): boolean;
-  /** A play pressed on the OS media controls, before the engine starts it (web Media Session). */
-  onRemotePlay?(handler: (() => void) | null): void;
+  /** A play pressed on the OS media controls, before the engine starts it (web Media Session).
+   * `true` from the handler: it plays the book itself, and the engine starts nothing. */
+  onRemotePlay?(handler: RemotePlayHandler | null): void;
   /**
    * Route the seeks the OS media controls make on the engine itself (web: the Media
    * Session's seekto, seekbackward and seekforward) through `handler`, a track-absolute
    * position, instead of seeking directly. The store passes its own seek, so such a seek
    * lowers the resume floor and saves like any deliberate one: a lock-screen scrub back
-   * past the floor's tolerance would otherwise never be saved. Optional; the native
+   * past the floor's tolerance would otherwise never be saved. `relative`: the position was
+   * counted from the engine's own (seekbackward, seekforward), not chosen. Optional; the native
    * module handles its remote commands itself.
    */
-  onRemoteSeek?(handler: ((positionInTrack: number) => void) | null): void;
+  onRemoteSeek?(handler: RemoteSeekHandler | null): void;
   /**
    * Web: route the OS's next (1) / previous (-1) track (Media Session: headphones, media
    * keys, the browser's media controls) through `handler`, which skips or steps by chapter

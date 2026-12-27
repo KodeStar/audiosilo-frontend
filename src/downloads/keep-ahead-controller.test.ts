@@ -38,7 +38,7 @@ import { engine } from '@/downloads/engine';
 import { runKeepAhead, startKeepAhead, useKeepAhead } from '@/downloads/keep-ahead-controller';
 import { SETTLE_MS } from '@/downloads/plan-runner';
 import { isDeclined, useDownloads } from '@/downloads/store';
-import { canAutoDownload } from '@/lib/network';
+import { canAutoDownload, onNetworkChange } from '@/lib/network';
 import { resolveNextBook } from '@/playback/next-book';
 import { usePlayer } from '@/playback/store';
 import { useSettings } from '@/stores/settings';
@@ -424,6 +424,67 @@ describe('startKeepAhead', () => {
     await jest.advanceTimersByTimeAsync(SETTLE_MS * 2);
     await drain();
     expect(download).not.toHaveBeenCalled();
+  });
+
+  // fe#468: the Downloads page said "downloading" with the Wi-Fi gone.
+  describe('what it says once something changes', () => {
+    let stop: () => void;
+    const slots = () => useKeepAhead.getState().slots.map((s) => `${s.book.path}:${s.state}`);
+    beforeEach(async () => {
+      jest.useFakeTimers();
+      stop = startKeepAhead();
+      for (let i = 0; i < 3; i++) {
+        await jest.advanceTimersByTimeAsync(SETTLE_MS);
+        await drain();
+      }
+      expect(useKeepAhead.getState().status).toBe('working');
+      download.mockClear();
+    });
+    afterEach(() => stop());
+
+    it('follows the network at once, also while its reads are held, and starts nothing', async () => {
+      (queryClient as QueryClient).clear();
+      client.serverInfo.mockClear().mockReturnValueOnce(new Promise(() => {}) as never);
+      (canAutoDownload as jest.Mock).mockResolvedValue(false);
+      const networkChanged = (onNetworkChange as jest.Mock).mock.calls.at(-1)?.[0];
+      networkChanged();
+      await drain();
+      expect(useKeepAhead.getState().status).toBe('waiting');
+      expect(slots()).toEqual(['B2:waiting', 'B3:waiting']);
+      expect(client.serverInfo).not.toHaveBeenCalled();
+      // Its own plan is held for the network: a change since still shows.
+      await jest.advanceTimersByTimeAsync(SETTLE_MS);
+      await drain();
+      expect(client.serverInfo).toHaveBeenCalledTimes(1);
+      (canAutoDownload as jest.Mock).mockResolvedValue(true);
+      networkChanged();
+      await drain();
+      expect(useKeepAhead.getState().status).toBe('working');
+      expect(download).not.toHaveBeenCalled();
+    });
+
+    it('follows the settings at once: fewer books, never, off', async () => {
+      useSettings.setState({ keepAhead: 1 });
+      await drain();
+      expect(slots()).toEqual(['B2:start']);
+      useSettings.setState({ autoDownloadNext: 'never' });
+      await drain();
+      expect(useKeepAhead.getState()).toEqual({ status: 'never', slots: [] });
+      useSettings.setState({ keepAhead: 0, autoDownloadNext: 'wifi' });
+      await drain();
+      expect(useKeepAhead.getState()).toEqual({ status: 'off', slots: [] });
+      expect(download).not.toHaveBeenCalled();
+    });
+
+    it('says nothing of the books after another one than is loaded now', async () => {
+      (usePlayer.getState as jest.Mock).mockReturnValue({
+        nowPlaying: { connectionId: 'c1', libraryId: 1, path: 'B4' },
+      });
+      (canAutoDownload as jest.Mock).mockResolvedValue(false);
+      (onNetworkChange as jest.Mock).mock.calls.at(-1)?.[0]();
+      await drain();
+      expect(useKeepAhead.getState().status).toBe('working');
+    });
   });
 
   it("plans again when the launch's offline check says this browser keeps nothing", async () => {

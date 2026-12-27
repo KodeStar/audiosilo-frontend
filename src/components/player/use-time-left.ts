@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 
 import { selectBookPosition, usePlayer } from '@/playback/store';
+import { useShownPlayer } from '@/playback/use-shown-player';
 import { useListenerDefaultRate } from '@/playback/listener-settings';
 import { bookSpeed, displaySeconds, formatTimeLeft, timeLeft } from '@/playback/time-left';
 
@@ -34,7 +35,7 @@ function liveLeft(position: number, length: number, speed: number): readonly [nu
 /** The playing book's time left ("" when nothing is loaded or its length is unknown). */
 export function usePlayingTimeLeft(): string {
   const { t } = useTranslation();
-  const [seconds, speed] = usePlayer(
+  const [seconds, speed] = useShownPlayer(
     useShallow((s: PlayerSlice) =>
       s.nowPlaying ? liveLeft(selectBookPosition(s), s.nowPlaying.queue.total, s.rate) : NONE,
     ),

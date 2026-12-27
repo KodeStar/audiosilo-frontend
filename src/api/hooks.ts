@@ -102,6 +102,7 @@ import {
   usePendingFinish,
   useWithLocalPlaces,
 } from '@/playback/use-local-places';
+import { useOnSavedTimelines } from '@/playback/use-saved-timelines';
 import { spanRecovered } from '@/playback/span-recovery';
 import type { CheckedReadalongMap } from '@/reader/readalong-map';
 import { lookupReadingPlace, readServerReading } from '@/reader/reading-progress';
@@ -4258,7 +4259,7 @@ export function useAllProgressAll({
     combine,
   });
   const { sources, ...state } = listed;
-  const progress = useWithLocalPlaces(listed.progress, sources);
+  const progress = useOnSavedTimelines(useWithLocalPlaces(listed.progress, sources));
   return { ...state, progress };
 }
 

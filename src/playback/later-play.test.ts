@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 
 import type { Book } from '@/api/types';
 
-import type { PlaybackSnapshot } from './types';
+import type { PlaybackSnapshot, RemoteSeekHandler } from './types';
 
 // fe#716: book P is loaded, a start of book Q is still being looked up (its item, chapters or
 // place read from the server), and the listener plays or pauses P. The last press wins. The
@@ -14,10 +14,12 @@ const mockEngine = {
   playAsked: null as Handler,
   pauseAsked: null as Handler,
   remotePlay: null as Handler,
+  remoteSeek: null as RemoteSeekHandler | null,
+  remoteMove: null as ((trackIndex: number, position: number) => void) | null,
 };
 const mockSvc = {
-  onRemoteSeek: jest.fn(),
-  onRemoteMove: jest.fn(),
+  onRemoteSeek: jest.fn((h: typeof mockEngine.remoteSeek) => void (mockEngine.remoteSeek = h)),
+  onRemoteMove: jest.fn((h: typeof mockEngine.remoteMove) => void (mockEngine.remoteMove = h)),
   onPlayAsked: jest.fn((h: Handler) => void (mockEngine.playAsked = h)),
   onPauseAsked: jest.fn((h: Handler) => void (mockEngine.pauseAsked = h)),
   onRemotePlay: jest.fn((h: Handler) => void (mockEngine.remotePlay = h)),
@@ -91,10 +93,17 @@ jest.mock('@/api/connection-clients', () => ({
 import { qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
 import { startBookInPlace, startUnderWay } from '@/components/player/start-book';
+import { stepSegment } from '@/components/player/transport';
+import { useDownloads } from '@/downloads/store';
+import type { DownloadEntry } from '@/downloads/types';
+import { narrationOf } from '@/reader/narration';
 import { cancelEpisodeFetch, requestEpisodeFetch, useEpisodeFetch } from './episode-fetch';
 import { noPress, playedOnByItself, playPressed, startPressed } from './latest-press';
 import { bookPlayPressed } from './playing-claim';
-import { onPickedUpAgain, usePlayer } from './store';
+import { atShownPlace } from './shown-place';
+import { useSleepTimer } from './sleep-timer';
+import { onPickedUpAgain, selectBookPosition, usePlayer } from './store';
+import { runTrackKey } from './track-keys';
 /* eslint-enable import/first */
 
 const book = (path: string): Book => ({
@@ -586,6 +595,240 @@ describe("a start whose place can't be read, while the engine is emptied for its
     await Promise.all([q, r]);
     expect(loaded()).toBe('R');
     expect(store().snapshot.state).toBe('playing');
+  });
+});
+
+// fe#729: the page and the dock said 0:00 and 0% of a book the listener was far into.
+describe("a start whose place can't be read, of a book this device has a row of", () => {
+  const row = {
+    library_id: 2,
+    path: 'P',
+    position: 700,
+    duration: 1000,
+    finished: false,
+    playback_speed: 1,
+    version: 3,
+    device_id: 'tablet',
+    updated_at: '2026-01-01T00:00:00Z',
+  };
+  const shown = () => selectBookPosition(atShownPlace(store()));
+  /** P's place could not be read. */
+  async function failP() {
+    queryClient.setQueryDefaults(['progress'], { gcTime: Infinity });
+    mockPlace.mockResolvedValueOnce({ kind: 'failed' });
+    await store().playBook('c1', 2, book('P'));
+    expect(store().snapshot.state).toBe('error');
+    mockSave.mockClear();
+    mockSvc.load.mockClear();
+    mockSvc.seekTo.mockClear();
+    mockSvc.skipToTrack.mockClear();
+  }
+
+  it('shows the last place known, from its own row or the list, and saves none of it', async () => {
+    queryClient.setQueryData(qk.allProgress('c1'), [{ ...row, path: 'Other' }, row]);
+    await failP();
+    expect(shown()).toBe(700);
+    queryClient.setQueryData(qk.progress('c1', 2, 'P'), { ...row, position: 650 });
+    await failP();
+    expect(shown()).toBe(650);
+    // The snapshot, which the saves read, holds no place.
+    expect(selectBookPosition(store())).toBe(0);
+    await store().stop();
+    expect(mockSave).not.toHaveBeenCalled();
+  });
+
+  it('is not what Retry loads, which is asked for again', async () => {
+    queryClient.setQueryData(qk.allProgress('c1'), [row]);
+    await failP();
+    mockPlace.mockResolvedValueOnce({ kind: 'progress', progress: { ...row, position: 900 } });
+    await store().retry();
+    expect(mockSvc.load.mock.calls.map((c) => c.slice(1, 3))).toEqual([[0, 900]]);
+    report('playing', 900);
+    expect(shown()).toBe(900);
+  });
+
+  // Counted from the last known place, a skip saved over a newer one of another device's.
+  it.each([
+    ['known', [row]],
+    ['not known either', []],
+  ])('moves and saves nothing on a skip, the last place %s', async (_, rows) => {
+    queryClient.setQueryData(qk.allProgress('c1'), rows);
+    await failP();
+    const before = store().snapshot;
+    await store().skipSeconds(30);
+    await store().skipSeconds(-30);
+    stepSegment(store(), 1);
+    stepSegment(store(), -1);
+    runTrackKey(store(), 1);
+    mockEngine.remoteSeek!(30, true);
+    await flush();
+    expect(store().snapshot).toBe(before);
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(mockSvc.seekTo).not.toHaveBeenCalled();
+    expect(mockSvc.skipToTrack).not.toHaveBeenCalled();
+    // Still Retry's to read.
+    mockPlace.mockResolvedValueOnce({ kind: 'progress', progress: { ...row, position: 900 } });
+    await store().retry();
+    report('playing', 900);
+    await store().skipSeconds(30);
+    expect(mockSvc.seekTo).toHaveBeenLastCalledWith(930, 0);
+  });
+
+  it('goes to a place the listener chooses, the start included, and skips count from there', async () => {
+    queryClient.setQueryData(qk.allProgress('c1'), [row]);
+    for (const [chosen, back] of [
+      [200, 230],
+      [0, 30],
+    ]) {
+      await failP();
+      await store().seekBook(chosen);
+      expect(shown()).toBe(chosen);
+      await store().skipSeconds(30);
+      expect(shown()).toBe(back);
+    }
+  });
+
+  it('takes no move of the book the engine is being emptied of', async () => {
+    queryClient.setQueryData(qk.allProgress('c1'), [row]);
+    mockSvc.reset.mockImplementationOnce(async () => mockEngine.remoteMove!(0, 50));
+    await failP();
+    await flush();
+    expect(shown()).toBe(700);
+    expect(mockSave).not.toHaveBeenCalled();
+  });
+
+  // Previous over files sharing a start, a skip and the scrubber without a whole-book length.
+  it('is the file a move within the file goes to', async () => {
+    const file = (n: number, duration: number) => ({
+      rel_path: `P/${n}.mp3`,
+      seq: n,
+      duration,
+      format: 'mp3',
+      size: 1,
+    });
+    const chapters = {
+      library_id: 2,
+      path: 'P',
+      duration: 1000,
+      is_folder: true,
+      files: [file(1, 600), file(2, 400)],
+      chapters: [],
+    };
+    queryClient.setQueryDefaults(['progress'], { gcTime: Infinity });
+    queryClient.setQueryData(qk.allProgress('c1'), [row]);
+    mockPlace.mockResolvedValueOnce({ kind: 'failed' });
+    await store().playBook('c1', 2, book('P'), chapters);
+    expect(store().landingPlace()).toEqual({ trackIndex: 1, position: 100 });
+    await store().seekInTrack(0);
+    expect(store().landingPlace()).toEqual({ trackIndex: 1, position: 0 });
+    expect(shown()).toBe(600);
+  });
+
+  // Files of unknown length share a start: the seek bar's place there is the shown file's.
+  it('is the file a seek to seconds two files share goes to', async () => {
+    const file = (n: number, duration: number) => ({
+      rel_path: `P/${n}.mp3`,
+      seq: n,
+      duration,
+      format: 'mp3',
+      size: 1,
+    });
+    const chapters = {
+      library_id: 2,
+      path: 'P',
+      duration: 1000,
+      is_folder: true,
+      files: [file(1, 0), file(2, 1000)],
+      chapters: [],
+    };
+    await store().playBook('c1', 2, book('P'), chapters, 0);
+    // As a failed lookup leaves it, the place last known in the second file.
+    store().nowPlaying!.unreadPlace = { trackIndex: 1, position: 40 };
+    usePlayer.setState({
+      snapshot: { state: 'error', trackIndex: 0, position: 0, duration: 0, rate: 1 },
+    });
+    await store().seekBook(0);
+    expect(store().landingPlace().trackIndex).toBe(1);
+  });
+
+  // The palette's or the sheet's "End of chapter", and the reader beside the player.
+  it('is where a chapter timer counts from, and what a reader follows', async () => {
+    const chapters = {
+      library_id: 2,
+      path: 'P',
+      duration: 1000,
+      is_folder: false,
+      files: [],
+      chapters: [0, 500].map((start, index) => ({
+        index,
+        title: `Chapter ${index + 1}`,
+        file_index: 0,
+        file_path: 'P',
+        start,
+        end: start + 500,
+        book_offset: start,
+      })),
+    };
+    queryClient.setQueryDefaults(['progress'], { gcTime: Infinity });
+    queryClient.setQueryData(qk.allProgress('c1'), [row]);
+    mockPlace.mockResolvedValueOnce({ kind: 'failed' });
+    await store().playBook('c1', 2, book('P'), chapters);
+    const timer = useSleepTimer.getState();
+    try {
+      timer.startChapterTimer({ allowEndOfBook: true });
+      expect(useSleepTimer.getState()).toMatchObject({ pauseAtPosition: 1000, remaining: 300 });
+      timer.tick();
+      expect(useSleepTimer.getState().remaining).toBe(300);
+    } finally {
+      timer.cancel();
+    }
+    expect(narrationOf(store(), 'c1:2:P')).toMatchObject({ t: 700, playing: false });
+  });
+
+  // A download landed: swapped in, its files were loaded at 0:00, which a lock-screen play then
+  // played and saved.
+  it('keeps the download that lands for Retry, never loading it at the start', async () => {
+    queryClient.setQueryData(qk.allProgress('c1'), [row]);
+    await failP();
+    const downloaded: DownloadEntry = {
+      status: 'downloaded',
+      connectionId: 'c1',
+      libraryId: 2,
+      path: 'P',
+      title: 'P',
+      progress: 1,
+      bytes: 0,
+      totalBytes: 0,
+      manifest: {
+        book: book('P'),
+        chapters: null,
+        files: [{ relPath: 'P', localUri: 'file:///P' }],
+        coverUri: null,
+        savedAt: '',
+      },
+    };
+    try {
+      useDownloads.setState({ entries: { 'c1:2:P': downloaded } });
+      await flush();
+      expect(mockSvc.load).not.toHaveBeenCalled();
+      expect(shown()).toBe(700);
+      mockPlace.mockResolvedValueOnce({ kind: 'progress', progress: { ...row, position: 900 } });
+      await store().retry();
+      expect(mockSvc.load.mock.calls.map((c) => c.slice(1, 3))).toEqual([[0, 900]]);
+      expect(store().nowPlaying?.queue.tracks[0]).toMatchObject({ local: true });
+    } finally {
+      await store().stop();
+      useDownloads.setState({ entries: {} });
+    }
+  });
+
+  it('is none for a finished book, or one never started', async () => {
+    queryClient.setQueryData(qk.allProgress('c1'), [{ ...row, finished: true }]);
+    await failP();
+    expect(shown()).toBe(0);
+    queryClient.clear();
+    await failP();
+    expect(shown()).toBe(0);
   });
 });
 

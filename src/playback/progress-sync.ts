@@ -19,7 +19,7 @@ import {
 } from '@/api/rate-limit';
 import { isReachable, noteFailure, noteSuccess } from '@/api/reachability';
 import type { ChaptersResponse, Progress } from '@/api/types';
-import { downloadEndsBefore } from '@/downloads/kept-offline';
+import { downloadEndsBefore, isPartChapters } from '@/downloads/kept-offline';
 import {
   identityMovePending,
   legacyIdOf,
@@ -865,16 +865,19 @@ export function positionOn(
   return place.position;
 }
 
-/** A saved place on the timeline shown by Home and Up next. Once chapters are
- * known both its file position and the total come from the same edition. */
+/** A saved place on its book's timeline, as every percent of it is read. Once chapters are
+ * known both its file position and the total come from the same edition. The lists of saved
+ * places come with this done (`useOnSavedTimelines`). Not on the chapters of a download that ends
+ * before its book does (`isPartChapters`): a book 75% heard read 94% of that part. */
 export function savedTimeline(
   place: Pick<PlacedProgress, 'position' | 'duration' | 'file'> | undefined,
-  chapters: ChaptersResponse | undefined,
+  chapters: Pick<ChaptersResponse, 'duration' | 'files'> | undefined,
   bookDuration?: number,
 ): { position: number; total: number } {
+  const on = chapters && isPartChapters(chapters) ? undefined : chapters;
   return {
-    position: place ? positionOn(place, chapters?.files) : 0,
-    total: chapters?.duration || place?.duration || bookDuration || 0,
+    position: place ? positionOn(place, on?.files) : 0,
+    total: on?.duration || place?.duration || bookDuration || 0,
   };
 }
 

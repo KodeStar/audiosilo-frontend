@@ -211,7 +211,8 @@ jest.mock('@/playback/store', () => {
   }));
   return {
     usePlayer,
-    selectIsPlaying: (s: { snapshot: { state: string } }) => s.snapshot.state === 'playing',
+    selectIsTransportLive: (s: { snapshot: { state: string } }) =>
+      ['playing', 'loading'].includes(s.snapshot.state),
     selectCurrentChapter: () => chapter,
   };
 });

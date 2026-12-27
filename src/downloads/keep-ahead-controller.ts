@@ -20,6 +20,7 @@ import { usePlayer } from '@/playback/store';
 import { finishedKeys } from '@/playback/up-next-sources';
 import { useSettings } from '@/stores/settings';
 
+import { engine } from './engine';
 import {
   aheadWindow,
   type AheadBook,
@@ -31,6 +32,7 @@ import {
   networkGate,
   onRegistryChange,
   planLoop,
+  planWindow,
   registrySignature,
 } from './plan-runner';
 import { useDownloads } from './store';
@@ -63,6 +65,34 @@ type KeepAheadView = {
 };
 
 export const useKeepAhead = create<KeepAheadView>()(() => ({ status: 'off', slots: [] }));
+
+const publish = (status: KeepAheadStatus, slots: KeepAheadSlot[] = []) =>
+  useKeepAhead.setState({ status, slots });
+
+/** The books planned last, and the loaded book they come after (`currentSignature`). */
+let planned: { after: string; window: readonly AheadBook[] } | null = null;
+let restated = 0;
+
+/**
+ * Say what keeping the books planned last means now, at once: a setting or the network changed,
+ * and the plan it asks for comes `SETTLE_MS` later, after reads that wait for the network when
+ * there is none, so the Downloads page went on saying "downloading" with the Wi-Fi gone. Reads
+ * nothing from a server and starts nothing: that is the plan's.
+ */
+async function restateKeepAhead(): Promise<void> {
+  const turn = ++restated;
+  const [network, storage] = await Promise.all([networkGate(), engine.storageEstimate()]);
+  // Everything else is read now, so what is said is never older than what a plan said meanwhile.
+  if (turn !== restated) return;
+  const { keepAhead: count } = useSettings.getState();
+  if (count === 0) return publish('off');
+  if (network === 'never') return publish('never');
+  const { supported, hydrated } = useDownloads.getState();
+  if (!supported || !hydrated || !planned || planned.after !== currentSignature()) return;
+  const window = planned.window.slice(0, count);
+  const { status, slots } = planWindow({ count, network, window, origin: 'keep-ahead', storage });
+  publish(status, slots);
+}
 
 type Current = { connectionId: string; libraryId: number; path: string };
 
@@ -149,8 +179,6 @@ export async function runKeepAhead(active = () => true): Promise<void> {
   const count = useSettings.getState().keepAhead;
   const downloads = useDownloads.getState();
   const np = usePlayer.getState().nowPlaying;
-  const publish = (status: KeepAheadStatus, slots: KeepAheadSlot[] = []) =>
-    useKeepAhead.setState({ status, slots });
 
   if (count === 0) return publish('off');
   // Until the registry has loaded, everything looks missing: wait for it.
@@ -196,6 +224,7 @@ export async function runKeepAhead(active = () => true): Promise<void> {
         : [];
     if (!currentPlan()) return;
     const window = aheadWindow({ count, current, queue, series, finished });
+    planned = { after: bookAtStart, window };
     await carryOutPlan({
       count,
       network,
@@ -223,7 +252,8 @@ function settingsSignature(): string {
  * Plan whenever an input changes: the loaded book, the two settings, the downloads
  * registry (a book finished downloading or was removed), the Up next queue (any read or
  * write of it), or the network (native: Wi-Fi coming back). Each change re-arms one
- * `SETTLE_MS` timer; a change during a run plans again once it ends. Returns a teardown.
+ * `SETTLE_MS` timer; a change during a run plans again once it ends. What the Downloads page
+ * says follows a setting or the network at once (`restateKeepAhead`). Returns a teardown.
  * Shared (`sharedStart`): the root layout starts it, and so does the car's stack, so a book
  * started only from the car still gets the next ones ready (fe#158).
  */
@@ -231,6 +261,11 @@ export const startKeepAhead = sharedStart(runKeepAheadController);
 
 function runKeepAheadController(): () => void {
   const { schedule, watch, stop } = planLoop(runKeepAhead);
+
+  const replan = () => {
+    void restateKeepAhead().catch((err) => console.warn('[downloads] keep-ahead status', err));
+    schedule();
+  };
 
   // The plan's inputs are watched only while the setting is on (off is the default):
   // the registry moves on every download's progress, the player on every tick.
@@ -254,17 +289,20 @@ function runKeepAheadController(): () => void {
             )
               schedule();
           }),
-          onNetworkChange(schedule),
+          onNetworkChange(replan),
         ];
   };
   const keepingAhead = () => useSettings.getState().keepAhead > 0;
   watchInputs(keepingAhead());
   const unsubs = [
-    watch(settingsSignature, (fn) =>
-      useSettings.subscribe((s, prev) => {
-        if (s.keepAhead !== prev.keepAhead) watchInputs(s.keepAhead > 0);
-        fn();
-      }),
+    watch(
+      settingsSignature,
+      (fn) =>
+        useSettings.subscribe((s, prev) => {
+          if (s.keepAhead !== prev.keepAhead) watchInputs(s.keepAhead > 0);
+          fn();
+        }),
+      replan,
     ),
     () => watchInputs(false),
   ];

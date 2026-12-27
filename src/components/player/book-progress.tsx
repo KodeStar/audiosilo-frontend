@@ -1,7 +1,8 @@
 import { View } from 'react-native';
 
 import { progressFractionRemaining } from '@/lib/progress-view';
-import { selectBookPosition, usePlayer } from '@/playback/store';
+import { selectBookPosition } from '@/playback/store';
+import { useShownPlayer } from '@/playback/use-shown-player';
 
 /**
  * The whole-book progress line (the fill is `bg-brand`; `className` styles the track), a
@@ -11,7 +12,7 @@ import { selectBookPosition, usePlayer } from '@/playback/store';
  * only when it moves. (Time left in the playing book: `usePlayingTimeLeft`.)
  */
 export function BookProgressLine({ total, className }: { total: number; className: string }) {
-  const second = usePlayer((s) => Math.floor(selectBookPosition(s)));
+  const second = useShownPlayer((s) => Math.floor(selectBookPosition(s)));
   const { fraction } = progressFractionRemaining(second, total);
   return (
     <View className={className}>

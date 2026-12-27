@@ -11,7 +11,8 @@ import type { AnnotationTarget } from '@/lib/annotation-request';
 import { chapterLabel } from '@/lib/chapter-label';
 import { contentKeyOf } from '@/lib/content-key';
 import { chapterAt } from '@/playback/book-queue';
-import { selectBookPosition, usePlayer } from '@/playback/store';
+import { selectBookPosition } from '@/playback/store';
+import { useShownPlayer } from '@/playback/use-shown-player';
 
 type PlacedFiles = Pick<BookFile, 'rel_path' | 'duration'>[] | undefined;
 
@@ -67,7 +68,7 @@ export function useChapterNamer(target: AnnotationTarget): (position: number) =>
  */
 export function usePlaceIn(target: AnnotationTarget): number {
   const key = contentKeyOf(target);
-  const live = usePlayer((s) =>
+  const live = useShownPlayer((s) =>
     selectPlacedBookKey(s) === key ? Math.floor(selectBookPosition(s)) : undefined,
   );
   const api = useOptionalApi(target.connectionId);

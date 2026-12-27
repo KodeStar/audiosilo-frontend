@@ -1,7 +1,9 @@
 import { useCallback, useMemo, useState } from 'react';
 
 import { quietly } from '@/lib/quietly';
+import { atShownPlace } from '@/playback/shown-place';
 import { selectBookPosition, selectCurrentChapter, usePlayer } from '@/playback/store';
+import { useShownPlayer } from '@/playback/use-shown-player';
 import { useSettings } from '@/stores/settings';
 
 import { currentSegment, scrubTarget, type Segment } from './transport';
@@ -22,7 +24,8 @@ export function useSkipStep(): (direction: 1 | -1) => void {
 
 /** The playing book's segment (the chapter, else the book, or the file without a
  * whole-book timeline) with the live place in it; null with nothing loaded. */
-export function selectPlayingSegment(s: PlayerSlice): Segment | null {
+export function selectPlayingSegment(state: PlayerSlice): Segment | null {
+  const s = atShownPlace(state);
   const np = s.nowPlaying;
   if (!np) return null;
   return currentSegment({
@@ -47,7 +50,8 @@ export const SEGMENT_LABEL = {
 } as const satisfies Record<SegmentKind, string>;
 
 /** Seconds into `segment` with the player at `s`, held to its span. */
-function elapsedIn(segment: Segment, s: PlayerSlice): number {
+function elapsedIn(segment: Segment, state: PlayerSlice): number {
+  const s = atShownPlace(state);
   const into = segment.perTrack ? s.snapshot.position : selectBookPosition(s) - segment.start;
   return Math.max(0, Math.min(segment.length, into));
 }
@@ -70,7 +74,7 @@ export function usePlayingSegment(
   { wholeSeconds = false, hold = false }: { wholeSeconds?: boolean; hold?: boolean } = {},
 ) {
   const total = usePlayer((s) => s.nowPlaying?.queue.total ?? 0);
-  const chapter = usePlayer(selectCurrentChapter);
+  const chapter = useShownPlayer(selectCurrentChapter);
   const trackDuration = usePlayer((s) => s.snapshot.duration);
   const seekBook = usePlayer((s) => s.seekBook);
   const seekInTrack = usePlayer((s) => s.seekInTrack);

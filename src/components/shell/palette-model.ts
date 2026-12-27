@@ -61,6 +61,7 @@ export type ActionState = {
   /** The loaded book (none: no transport actions). `chapterName` is the current chapter's
    * label; `hasChapters` whether the book has real chapters. */
   nowPlaying: { title: string; chapterName: string | null; hasChapters: boolean } | null;
+  /** Playing, or on its way there: a press pauses. */
   isPlaying: boolean;
   /** The minutes the sleep action arms. */
   sleepMinutes: number;

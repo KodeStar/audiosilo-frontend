@@ -1,4 +1,4 @@
-import { fireEvent, render, renderHook, screen, within } from '@testing-library/react-native';
+import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react-native';
 
 import { ApiError } from '@/api/client';
 import { ServerReadError } from '@/api/server-read-error';
@@ -13,15 +13,6 @@ jest.mock('react-native-gesture-handler', () => ({
 jest.mock('@/components/library/book-cover', () => ({ BookCover: () => null }));
 jest.mock('@/theme/theme-provider', () => ({ useTheme: () => ({ scheme: 'light' }) }));
 jest.mock('@/api/hooks', () => ({
-  useChapters: () => ({
-    data: {
-      duration: 101,
-      files: [
-        { rel_path: 'a', duration: 50, seq: 0 },
-        { rel_path: 'b', duration: 51, seq: 1 },
-      ],
-    },
-  }),
   useSavedProgress: () => undefined,
   useBook: (_lib: number, path: string) => ({ data: { title: `Title of ${path}` } }),
   useKnownBook: (_lib: number, path: string) => ({ title: `Title of ${path}` }),
@@ -33,12 +24,13 @@ jest.mock('@/components/player/use-time-left', () => ({ usePlayingTimeLeft: () =
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({ router: { push: (h: unknown) => mockPush(h) } }));
 let mockChapter: object | null = null;
+let mockLive = false;
 jest.mock('@/playback/store', () => {
   const { create } = jest.requireActual('zustand');
   return {
     usePlayer: create(() => ({ nowPlaying: null })),
     selectCurrentChapter: () => mockChapter,
-    selectIsPlaying: () => false,
+    selectIsTransportLive: () => mockLive,
   };
 });
 
@@ -200,7 +192,7 @@ describe('UpNextPanel', () => {
             {
               kind: 'progress',
               ref: { library_id: 1, path: 'P' },
-              place: { position: 55, duration: 100, file: { path: 'b', pos: 5 } },
+              place: { position: 55, duration: 101 },
             },
             { kind: 'ghost', title: 'Book Three', position: '3', workId: 'w3' },
           ],
@@ -264,9 +256,14 @@ describe('UpNextPanel', () => {
       await setFontScale(1.5);
       expect(row().queryByText(title)).toBeNull();
       expect(row().getByLabelText('Play')).toBeTruthy();
+      // Playing, or on its way there: a press pauses (fe#729).
+      mockLive = true;
+      await act(async () => usePlayer.setState({}));
+      expect(row().getByLabelText('Pause')).toBeTruthy();
       // No line cap: it wraps, a too-wide word breaking onto the next line (text.test.tsx).
       expect(screen.getByText(title).props.numberOfLines).toBeUndefined();
     } finally {
+      mockLive = false;
       await setFontScale(1);
       usePlayer.setState({ nowPlaying: null } as never);
     }

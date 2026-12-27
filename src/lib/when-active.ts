@@ -1,6 +1,8 @@
 import { type Href, router } from 'expo-router';
 import { AppState } from 'react-native';
 
+import { activityVisibility, isOffScreen } from './app-activity';
+
 /**
  * Run `fn` once the app is in the foreground: now when it already is, else on the next
  * change to `active`. For navigation that playback triggers while the app is in the
@@ -14,6 +16,27 @@ export function whenActive(fn: () => void): () => void {
   }
   const sub = AppState.addEventListener('change', (state) => {
     if (state !== 'active') return;
+    sub.remove();
+    fn();
+  });
+  return () => sub.remove();
+}
+
+/**
+ * Run `fn` once the app is on screen: now when it already is (Android: seen, if behind a
+ * permission dialog or beside another app), else when it comes back. For what must be made
+ * on screen, as the reader's WebView. Navigation waits for `active` instead (`whenActive`).
+ * Returns a cancel function.
+ */
+export function whenOnScreen(fn: () => void): () => void {
+  const activity = activityVisibility();
+  if (activity ? activity.isVisible() : !isOffScreen()) {
+    fn();
+    return () => {};
+  }
+  if (!activity) return whenActive(fn);
+  const sub = activity.addListener('onVisibilityChange', () => {
+    if (!activity.isVisible()) return;
     sub.remove();
     fn();
   });

@@ -25,6 +25,10 @@ const INITIAL: PlaybackSnapshot = {
 };
 /** Android's word that the engine was asked to play (`onPlayAsked`). */
 let playAsked: (() => void) | null = null;
+/** A Play on the web's media controls (`onRemotePlay`): whether the store plays it itself. */
+let remotePlay: (() => boolean) | null = null;
+/** The media controls' Pause (`onPauseAsked`). */
+let pauseAsked: (() => void) | null = null;
 /** The engine's word of a move made outside the app (`onRemoteMove`) and of a speed the OS
  * set (`onRateChange`). */
 let remoteMove: ((trackIndex: number, positionInTrack: number) => void) | null = null;
@@ -41,6 +45,12 @@ const mockSvc = {
   onRemoteSeek: jest.fn(),
   onPlayAsked: jest.fn((handler: (() => void) | null) => {
     playAsked = handler;
+  }),
+  onRemotePlay: jest.fn((handler: typeof remotePlay) => {
+    remotePlay = handler;
+  }),
+  onPauseAsked: jest.fn((handler: typeof pauseAsked) => {
+    pauseAsked = handler;
   }),
   onRemoteMove: jest.fn((handler: typeof remoteMove) => {
     remoteMove = handler;
@@ -1344,6 +1354,86 @@ describe('adoptLoaded', () => {
         await usePlayer.getState().pause();
       });
 
+      // fe#729: the browser's own play started the last file over from its start.
+      it('a Play on the media controls streams on too, the engine asked for nothing', async () => {
+        const told = jest.fn();
+        const stopTelling = onPartialDownloadEnd(told);
+        await atPartialEnd();
+        serverAnswers(withB3);
+        expect(remotePlay!()).toBe(true);
+        // Pressed again while it asks: the same play-on.
+        expect(remotePlay!()).toBe(true);
+        await untilCalled(mockSvc.load as jest.Mock);
+        await flushMicrotasks();
+        expect((mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3))).toEqual([[2, 0]]);
+        expect(usePlayer.getState().nowPlaying?.queue.tracks).toHaveLength(3);
+        // Playing on in the server's queue: the engine's own play again.
+        expect(told).toHaveBeenCalledTimes(1);
+        stopTelling();
+        await usePlayer.getState().pause();
+        expect(remotePlay!()).toBe(false);
+        await usePlayer.getState().pause();
+      });
+
+      it("a Pause on the web's media controls while it asks ends it, and Play asks again", async () => {
+        const told = jest.fn();
+        const stopTelling = onPartialDownloadEnd(told);
+        await atPartialEnd();
+        const answers: ((c: ChaptersResponse) => void)[] = [];
+        mockFetchQuery.mockImplementation(
+          () => new Promise<ChaptersResponse>((resolve) => answers.push(resolve)),
+        );
+        const state = () => usePlayer.getState().snapshot.state;
+        expect(remotePlay!()).toBe(true);
+        await flushMicrotasks();
+        expect(state()).toBe('loading');
+        const os = Platform.OS;
+        Platform.OS = 'web';
+        pauseAsked!();
+        Platform.OS = os;
+        expect(state()).toBe('paused');
+        for (const answer of answers) answer(withB3);
+        await flushMicrotasks();
+        expect(mockSvc.load).not.toHaveBeenCalled();
+        expect(state()).toBe('paused');
+        serverAnswers(withB3);
+        expect(remotePlay!()).toBe(true);
+        await untilCalled(mockSvc.load as jest.Mock);
+        await flushMicrotasks();
+        expect((mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3))).toEqual([[2, 0]]);
+        expect(told).toHaveBeenCalledTimes(1);
+        stopTelling();
+        await usePlayer.getState().pause();
+      });
+
+      // Android tells of the app's own pause a moment late: a Play pressed meanwhile stands.
+      it.each(['android', 'ios'] as const)('a pause %s tells of late ends no Play', async (on) => {
+        const os = Platform.OS;
+        const stopTelling = onPartialDownloadEnd(jest.fn());
+        await atPartialEnd();
+        let answer!: (c: ChaptersResponse) => void;
+        mockFetchQuery.mockImplementation(
+          () => new Promise<ChaptersResponse>((resolve) => (answer = resolve)),
+        );
+        Platform.OS = on;
+        try {
+          const played = usePlayer.getState().toggle();
+          await flushMicrotasks();
+          pauseAsked!();
+          expect(usePlayer.getState().snapshot.state).toBe('loading');
+          serverAnswers(withB3);
+          answer(withB3);
+          await played;
+          expect((mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3))).toEqual([
+            [2, 0],
+          ]);
+        } finally {
+          Platform.OS = os;
+        }
+        stopTelling();
+        await usePlayer.getState().pause();
+      });
+
       it('tells again and stays when the server does not answer', async () => {
         const told = jest.fn();
         const stopTelling = onPartialDownloadEnd(told);
@@ -1391,6 +1481,41 @@ describe('adoptLoaded', () => {
         expect(usePlayer.getState().snapshot.state).toBe('paused');
         expect(told).toHaveBeenCalledTimes(1);
         stopTelling();
+      });
+
+      // fe#730: the last press wins. The second Play joined the ask the pause had ended.
+      it.each([
+        ['before the first answer', 0],
+        ['after the first answer', 1],
+      ])('Play, Pause, Play while it asks plays on, answered %s', async (_when, early) => {
+        const told = jest.fn();
+        const stopTelling = onPartialDownloadEnd(told);
+        await atPartialEnd();
+        const answers: ((c: ChaptersResponse) => void)[] = [];
+        mockFetchQuery.mockImplementation(
+          () => new Promise<ChaptersResponse>((resolve) => answers.push(resolve)),
+        );
+        const state = () => usePlayer.getState().snapshot.state;
+        const presses = [usePlayer.getState().toggle()];
+        await flushMicrotasks();
+        presses.push(usePlayer.getState().toggle());
+        await flushMicrotasks();
+        // Paused at once: the ended engine reports nothing that would end the spinner.
+        expect(state()).toBe('paused');
+        presses.push(usePlayer.getState().toggle());
+        await flushMicrotasks();
+        expect(state()).toBe('loading');
+        for (const answer of answers.slice(0, early)) answer(withB3);
+        await flushMicrotasks();
+        // The ask the pause ended leaves the later one's spinner.
+        expect(state()).toBe('loading');
+        for (const answer of answers) answer(withB3);
+        await Promise.all(presses);
+        await flushMicrotasks();
+        expect((mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3))).toEqual([[2, 0]]);
+        expect(told).toHaveBeenCalledTimes(1);
+        stopTelling();
+        await usePlayer.getState().pause();
       });
 
       // fe#716: that start's own reads can still fail, which left a spinner nothing ended.
@@ -1515,11 +1640,16 @@ describe('adoptLoaded', () => {
         expect(told).toHaveBeenCalledTimes(2);
         jest.advanceTimersByTime(60_000);
         expect(usePlayer.getState().snapshot.state).toBe('paused');
+        // The media controls' Play says it too (fe#729).
+        expect(remotePlay!()).toBe(true);
+        await flushMicrotasks();
+        expect(told).toHaveBeenCalledTimes(3);
         // Moved back from the end, the engine reports another state: Play plays again.
         pushSnapshot(snap('paused', 1, 20));
+        expect(remotePlay!()).toBe(false);
         await usePlayer.getState().toggle();
         expect(mockSvc.play).toHaveBeenCalledTimes(1);
-        expect(told).toHaveBeenCalledTimes(2);
+        expect(told).toHaveBeenCalledTimes(3);
         stopTelling();
       } finally {
         await usePlayer.getState().pause();

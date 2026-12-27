@@ -438,6 +438,46 @@ describe('the end-of-book flow', () => {
     expect(mockRemove.mock.calls).toEqual([[{ libraryId: 1, path: FINISHED.path }]]);
   });
 
+  // fe#731: the credits opened over the player that was about to show the book just tapped.
+  describe('in the foreground, with a start of the listener on its way', () => {
+    let endStart: (stands: boolean) => Promise<void>;
+    beforeEach(async () => {
+      mockFinishBook.mockImplementation(() => {
+        setPlayer({ nowPlaying: null });
+        return FINISHED;
+      });
+      mockPathname = '/player';
+      mockUnderWay = true;
+      let settle!: (stands: boolean) => void;
+      mockSettled = new Promise((resolve) => (settle = resolve));
+      endStart = async (stands) => {
+        mockUnderWay = false;
+        await act(async () => settle(stands));
+      };
+      await playThenEnd();
+    });
+    afterEach(() => {
+      mockUnderWay = false;
+      mockSettled = Promise.resolve(true);
+    });
+
+    it('opens no credits over it, and takes the finished book off Up next at once', async () => {
+      expect(mockReplace).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect(mockRemove).toHaveBeenCalledWith({ libraryId: 1, path: FINISHED.path }),
+      );
+      setPlayer({ nowPlaying: { connectionId: 'c1', libraryId: 1, path: 'Asked' } });
+      await endStart(true);
+      expect(mockReplace).not.toHaveBeenCalled();
+      expect(mockPush).not.toHaveBeenCalled();
+    });
+
+    it('opens them once that start came to nothing', async () => {
+      await endStart(true);
+      expect(mockReplace).toHaveBeenCalledWith(finishedHref('c1', 1, FINISHED.path, true));
+    });
+  });
+
   it('a series next that was not queued leaves the queue alone', async () => {
     appState = 'background';
     mockResolve.mockResolvedValue({

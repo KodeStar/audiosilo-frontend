@@ -1190,7 +1190,10 @@ describe('WebPlaybackService Media Session (transcoded tracks)', () => {
   it('signals only a Media Session play, before the element plays', async () => {
     const svc = createPlaybackService();
     await svc.load(transcodedTracks, 0, 0);
-    const signalled = jest.fn(() => expect(el().paused).toBe(true));
+    const signalled = jest.fn(() => {
+      expect(el().paused).toBe(true);
+      return false;
+    });
     svc.onRemotePlay!(signalled);
     await svc.play();
     expect(signalled).not.toHaveBeenCalled();
@@ -1198,6 +1201,18 @@ describe('WebPlaybackService Media Session (transcoded tracks)', () => {
     (handlers.get('play') as () => void)();
     expect(signalled).toHaveBeenCalledTimes(1);
     expect(el().paused).toBe(false);
+  });
+
+  it('plays nothing itself when the store plays the book', async () => {
+    const svc = createPlaybackService();
+    await svc.load(transcodedTracks, 0, 0);
+    const play = jest.spyOn(el(), 'play');
+    svc.onRemotePlay!(() => true);
+    (handlers.get('play') as () => void)();
+    expect(play).not.toHaveBeenCalled();
+    svc.onRemotePlay!(() => false);
+    (handlers.get('play') as () => void)();
+    expect(play).toHaveBeenCalledTimes(1);
   });
 
   it('cancels a refused OS play and a press on the OS pause control', async () => {
@@ -1233,7 +1248,11 @@ describe('WebPlaybackService Media Session (transcoded tracks)', () => {
     (handlers.get('seekforward') as () => void)();
     // The store's seek lowers the resume floor and saves; the engine is not seeked behind
     // its back.
-    expect(storeSeek.mock.calls).toEqual([[20], [235], [280]]);
+    expect(storeSeek.mock.calls).toEqual([
+      [20, false],
+      [235, true],
+      [280, true],
+    ]);
     expect(el().src).toBe(src);
   });
 

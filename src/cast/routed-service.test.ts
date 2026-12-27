@@ -5,6 +5,7 @@ import {
   type PlaybackService,
   type PlaybackSnapshot,
   type PlaybackTrack,
+  type RemotePlayHandler,
 } from '@/playback/types';
 
 import { CastBlockedError } from './cast-prepare';
@@ -378,20 +379,20 @@ describe('RoutedPlaybackService', () => {
   });
 
   it('forwards a browser media-control play only while local playback owns the route', async () => {
-    const register = jest.fn((_handler: (() => void) | null) => {});
+    const register = jest.fn((_handler: RemotePlayHandler | null) => {});
     const t = setup({ onRemotePlay: register });
-    const asked = jest.fn();
+    const asked = jest.fn(() => true);
     t.router.onRemotePlay(asked);
     const press = register.mock.calls[0][0]!;
     await playingLocally(t);
-    press();
+    expect(press()).toBe(true);
     expect(asked).toHaveBeenCalledTimes(1);
     await t.router.beginCast(fakeCast() as unknown as CastPlaybackService);
-    press();
+    expect(press()).toBe(false);
     expect(asked).toHaveBeenCalledTimes(1);
     await t.router.endCast();
     t.router.onRemotePlay(null);
-    press();
+    expect(press()).toBe(false);
     expect(asked).toHaveBeenCalledTimes(1);
   });
 

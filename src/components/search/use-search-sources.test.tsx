@@ -65,6 +65,7 @@ const mockA = makeClient('a', { browse_people: true, metadata: true, series_memb
 ]);
 const mockB = makeClient('b', {}, [row('on-b', 100, false, '2026-10-04T00:00:00Z')]);
 jest.mock('@/api/provider', () => ({
+  queryClient: new (jest.requireActual('@tanstack/react-query').QueryClient)(),
   useApis: () => [
     { connection: { id: 'a', name: 'Home Library' }, client: mockA },
     { connection: { id: 'b', name: "Maya's Shelf" }, client: mockB },

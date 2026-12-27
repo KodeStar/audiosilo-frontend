@@ -1,4 +1,5 @@
-import { AppState } from 'react-native';
+import { requireOptionalNativeModule } from 'expo';
+import { AppState, Platform } from 'react-native';
 
 /**
  * Whether the app is in front, read two ways, and the edges between them.
@@ -45,3 +46,18 @@ export function onAppStateEdge(
   }) as { remove(): void } | undefined;
   return () => sub?.remove();
 }
+
+/** Android's AppState goes to background on pause, including a still-visible activity. This
+ * follows its start and stop, for what must be seen (redraws, the reader's WebView); the save
+ * and polling policies stay on AppState. */
+type ActivityVisibility = {
+  addListener(event: 'onVisibilityChange', listener: () => void): { remove(): void };
+  isVisible(): boolean;
+};
+
+/** This binary's own word on whether the activity is seen; null off Android and in binaries
+ * without the module, where `AppState` is all there is. */
+export const activityVisibility = () =>
+  Platform.OS === 'android'
+    ? requireOptionalNativeModule<ActivityVisibility>('AudiosiloActivityVisibility')
+    : null;

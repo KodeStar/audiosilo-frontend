@@ -11,6 +11,7 @@ import { playedOnByItself } from './latest-press';
 import { bookPlayPressed } from './playing-claim';
 import { prettifyChapterTitle } from './prettify-title';
 import { wallClockSeconds } from './rate';
+import { atShownPlace } from './shown-place';
 import {
   engineOtherBookPlays,
   onOtherBookPlays,
@@ -357,6 +358,10 @@ function restoreVolume() {
   writeGain(1);
 }
 
+/** The player at the place the sheet and the screens show (`atShownPlace`): a chapter timer
+ * armed on a book whose place could not be read aims and counts from there, not from 0:00. */
+const shownPlayer = () => atShownPlace(usePlayer.getState());
+
 /**
  * Wall-clock seconds left right now, recomputed from the live clock / book position
  * rather than the 1s `remaining` field (which is far too coarse to ramp against).
@@ -372,7 +377,7 @@ function restoreVolume() {
 function preciseRemaining(state: SleepTimerState): number | null {
   if (state.endsAt !== null) return (state.endsAt - (state.frozenAt ?? Date.now())) / 1000;
   if (state.pauseAtPosition !== null) {
-    const player = usePlayer.getState();
+    const player = shownPlayer();
     return wallClockSeconds(state.pauseAtPosition - selectBookPosition(player), player.rate);
   }
   return null;
@@ -721,7 +726,7 @@ export function chapterSleepLabel(chapter: Chapter): SleepLabel {
  * retargets drift apart.
  */
 function nextChapterTarget(allowEndOfBook: boolean): ChapterTimerTarget | null {
-  const player = usePlayer.getState();
+  const player = shownPlayer();
   const np = player.nowPlaying;
   if (!np) return null;
   return chapterTimerTarget(
@@ -950,7 +955,7 @@ const sleepTimerStore = createStore<SleepTimerState>()((set, get) => {
     },
 
     startUntilPosition: (position, label) => {
-      const player = usePlayer.getState();
+      const player = shownPlayer();
       if (!player.nowPlaying) return;
       const pos = selectBookPosition(player);
       arm({

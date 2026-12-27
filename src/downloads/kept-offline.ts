@@ -43,6 +43,20 @@ export function downloadEndsBefore(
   return endCheck(connectionId, libraryId, path);
 }
 
+const partChapters = new WeakSet<object>();
+
+/** `chapters`, seeded into the query cache from a download that ends before its book does, name
+ * only the part on this device (the downloads store's `seedQueryCache`). */
+export function notePartChapters(chapters: object): void {
+  partChapters.add(chapters);
+}
+
+/** Whether cached `chapters` are a download's part of its book (`notePartChapters`), so their
+ * length is not the book's. */
+export function isPartChapters(chapters: object): boolean {
+  return partChapters.has(chapters);
+}
+
 type LengthCheck = (
   connectionId: string,
   libraryId: number,

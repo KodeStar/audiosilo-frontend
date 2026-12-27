@@ -73,7 +73,7 @@ import {
 import { bookSourceOf, downloadedSourceOf } from '@/playback/book-source';
 import { listenerSettings } from '@/playback/listener-settings';
 import { noteInteraction } from '@/playback/last-interaction';
-import { playPressed } from '@/playback/latest-press';
+import { noPress, overtaken, playPressed } from '@/playback/latest-press';
 import { placeSavedAt, readLocalPlaces, resumeLookupOf } from '@/playback/progress-sync';
 import { spanRecovered } from '@/playback/span-recovery';
 import {
@@ -1184,11 +1184,13 @@ export async function handleCarPlayRequest(id: string): Promise<void> {
   // start refuses it (`mayActFor`), quietly.
   let started = false;
   try {
-    started = await startBookInPlace(ref, {}, { wanted, superseded });
-    if (!started && wanted()) {
-      console.warn(
-        "[car] the book can't start here (no connection, another person's, or another press since won)",
-      );
+    const start = startBookInPlace(ref, {}, { wanted, superseded });
+    // The start's own press is made by now, so what overtakes this came after it.
+    const press = noPress();
+    started = await start;
+    // One the listener replaced ended on purpose, and is no failure (fe#659).
+    if (!started && wanted() && !overtaken(press)) {
+      console.warn("[car] the book can't start here (no connection, or another person's)");
     }
   } catch (err) {
     console.warn('[car] the book could not start', err);

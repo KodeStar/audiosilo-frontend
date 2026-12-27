@@ -179,6 +179,17 @@ export function playerParams(
   };
 }
 
+/** Every param `playerParams` can set, unset: the player as opened with no book. */
+export const NO_PLAYER_PARAMS = {
+  connection: undefined,
+  libraryId: undefined,
+  path: undefined,
+  position: undefined,
+  file: undefined,
+  filePos: undefined,
+  track: undefined,
+};
+
 /** The end-credits (book-finished) modal for a book. A root modal like the player, so it
  * carries the connection under the SAME `connection` param name the content routes use.
  * `auto` marks an arrival from the book's natural end (already over) vs an early open, so

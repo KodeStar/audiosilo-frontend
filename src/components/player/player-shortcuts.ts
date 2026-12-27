@@ -8,6 +8,7 @@ import type { ShortcutKey } from '@/lib/keyboard';
 import { quietly } from '@/lib/quietly';
 import { addBookmarkOrQueue } from '@/playback/annotation-outbox';
 import { noteInteraction } from '@/playback/last-interaction';
+import { atShownPlace } from '@/playback/shown-place';
 import { selectBookPosition, usePlayer } from '@/playback/store';
 import { useSettings } from '@/stores/settings';
 
@@ -134,7 +135,8 @@ async function addNow(t: TFunction): Promise<void> {
   // A bookmark is a deliberate touch the store can't see: the drift prompt measures from
   // it, whichever surface made it (a pill, the B key, the companion).
   noteInteraction();
-  const position = Math.round(selectBookPosition(player));
+  // The place the player shows, as its button says it.
+  const position = Math.round(selectBookPosition(atShownPlace(player)));
   const { connectionId, libraryId, path } = np;
   const dismissals = bookmarkDismissals;
   try {

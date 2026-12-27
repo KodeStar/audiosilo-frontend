@@ -44,7 +44,8 @@ import { quietly } from '@/lib/quietly';
 import { useDebouncedValue } from '@/lib/use-debounced-value';
 import { cn } from '@/lib/utils';
 import { useSleepTimer } from '@/playback/sleep-timer';
-import { selectCurrentChapter, selectIsPlaying, usePlayer } from '@/playback/store';
+import { selectCurrentChapter, selectIsTransportLive, usePlayer } from '@/playback/store';
+import { useShownPlayer } from '@/playback/use-shown-player';
 import { useRecentSearches } from '@/stores/search';
 import { useProfileConnections } from '@/stores/profiles';
 import { useTheme } from '@/theme/theme-provider';
@@ -91,8 +92,8 @@ const LIST_ID = 'palette-list';
 function useActionItems(): PaletteItem[] {
   const { t } = useTranslation();
   const nowPlaying = usePlayer((s) => s.nowPlaying);
-  const isPlaying = usePlayer(selectIsPlaying);
-  const chapter = usePlayer(selectCurrentChapter);
+  const isPlaying = usePlayer(selectIsTransportLive);
+  const chapter = useShownPlayer(selectCurrentChapter);
   const upNext = useUpNextBadge();
   const { scheme, toggleScheme } = useTheme();
 

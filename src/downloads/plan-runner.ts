@@ -19,7 +19,13 @@ import {
   type NetworkGate,
 } from './keep-ahead';
 import { isDeclined, useDownloads } from './store';
-import { type DownloadOrigin, type DownloadOutcome, type DownloadStatus, makesWay } from './types';
+import {
+  type DownloadOrigin,
+  type DownloadOutcome,
+  type DownloadStatus,
+  makesWay,
+  type StorageEstimate,
+} from './types';
 
 /**
  * Acting on a `planKeepAhead` plan, and planning again when something changes: what "Keep
@@ -123,6 +129,44 @@ function pendingFor(origin: DownloadOrigin): number {
   );
 }
 
+/** What `window` means now, on the registry, the declines and the marks as they are. */
+export function planWindow({
+  count,
+  network,
+  window,
+  origin,
+  storage,
+  refused = new Set(),
+}: {
+  count: number;
+  network: NetworkGate;
+  window: readonly AheadBook[];
+  origin: DownloadOrigin;
+  storage: StorageEstimate | null;
+  /** Turned away for good by this run, with no mark of the listener's. */
+  refused?: ReadonlySet<string>;
+}): KeepAheadPlan {
+  const { entries } = useDownloads.getState();
+  return planKeepAhead({
+    count,
+    network,
+    window,
+    entries: new Map(
+      Object.entries(entries).map(([k, e]): [string, DownloadStatus] => [k, e.status]),
+    ),
+    declined: new Set(
+      window
+        .filter((b) => isDeclined(b.connectionId, b.libraryId, b.path))
+        .map(contentKeyOf)
+        .concat([...refused]),
+    ),
+    unavailable,
+    tooBig: tooBigFor(origin),
+    storage,
+    pending: pendingFor(origin),
+  });
+}
+
 /** Plan `window` and start what the plan says, telling `publish` what it is doing. Resolves
  * the plan it carried out, or null once something changed meanwhile that plans again
  * (`current` says so, or an episode is `gone`). */
@@ -148,29 +192,10 @@ export async function carryOutPlan({
   // no longer lets anything start, so this ends.
   let plan: KeepAheadPlan | null = null;
   let gate = network;
-  // Turned away for good by this run, with no mark of the listener's.
   const refused = new Set<string>();
   for (let pass = 0; pass <= window.length + 1; pass++) {
     if (!current()) return null;
-    const entries = useDownloads.getState().entries;
-    plan = planKeepAhead({
-      count,
-      network: gate,
-      window,
-      entries: new Map(
-        Object.entries(entries).map(([k, e]): [string, DownloadStatus] => [k, e.status]),
-      ),
-      declined: new Set(
-        window
-          .filter((b) => isDeclined(b.connectionId, b.libraryId, b.path))
-          .map(contentKeyOf)
-          .concat([...refused]),
-      ),
-      unavailable,
-      tooBig: tooBigFor(origin),
-      storage,
-      pending: pendingFor(origin),
-    });
+    plan = planWindow({ count, network: gate, window, origin, storage, refused });
     publish(plan.status, plan.slots);
     let turnedAway = false;
     for (const book of plan.start) {
@@ -257,13 +282,17 @@ export function planLoop(plan: (active: () => boolean) => Promise<void>) {
       void run();
     }, SETTLE_MS);
   }
-  const watch = (signature: () => string, subscribe: (fn: () => void) => () => void) => {
+  const watch = (
+    signature: () => string,
+    subscribe: (fn: () => void) => () => void,
+    changed: () => void = schedule,
+  ) => {
     let last = signature();
     return subscribe(() => {
       const next = signature();
       if (next === last) return;
       last = next;
-      schedule();
+      changed();
     });
   };
   const stop = () => {

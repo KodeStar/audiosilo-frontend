@@ -18,7 +18,8 @@ import { quietly } from '@/lib/quietly';
 import { useFontScale } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { onForeground } from '@/lib/when-active';
-import { selectIsPlaying, usePlayer } from '@/playback/store';
+import { selectIsTransportLive, usePlayer } from '@/playback/store';
+import { usePlaceUnread } from '@/playback/use-shown-player';
 import { useSettings } from '@/stores/settings';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
@@ -176,7 +177,8 @@ export function PlayButton({
   const { t } = useTranslation();
   const themed = useThemeColors();
   const state = usePlayer((s) => s.snapshot.state);
-  const playing = usePlayer(selectIsPlaying);
+  // A press on the spinner calls the start off (the store's `toggle`), so it is named Pause.
+  const live = usePlayer(selectIsTransportLive);
   const toggle = usePlayer((s) => s.toggle);
   const retry = usePlayer((s) => s.retry);
   const turn = useForegroundTurn();
@@ -184,7 +186,7 @@ export function PlayButton({
   const isError = state === 'error';
   const label = isError
     ? t('common.retry')
-    : playing
+    : live
       ? t('player.controls.pause')
       : t('player.controls.play');
   const color = plain ? themed.foreground : themed.primaryForeground;
@@ -214,7 +216,7 @@ export function PlayButton({
       ) : (
         <PlayPauseGlyph
           key={turn}
-          playing={playing}
+          playing={live}
           size={plain ? d.playIcon + 4 : d.playIcon}
           color={color}
         />
@@ -231,7 +233,8 @@ export function PlayButton({
  * listener's skip lengths. Renders nothing with no book loaded.
  *
  * Every size grows with the text size and fits the width of its column. While the seek
- * controls are locked all but play/pause show the hint instead (`SeekPressable`).
+ * controls are locked all but play/pause show the hint instead (`SeekPressable`). All but
+ * play/pause (Retry then) are disabled on a book whose place is still to be read.
  */
 export function TransportControls({
   size = 'md',
@@ -251,6 +254,7 @@ export function TransportControls({
   const skipSeconds = usePlayer((s) => s.skipSeconds);
   const skipForward = useSettings((s) => s.skipForward);
   const skipBackward = useSettings((s) => s.skipBackward);
+  const unread = usePlaceUnread();
   if (!loaded) return null;
 
   const scale = controlScale(size, fontScale, room);
@@ -265,6 +269,7 @@ export function TransportControls({
       <SeekPressable
         onPress={() => step(-1)}
         hitSlop={hitSlop}
+        disabled={unread}
         accessibilityLabel={t('player.controls.previous')}
         className={round}
         style={box}
@@ -279,6 +284,7 @@ export function TransportControls({
         fontSize={d.skipFont}
         maxFontScale={1}
         hitSlop={hitSlop}
+        disabled={unread}
         className={round}
         style={box}
         accessibilityLabel={t('player.controls.skipBack', { seconds: skipBackward })}
@@ -292,6 +298,7 @@ export function TransportControls({
         fontSize={d.skipFont}
         maxFontScale={1}
         hitSlop={hitSlop}
+        disabled={unread}
         className={round}
         style={box}
         accessibilityLabel={t('player.controls.skipForward', { seconds: skipForward })}
@@ -299,6 +306,7 @@ export function TransportControls({
       <SeekPressable
         onPress={() => step(1)}
         hitSlop={hitSlop}
+        disabled={unread}
         accessibilityLabel={t('player.controls.next')}
         className={round}
         style={box}

@@ -25,6 +25,7 @@ import { linesFor, useFontScale, useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { prettifyChapterTitle } from '@/playback/prettify-title';
 import { selectCurrentChapter, selectIsPlaying, usePlayer } from '@/playback/store';
+import { useShownPlayer } from '@/playback/use-shown-player';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
 import { PlayerBookTimeline } from './book-timeline';
@@ -97,8 +98,8 @@ function PlayerTitles({ phone, onChapters }: { phone: boolean; onChapters: () =>
   const { t } = useTranslation();
   const themed = useThemeColors();
   const np = usePlayer((s) => s.nowPlaying);
-  const chapter = usePlayer(selectCurrentChapter);
-  const trackIndex = usePlayer((s) => s.snapshot.trackIndex);
+  const chapter = useShownPlayer(selectCurrentChapter);
+  const trackIndex = useShownPlayer((s) => s.snapshot.trackIndex);
   const large = useLargeText();
   if (!np) return null;
   const { queue, title, author } = np;

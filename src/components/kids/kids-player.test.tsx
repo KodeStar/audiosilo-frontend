@@ -36,7 +36,7 @@ jest.mock('@/playback/store', () => {
       s.nowPlaying
         ? `${s.nowPlaying.connectionId}|${s.nowPlaying.libraryId}|${s.nowPlaying.path}`
         : null,
-    selectIsPlaying: (s: MockPlayer) => s.snapshot.state === 'playing',
+    selectIsTransportLive: (s: MockPlayer) => ['playing', 'loading'].includes(s.snapshot.state),
     selectBookPosition: position,
     selectCurrentChapter: (s: MockPlayer) =>
       [...(s.nowPlaying?.queue.chapters ?? [])]
@@ -172,4 +172,14 @@ it('lays out by the measured width, never under the kids minimum', () => {
     const column = l.beside ? w - l.cover - 40 : w;
     if (w >= 328) expect(3 * l.button + l.play + 3 * l.gap).toBeLessThanOrEqual(column);
   }
+});
+
+it('leaves only Try again on a story whose place could not be read', async () => {
+  player.setState({
+    nowPlaying: { ...player.getState().nowPlaying!, unreadPlace: null } as never,
+    snapshot: { state: 'error', trackIndex: 0, position: 0, duration: 0 },
+  });
+  await render(<KidsPlayer width={368} />);
+  expect(screen.getAllByRole('button', { disabled: true })).toHaveLength(3);
+  expect(screen.getByRole('button', { name: 'Try again', disabled: false })).toBeTruthy();
 });

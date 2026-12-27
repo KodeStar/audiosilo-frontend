@@ -85,6 +85,7 @@ const LOCKED_OPACITY = 0.45;
  * `disabled`, which takes no click. On Android the state switches the native view off
  * (`setEnabled(false)`), and a touch then lands only on a child of it: a locked button holds
  * one its own size, slop and all, or a press beside its icon would show nothing.
+ * `disabled` (nothing to move from) is a real one, dimmed the same.
  */
 export function SeekPressable({
   onPress,
@@ -92,13 +93,14 @@ export function SeekPressable({
   accessibilityState,
   className,
   dim = true,
+  disabled,
   children,
   ...props
 }: Omit<AnimatedPressableProps, 'onPress' | 'accessibilityLabel' | 'children'> & {
   onPress: () => void;
   accessibilityLabel: string;
   children?: ReactNode;
-  /** Dimmed while locked (default). */
+  /** Dimmed while locked or disabled (default). */
   dim?: boolean;
 }) {
   const { locked, onBlocked, label } = useLock();
@@ -106,18 +108,25 @@ export function SeekPressable({
   useEffect(() => {
     if (Platform.OS !== 'web') return;
     const el = ref.current as unknown as HTMLElement | null;
-    if (locked) el?.setAttribute?.('aria-disabled', 'true');
+    if (locked || disabled) el?.setAttribute?.('aria-disabled', 'true');
     else el?.removeAttribute?.('aria-disabled');
-  }, [locked]);
+  }, [locked, disabled]);
   return (
     <AnimatedPressable
       ref={ref}
       accessibilityRole="button"
       {...props}
+      // Never `false`: Pressable would put it over the locked state's own `disabled`.
+      disabled={disabled || undefined}
       onPress={onBlocked ?? onPress}
       accessibilityLabel={label(accessibilityLabel)}
-      accessibilityState={locked ? { ...accessibilityState, disabled: true } : accessibilityState}
-      className={cn(className, locked && Platform.select({ web: 'cursor-not-allowed' }))}
+      accessibilityState={
+        locked || disabled ? { ...accessibilityState, disabled: true } : accessibilityState
+      }
+      className={cn(
+        className,
+        (locked || disabled) && Platform.select({ web: 'cursor-not-allowed' }),
+      )}
     >
       {locked && Platform.OS === 'android' ? (
         <View
@@ -129,7 +138,11 @@ export function SeekPressable({
       ) : null}
       {/* The content is dimmed, not the button: a press on the web animates its opacity, and
           leaves it at 1. */}
-      {locked && dim ? <View style={{ opacity: LOCKED_OPACITY }}>{children}</View> : children}
+      {(locked || disabled) && dim ? (
+        <View style={{ opacity: LOCKED_OPACITY }}>{children}</View>
+      ) : (
+        children
+      )}
     </AnimatedPressable>
   );
 }
