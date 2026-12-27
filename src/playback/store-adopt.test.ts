@@ -148,7 +148,7 @@ import { setConnectionAliases } from '@/lib/connection-id';
 import { resetProfilesForTests, switchProfile, useProfiles } from '@/stores/profiles';
 import { useSettings } from '@/stores/settings';
 
-import { startPressed } from './latest-press';
+import { overtaken, pausedAfter, playPressed, startPressed } from './latest-press';
 import {
   engineOtherBook,
   engineOtherBookPlays,
@@ -3310,6 +3310,24 @@ describe("a report of another book than the store's", () => {
     pushSnapshot(snap('paused', 1, 30));
     expect(await resumeOtherBook()).toBe(false);
     expect(mockSvc.play).toHaveBeenCalledTimes(1);
+  });
+
+  // fe#716: a book the listener asked for meanwhile is still the one that plays.
+  it('tells of no press on `resumeOtherBook`, also as Android says it was asked to play', async () => {
+    await carPlaysSOverB();
+    jest.advanceTimersByTime(6_000);
+    const press = startPressed();
+    await usePlayer.getState().pause();
+    pushSnapshot(snap('paused', 0, 9));
+    expect(pausedAfter(press)).toBe(true);
+    expect(await resumeOtherBook()).toBe(true);
+    playAsked?.();
+    expect(overtaken(press)).toBe(false);
+    expect(pausedAfter(press)).toBe(false);
+    // The next one is the car's own.
+    pushSnapshot(snap('paused', 0, 9));
+    playAsked?.();
+    expect(overtaken(press)).toBe(true);
   });
 
   // A start of the store's that gave up before its load (its place lookup called off) left S

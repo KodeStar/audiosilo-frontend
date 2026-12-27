@@ -3152,7 +3152,8 @@ media GETs only.
   counted: Android's focus back after a moment (its engine never stopped wanting to play), an
   iOS or Cast play after a pause reported since the start (it can be a call ending), the sleep
   timer's shake (`playedOnByItself`; a `toggle` or `retry` given `askedAt` counts nothing, its
-  caller told of the press or it is none), a rejoin's adoption, a Cast session that begins (the
+  caller told of the press or it is none; of the car's book, `resumeOtherBook`, whose play Android
+  tells of too), a rejoin's adoption, a Cast session that begins (the
   route switch pauses the book here and plays it on there: `pausedByItself`). The sleep timer running out is a
   pause. Android's audio taken for good by another app reads as one too: its engine says only
   that it stopped wanting to play. A start whose book is on its way into the engine is past

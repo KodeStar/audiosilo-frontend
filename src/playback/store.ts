@@ -103,6 +103,7 @@ import {
   pausePressed,
   pauseReported,
   playedAfter,
+  playedOnByItself,
   playerTakenAfter,
   playPressed,
   playReported,
@@ -557,13 +558,21 @@ async function pauseOwnBook(svc: PlaybackService) {
  * is not the store's (`engineOtherBookPlays` as it fired): that book plays again, as the
  * car's play would, and nothing of the store's book changes (a play press of the store's
  * reloads the store's book over it, `toggle`). False, asking nothing, once the engine no
- * longer holds such a book, or it plays already.
+ * longer holds such a book, or it plays already. No press of the listener's (`latest-press.ts`):
+ * a book they asked for meanwhile still plays.
  */
 export async function resumeOtherBook(): Promise<boolean> {
   if (!service || engineOtherBookPlays() || engineOtherBook() === null) return false;
+  playedOnByItself();
+  otherPlayedAt = Date.now();
   await service.play();
   return true;
 }
+/** When `resumeOtherBook` asked the engine to play, until Android says it was asked to
+ * (`playAskedFromOutside`), as it does of any play. */
+let otherPlayedAt = 0;
+/** How long that word can take to arrive. */
+const OTHER_PLAY_TOLD_MS = 1_000;
 
 /** Be told when the engine reports another book than the store's (`otherBookReported`; one
  * listener: the car sync, which reads the engine's book and adopts it, names it for a
@@ -4459,15 +4468,19 @@ function stoodWhenAsked(): PlaybackSnapshot | null {
  * and this attempt's watchdog never stops it while the adoption is under way. Until that
  * adoption lands the engine's reports are held (`engineIsAnothers`), and one that is never
  * adopted is stopped by the watchdog, the store's book where it stood and nothing saved.
- * Any of them is the listener's press (`playPressed`): a start still looking its book up ends. One
+ * Any of them is the listener's press (`playPressed`), but the sleep timer's shake
+ * (`resumeOtherBook`): a start still looking its book up ends. One
  * asked while the store's book stands still (paused, not in error) is not followed: the
  * engine plays by itself, and its reports say whose book it is (`reportedOtherBook`).
  */
 function playAskedFromOutside() {
+  const byItself = Date.now() - otherPlayedAt < OTHER_PLAY_TOLD_MS;
+  otherPlayedAt = 0;
   if (wantsPlayback) return;
   const { snapshot, nowPlaying, loadingBook } = usePlayer.getState();
   // A press on the loaded book (one whose place could not be looked up has nothing to play).
-  const pressed = !!nowPlaying && !loadingBook && !(leftBook?.lookupFailed ?? resumeLookupFailed);
+  const pressed =
+    !byItself && !!nowPlaying && !loadingBook && !(leftBook?.lookupFailed ?? resumeLookupFailed);
   if (pressed) playPressed();
   // That press ended a start still looking its book up; one whose load is on its way stands.
   const startStands = startsInFlight > 0 && (!pressed || startOnItsWay !== null);
