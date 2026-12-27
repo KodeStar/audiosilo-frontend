@@ -14,10 +14,6 @@ interface AudiobookPlayerHooks {
    * (`MediaSession.getControllerForCurrentRequest`, see [AudiosiloPlayerService]). */
   fun isRemoteRequest(): Boolean
 
-  /** True when that controller is the car (Android Auto, Automotive), whose next and previous
-   * are chapter buttons whatever the headphone buttons do. */
-  fun isCarRequest(): Boolean = false
-
   /** A remote seek/skip/chapter jump just landed (the player's position is already the new one). */
   fun onRemoteMove()
 
@@ -42,10 +38,10 @@ interface AudiobookPlayerHooks {
  *  - **Configurable skips**: [seekBack]/[seekForward] seek by the live [PlayerConfig]
  *    intervals instead of ExoPlayer's build-time increments, so the lock-screen skip
  *    buttons (and any other controller) honor the Settings value.
- *  - **Next / previous track** from headphones, a keyboard or the lock screen skip by those
- *    intervals too, unless the listener chose chapters (fe#247, [PlayerConfig.trackKeysSkip]):
- *    [seekToNext] and its kin for a transport command, [trackKey] for a key. The car's own
- *    always step by chapter, and so do the app's.
+ *  - **Next / previous track KEYS** from headphones or a keyboard skip by those intervals too,
+ *    unless the listener chose chapters (fe#247, [PlayerConfig.trackKeysSkip], [trackKey]). A
+ *    transport command (the buttons System UI draws, the car, the app) always steps by chapter:
+ *    [seekToNext] and its kin, but for a headset's double tap ([playPauseKeyInProgress]).
  *  - **Remote moves**: every seek entry point reports, once it landed, a move that a
  *    controller OTHER than the app asked for ([AudiobookPlayerHooks.onRemoteMove]), so JS can
  *    lower its resume floor for a lock-screen scrub. Not reported: the app's own seeks, the
@@ -166,36 +162,28 @@ class AudiobookPlayer(
   override fun seekTo(mediaItemIndex: Int, positionMs: Long) = move { super.seekTo(mediaItemIndex, positionMs) }
   override fun seekToDefaultPosition() = move { super.seekToDefaultPosition() }
   override fun seekToDefaultPosition(mediaItemIndex: Int) = move { super.seekToDefaultPosition(mediaItemIndex) }
-  override fun seekToPrevious() = if (skipsInstead()) seekBack() else previousChapter()
-  override fun seekToPreviousMediaItem() =
-    if (skipsInstead()) seekBack() else move { super.seekToPreviousMediaItem() }
-  override fun seekToNext() = if (skipsInstead()) seekForward() else nextChapter()
-  override fun seekToNextMediaItem() =
-    if (skipsInstead()) seekForward() else move { super.seekToNextMediaItem() }
-
-  private fun nextChapter() = move { super.seekToNext() }
-  private fun previousChapter() = move { super.seekToPrevious() }
-
-  /** Whether the next / previous in progress is a press that skips: from outside the app and
-   * the car, while the listener's choice is to skip. */
-  private fun skipsInstead(): Boolean =
-    PlayerConfig.trackKeysSkip && isRemote() && !hooks.isCarRequest()
+  override fun seekToPrevious() = move { super.seekToPrevious() }
+  override fun seekToPreviousMediaItem() = move { super.seekToPreviousMediaItem() }
+  override fun seekToNext() =
+    if (playPauseKeyInProgress && PlayerConfig.trackKeysSkip) seekForward() else move { super.seekToNext() }
+  override fun seekToNextMediaItem() = move { super.seekToNextMediaItem() }
 
   /**
-   * A next ([forward]) or previous track KEY, taken before Media3 sees it: Media3 drops one the
-   * player has no next item for (a book of one item, the last chapter) and re-attributes a
-   * car's to the notification. False = not taken (chapters are the choice, or nothing is
-   * loaded): Media3 handles it as ever.
+   * True while a headset's play/pause key is being handled ([LibraryCallback.onMediaButtonEvent]).
+   * Media3 turns the second of two quick ones into a next, within the same main thread message
+   * and as the same controller as System UI's drawn button, so only this tells them apart.
    */
-  fun trackKey(forward: Boolean, fromCar: Boolean): Boolean {
+  var playPauseKeyInProgress = false
+
+  /**
+   * A next ([forward]) or previous track KEY from headphones or a keyboard, taken before Media3
+   * sees it: Media3 drops one the player has no next item for (a book of one item, the last
+   * chapter). False = not taken (chapters are the choice, or nothing is loaded): Media3 handles
+   * it as ever.
+   */
+  fun trackKey(forward: Boolean): Boolean {
     if (!PlayerConfig.trackKeysSkip || mediaItemCount == 0) return false
-    withOrigin(remote = true) {
-      if (!fromCar) {
-        if (forward) seekForward() else seekBack()
-      } else if (mediaItemCount > 1) { // as getAvailableCommands: nothing with a single item
-        if (forward) nextChapter() else previousChapter()
-      }
-    }
+    withOrigin(remote = true) { if (forward) seekForward() else seekBack() }
     return true
   }
 

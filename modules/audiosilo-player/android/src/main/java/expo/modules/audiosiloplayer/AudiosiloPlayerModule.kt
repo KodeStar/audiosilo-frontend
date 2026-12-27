@@ -65,7 +65,7 @@ class ConfigRecord : Record {
   /** Absent from an older JS bundle (then the effects are left alone). */
   @Field var smartSpeed: Boolean? = null
   @Field var voiceBoost: Boolean? = null
-  /** What a next / previous track press does: "skip" (default) or "chapter". */
+  /** What a next / previous track key does: "skip" (default) or "chapter". */
   @Field var headphoneKeys: String = "skip"
 }
 

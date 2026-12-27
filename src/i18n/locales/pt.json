@@ -101,7 +101,7 @@
       "off": "Desligado",
       "headphoneKeys": {
         "label": "Seguinte / anterior nos auscultadores",
-        "description": "O que fazem seguinte e anterior nos auscultadores, no ecrã de bloqueio e nas teclas multimédia. O CarPlay e o Android Auto mantêm os botões de capítulo.",
+        "description": "O que fazem seguinte e anterior nos auscultadores e nas teclas multimédia. O CarPlay e o Android Auto mantêm os botões de capítulo.",
         "skip": "Saltar",
         "chapter": "Capítulo"
       }

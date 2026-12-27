@@ -114,8 +114,8 @@ export type PlaybackConfig = {
   smartSpeed: boolean;
   /** Compress and lift speech (native; web through Web Audio, never in Safari). */
   voiceBoost: boolean;
-  /** Native: what a next / previous track press from headphones or the lock screen does
-   * (the web asks the store, `onTrackKey`). */
+  /** Native: what a next / previous track press from headphones or a keyboard does (the
+   * web asks the store, `onTrackKey`). */
   headphoneKeys: HeadphoneKeys;
 };
 

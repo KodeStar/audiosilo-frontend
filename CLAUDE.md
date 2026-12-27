@@ -200,7 +200,7 @@ keep this index in step (one line per topic).
   - Remote moves vs the resume floor
   - The iOS engine is split into files
   - Android: a `MediaLibraryService` with chapter controls (Audible parity)
-  - Next / previous track (headphones, media keys, the lock screen: skip or chapter)
+  - Next / previous track (headphones, media keys: skip or chapter)
   - Smart speed and Voice boost
   - The download hot-swap plays on from intent, not from `playing`
   - Native counts go through `nativeNumber`

@@ -2752,23 +2752,25 @@ media GETs only.
     listener's Settings.
 - **Next / previous track** (fe#247, `headphoneKeys` in `src/stores/settings.ts`: `skip`, the
   default, or `chapter`; one row in Settings > Playback; no wire change). A press that arrives
-  as next / previous track (a double or triple press on headphones, a keyboard's media keys, the
-  lock screen's track buttons, a car on plain Bluetooth) skips by the skip lengths or steps by
-  chapter. CarPlay's and Android Auto's own next / previous always step by chapter. The choice
+  as next / previous track (a double or triple press on headphones, a keyboard's media keys, a
+  car on plain Bluetooth) skips by the skip lengths or steps by chapter. CarPlay's and Android
+  Auto's own next / previous, and the ones Android draws, always step by chapter. The choice
   reaches each engine through `configure`, at once and at every launch, and a press is always a
   remote move. The seek lock (below) never holds it.
   - **iOS** (`AudioEngine.trackKey`, the pure rule in `TrackKeys.swift`): the car is told by
     the audio route (`.carAudio`, CarPlay), since its buttons and its wheel send the same
     command as headphones; a car on plain Bluetooth can't be told apart and follows the choice.
-  - **Android** has two doors, both in `AudiobookPlayer`. A KEY
-    (`LibraryCallback.onMediaButtonEvent`) goes to `trackKey` before Media3 sees it: Media3
-    drops a next key when the player has no next item (a book of one item, the last chapter),
-    and hands a car's key on as the notification controller's. A transport COMMAND (System
-    UI's previous / next on the notification and the lock screen, Media3's own double tap of
-    play/pause) arrives as `seekToNext` / `seekToPrevious`, which skip instead unless the app
-    itself or the car asked (`isCarRequest`: `controllerForCurrentRequest` in `CAR_PACKAGES`).
-    So the notification's own previous / next buttons follow the choice too, beside the two
-    skip buttons.
+  - **Android**: only a KEY follows the choice, at one door, `LibraryCallback.onMediaButtonEvent`
+    (`TrackKeys.press` says which keys; `AudiobookPlayer.trackKey` skips, also in a book of one
+    item and the last chapter, where Media3 drops a next key). A transport COMMAND steps by
+    chapter: System UI's drawn previous / next (they sit beside the two skip buttons), Android
+    Auto, the app. Below Android 13 the drawn buttons send keys too, told by the session uri in
+    Media3's own intents (`intent.data`). A headset's double tap of play/pause follows the
+    choice: Media3 turns it into a next, which arrives as the same controller as System UI's, so
+    `playPauseKeyInProgress` marks it while that key's message runs. Where there is no next item
+    Media3 drops the double tap, whatever the choice. Classic Bluetooth (AVRCP) and wired
+    headsets send keys; **LE Audio** ones (the media control service in Android's Bluetooth)
+    send transport commands, so theirs step by chapter.
   - **Web**: `nexttrack` / `previoustrack` in `mediaSession` go through `onTrackKey` to the
     store, which skips or steps with the app's own `skipSeconds` / `stepSegment`
     (`runTrackKey`, `src/playback/track-keys.ts`).
@@ -6038,7 +6040,7 @@ runtime to cover web-vs-native branches. A suite that needs a real DOM names
 stock environment breaks under React Native's jest setup (it redefines `window`) and when
 clearing Expo's lazy globals after a test; the file says how. **Jest proves nothing about Swift or Kotlin.** The
 native module's pure parts have checks of their own that need no device: the Android JVM tests
-(`TimelineMapTest`, `NarrationSilenceProcessorTest`, `VoiceBoostProcessorTest`; after an
+(`TimelineMapTest`, `TrackKeysTest`, `NarrationSilenceProcessorTest`, `VoiceBoostProcessorTest`; after an
 Android prebuild, `./gradlew :audiosilo-player:testDebugUnitTest` under JDK 17) and the iOS
 host self-check for `ChapterClips.swift` + `VoiceBoostDSP.swift` + `CarArtworkPath.swift` +
 `AuthScope.swift` + `TransportReports.swift` + `TrackKeys.swift`

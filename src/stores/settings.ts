@@ -122,8 +122,8 @@ export type PlaybackSettings = {
   /** Voice Boost: compress and lift speech (native, and the web outside Safari).
    * Device-wide, not per book. */
   voiceBoost: boolean;
-  /** The next / previous buttons on headphones, the lock screen and media keys. A car's own
-   * chapter buttons (CarPlay, Android Auto) always step by chapter. */
+  /** The next / previous buttons on headphones and media keys. A car's own (CarPlay,
+   * Android Auto) and Android's drawn ones (lock screen) always step by chapter. */
   headphoneKeys: HeadphoneKeys;
   /** The player's padlock (fe#245): its seek controls answer with a hint and move nothing
    * (`seek-lock.tsx`). Kept until the listener unlocks them. */

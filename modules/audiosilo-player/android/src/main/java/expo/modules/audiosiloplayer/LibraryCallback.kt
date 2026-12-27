@@ -2,6 +2,8 @@ package expo.modules.audiosiloplayer
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.KeyEvent
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -35,6 +37,7 @@ internal const val CMD_SET_EFFECTS = "audiosilo.SET_EFFECTS"
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class LibraryCallback(private val service: AudiosiloPlayerService) : MediaLibrarySession.Callback {
+  private val main = Handler(Looper.getMainLooper())
 
   /**
    * Grants the custom commands (so the skip and bookmark buttons are enabled) to every
@@ -70,13 +73,13 @@ internal class LibraryCallback(private val service: AudiosiloPlayerService) : Me
   }
 
   /**
-   * Logged ([MediaKeyLog], fe#301). A next / previous track key is ours while the listener's
-   * choice is to skip (fe#247, [AudiobookPlayer.trackKey]): its first press down, its repeats
-   * and its release taken with it. Everything else is left to Media3 (false): a key from
-   * Bluetooth, a headset or the car reaches the player through the media notification
-   * controller (or, with none connected, the legacy session's own handling), and a play/pause
-   * waits out Media3's double-tap window first (a double tap is next, a transport command by
-   * then: [AudiobookPlayer.seekToNext]).
+   * Logged ([MediaKeyLog], fe#301). A next / previous track key from headphones or a keyboard
+   * ([TrackKeys]) is ours while the listener's choice is to skip (fe#247,
+   * [AudiobookPlayer.trackKey]): its first press down, its repeats and its release taken with
+   * it. Everything else is left to Media3 (false): the key reaches the player through the media
+   * notification controller (or, with none connected, the legacy session's own handling), and a
+   * play/pause waits out Media3's double-tap window first. A double tap is a next, marked as the
+   * headset's for as long as this message runs ([AudiobookPlayer.playPauseKeyInProgress]).
    */
   override fun onMediaButtonEvent(
     session: MediaSession,
@@ -93,13 +96,21 @@ internal class LibraryCallback(private val service: AudiosiloPlayerService) : Me
         "previous=${commands?.contains(Player.COMMAND_SEEK_TO_PREVIOUS)}"
     }
     val key = MediaKeyLog.keyOf(intent) ?: return false
-    val forward = when (key.keyCode) {
-      KeyEvent.KEYCODE_MEDIA_NEXT -> true
-      KeyEvent.KEYCODE_MEDIA_PREVIOUS -> false
-      else -> return false
+    // Media3's own intents carry the session's uri (the notification's buttons, below Android 13
+    // the lock screen's too); a key from a headset or keyboard has none.
+    val press = TrackKeys.press(key.keyCode, service.isCarController(controllerInfo), drawn = intent.data != null)
+      ?: return false
+    val firstDown = key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0
+    val player = service.player
+    if (press == TrackKeys.Press.PLAY_PAUSE) {
+      if (firstDown && player != null) {
+        player.playPauseKeyInProgress = true
+        main.postAtFrontOfQueue { player.playPauseKeyInProgress = false }
+      }
+      return false
     }
-    if (key.action != KeyEvent.ACTION_DOWN || key.repeatCount > 0) return PlayerConfig.trackKeysSkip
-    return service.player?.trackKey(forward, service.isCarController(controllerInfo)) ?: false
+    if (!firstDown) return PlayerConfig.trackKeysSkip
+    return player?.trackKey(forward = press == TrackKeys.Press.NEXT) ?: false
   }
 
   override fun onCustomCommand(

@@ -56,7 +56,7 @@ import java.util.concurrent.Executors
  * player: the auto-rewind window (read live by [AudiobookPlayer.play] so a resume from
  * anywhere, the lock screen included, rewinds by the current Settings value) and the
  * skip intervals (read live by [AudiobookPlayer.seekBack]/[AudiobookPlayer.seekForward]),
- * and what a next / previous track press does ([AudiobookPlayer.trackKey]).
+ * and what a next / previous track key does ([AudiobookPlayer.trackKey]).
  *
  * Persisted in the player's prefs (beside the effects) whenever they change, and restored by the
  * service's onCreate: a service started with no JS (Android Auto, playback resumption) used to
@@ -76,7 +76,7 @@ object PlayerConfig {
     private set
   @Volatile var jumpBackwardMs: Long = 15_000
     private set
-  /** A next / previous track press skips by these intervals; false = steps by chapter. */
+  /** A next / previous track key skips by these intervals; false = steps by chapter. */
   @Volatile var trackKeysSkip: Boolean = true
     private set
 
@@ -471,9 +471,6 @@ class AudiosiloPlayerService : MediaLibraryService() {
       val c = mediaSession?.controllerForCurrentRequest ?: return false
       return !PlayerBridge.isAppController(c)
     }
-
-    override fun isCarRequest(): Boolean =
-      mediaSession?.controllerForCurrentRequest?.let(::isCarController) ?: false
 
     override fun onRemoteMove() {
       val (fileIndex, position) = currentFilePosition() ?: return
