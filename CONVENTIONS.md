@@ -3136,7 +3136,9 @@ media GETs only.
   resolves `false`, so a caller that says why a start failed asks `overtaken` first. **A start of
   another book since** ends it the same way, whichever reads faster; once both
   are in `playBook`, the later press that got there has the player (`playerTakenAfter`: one only
-  asked for can still fail its own reads). A start the player makes by itself (the next book
+  asked for can still fail its own reads). The player route waits for the start that won over its
+  own (`startsSettled`), and with nothing loaded then it says the book couldn't start, with a
+  Retry. A start the player makes by itself (the next book
   after an end, `followPlayingBook`, a fetched episode, a retry) takes no press (`noPress`): it
   ends no start, a press after it ends it, and the next book and the address move stand back
   while a start is on its way (`startUnderWay`; the credits don't open over one, nor does an

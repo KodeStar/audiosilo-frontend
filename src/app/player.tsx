@@ -13,6 +13,7 @@ import { PlayerView } from '@/components/player/player-view';
 import { dropStartedBook } from '@/components/player/drop-started';
 import { playFailedToast } from '@/components/player/play-failed';
 import { selectIsLoaded } from '@/components/player/playing-target';
+import { startsSettled } from '@/components/player/start-book';
 import { dismissBookmarkToast } from '@/components/player/player-shortcuts';
 import { EpisodeFetchPanel } from '@/components/podcasts/episode-fetch-panel';
 import { Spinner } from '@/components/ui/spinner';
@@ -154,7 +155,11 @@ export default function PlayerScreen() {
   // that follows a prop).
   const [playedKey, setPlayedKey] = useState<string | null>(null);
   if (routePlaying && playedKey !== routeKey) setPlayedKey(routeKey);
-  const routeDone = !libParam || (routeKey !== null && playedKey === routeKey);
+  // The route's book when its start ended with nothing loaded: another press won over it, and
+  // that one's own start came to nothing (fe#716). It says so, and Retry starts it again.
+  const [unstartedKey, setUnstartedKey] = useState<string | null>(null);
+  const unstarted = routeKey !== null && unstartedKey === routeKey;
+  const routeDone = !libParam || (routeKey !== null && playedKey === routeKey) || unstarted;
   const fetchingHere = useEpisodeFetch(
     (s) => s.pending !== null && (s.pending.key === routeKey || (nowPlaying === null && routeDone)),
   );
@@ -205,12 +210,26 @@ export default function PlayerScreen() {
     // The start below lands on the jump itself, so the book showing up as `nowPlaying`
     // must not jump there a second time.
     jumpedKeyRef.current = jumpKey;
+    const here = contentKey(cid, libraryId, book.rel_path);
+    // A start that ended without its book: once the press that won over it has come to its end,
+    // with nothing loaded, there is nothing to wait for.
+    const endedWithout = () =>
+      startsSettled().then(() => {
+        if (startedKeyRef.current === key && !usePlayer.getState().nowPlaying)
+          setUnstartedKey(here);
+      });
     const press = pressRef.current?.press;
-    if (press !== undefined && overtaken(press)) return;
+    if (press !== undefined && overtaken(press)) {
+      void endedWithout();
+      return;
+    }
     const startAt = hasPos ? posParam : undefined;
     if (!onDevice && needsEpisodeFetch(book, podcastFetch)) {
       // Nothing to load paused, and it would sound once ready.
-      if (press !== undefined && pausedAfter(press)) return;
+      if (press !== undefined && pausedAfter(press)) {
+        void endedWithout();
+        return;
+      }
       requestEpisodeFetch(
         { connectionId: cid, libraryId, path: book.rel_path },
         book,
@@ -225,7 +244,6 @@ export default function PlayerScreen() {
     }
     // Played here: a fetch of anything else ends (the last tap wins), and so does one of
     // this episode still on its way (on its server now), or it would start it again.
-    const here = contentKey(cid, libraryId, book.rel_path);
     cancelEpisodeFetchUnless(here);
     cancelEpisodeFetchOf(here);
     // The book you're on is not up next any more, as a start in place (`startBookInPlace`):
@@ -246,7 +264,8 @@ export default function PlayerScreen() {
         press,
       )
       .then(() => dropStartedBook(cid, libraryId, book.rel_path, path))
-      .catch((err) => playFailedToast(err));
+      .catch((err) => playFailedToast(err))
+      .then(endedWithout);
   }, [
     cid,
     book,
@@ -265,7 +284,14 @@ export default function PlayerScreen() {
     gated,
     podcastFetch,
     onDevice,
+    unstartedKey,
   ]);
+  // A press of its own: the effect above starts the book again.
+  const startAgain = () => {
+    startedKeyRef.current = null;
+    if (pressRef.current) pressRef.current = { key: pressRef.current.key, press: startPressed() };
+    setUnstartedKey(null);
+  };
 
   if (gate) return gate;
 
@@ -285,7 +311,7 @@ export default function PlayerScreen() {
   const missing = libParam
     ? !routeNamesBook || (!book && isNotInLibraryError(bookQuery.error))
     : !nowPlaying;
-  if (missing || (!book && !nowPlaying)) {
+  if (missing || ((!book || unstarted) && !nowPlaying)) {
     return (
       <View
         style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}
@@ -293,6 +319,14 @@ export default function PlayerScreen() {
       >
         {missing ? (
           <NotInLibraryState kind={libParam ? 'book' : 'nothing'} modal />
+        ) : unstarted ? (
+          <View className="flex-1 justify-center p-4">
+            <LoadFailedNote
+              cid={cid}
+              message={t('library.bookActions.playFailed')}
+              onRetry={startAgain}
+            />
+          </View>
         ) : bookQuery.isError ? (
           <View className="flex-1 justify-center p-4">
             <LoadFailedNote

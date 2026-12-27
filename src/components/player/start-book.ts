@@ -226,6 +226,12 @@ export function startUnderWay(): boolean {
   return latest !== null && starting.get(latest.key) === latest.start && !overtaken(latest.press);
 }
 
+/** Resolves once no start made here is on its way (`startUnderWay`), however the last one ended:
+ * a book that one won over knows then whether anything is loaded in its place. */
+export async function startsSettled(): Promise<void> {
+  while (startUnderWay()) await latest?.start?.catch(() => false);
+}
+
 async function startNow(
   target: PlayTarget,
   opts: StartOptions,
