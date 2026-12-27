@@ -610,12 +610,12 @@ function queueBook(
   const { entries: held, elsewhere: away } = useDownloads.getState();
   const existing = held[key];
   if (existing && existing.status !== 'error') {
-    // One the app keeps by itself that the listener asks for is theirs from now on: never
-    // pruned. (Another tab's running one is that tab's to save.)
+    // One planned ahead that the listener asks for is theirs from now on: never pruned, nor
+    // turned away at its turn (`turnedAway`). (Another tab's running one is that tab's to save.)
     // A next book still waiting that they start goes as the book they started (`turnOf`).
     const taken =
       origin === 'listener'
-        ? existing.origin === 'episodes'
+        ? isPlannedAhead(existing.origin)
         : origin === 'auto' && existing.origin === 'keep-ahead' && existing.status === 'queued';
     if (taken && !away[key]) {
       patchEntry(key, { origin });
@@ -940,7 +940,7 @@ async function episodeWaitEnded(key: string, end: EpisodeWaitEnd): Promise<void>
   // The network may not be the one the rule let it start on (the wait stops in the
   // background and carries on wherever the app comes back).
   if (entry.origin === 'auto') {
-    const allowed = await canAutoDownload(useSettings.getState().autoDownloadNext);
+    const allowed = await networkAllows();
     if (!standing()) return;
     if (!allowed) return drop();
   }
@@ -2404,6 +2404,11 @@ async function keepCachedServerPlace(
   await writeMirror(progressToSave(connectionId, libraryId, path, row)).catch(() => {});
 }
 
+/** Whether the listener's network rule lets an automatic download run on the network the
+ * device is on now. */
+const networkAllows = (): Promise<boolean> =>
+  canAutoDownload(useSettings.getState().autoDownloadNext);
+
 /**
  * Whether a latest episode whose turn came may still be fetched. It can wait for long, many
  * of them in the queue: meanwhile the setting can be turned off or the device leave Wi-Fi, and
@@ -2417,8 +2422,7 @@ async function latestMayRun(
   { connectionId, libraryId, path }: BookRef,
   itemAge: number,
 ) {
-  const { keepEpisodes, autoDownloadNext } = useSettings.getState();
-  if (keepEpisodes === 0 || !(await canAutoDownload(autoDownloadNext))) return false;
+  if (useSettings.getState().keepEpisodes === 0 || !(await networkAllows())) return false;
   const item = await fetchFailFast({
     ...itemQuery(connectionId, api, libraryId, path),
     staleTime: itemAge,
@@ -2481,20 +2485,25 @@ async function runOne(key: string, waited: boolean) {
   const earlier = entry.manifest.files;
   let plan: ReturnType<typeof retryPlan> | null = null;
   const handled = new Set<string>();
-  // Whether the run ends here, as a latest episode that may not be fetched (`latestMayRun`) or
-  // one stopped while that was asked. Dropped unmarked: its planner plans it again once it may.
-  // Only while it is this rule's own (a listener who asks for it meanwhile gets their download).
-  const latestEnds = async (itemAge: number) => {
-    const isLatest = () => useDownloads.getState().entries[key]?.origin === 'episodes';
-    if (!isLatest()) return false;
-    const mayRun = await latestMayRun(api, entry, itemAge);
+  const originNow = () => useDownloads.getState().entries[key]?.origin;
+  // Whether the run ends here, as one planned ahead that may not be fetched now (the network
+  // rule, which was asked when it was planned, perhaps long ago; a latest episode also
+  // `latestMayRun`) or one stopped while that was asked. Dropped unmarked: its planner plans it
+  // again once it may. Only while it is a planner's (a listener who asks for it meanwhile gets
+  // their download).
+  const turnedAway = async (itemAge: number) => {
+    const origin = originNow();
+    if (!isPlannedAhead(origin)) return false;
+    const mayRun = await (origin === 'episodes'
+      ? latestMayRun(api, entry, itemAge)
+      : networkAllows());
     if (!live()) return true;
-    if (mayRun || !isLatest()) return false;
+    if (mayRun || !isPlannedAhead(originNow())) return false;
     void removeEntry(key);
     return true;
   };
   try {
-    if (await latestEnds(waited ? 0 : JUST_READ_MS)) return;
+    if (await turnedAway(waited ? 0 : JUST_READ_MS)) return;
     const specs = bookFileSpecs(entry.manifest.book, entry.manifest.chapters ?? undefined);
     fileCount = specs.length;
     plan = retryPlan(
@@ -2732,7 +2741,7 @@ async function runOne(key: string, waited: boolean) {
       // A latest episode whose file went between its check and its stream: dropped like one
       // found gone at its turn. One its server still lists stays a failure, never retried.
       const refused = failure.status === 404 || failure.status === 503;
-      if (refused && (await latestEnds(0))) return;
+      if (refused && originNow() === 'episodes' && (await turnedAway(0))) return;
       const cur = useDownloads.getState().entries[key];
       patchEntry(key, {
         status: 'error',

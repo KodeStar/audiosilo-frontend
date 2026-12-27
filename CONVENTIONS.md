@@ -6796,15 +6796,18 @@ are asked, at most 10,000 rows.
   after the book changes, so the store's own download of the book you start always goes first; it
   never changes the playback store. Its reads can wait for the network (a held query), so it asks
   the network rule again right before each book starts (`startOne`): a plan made on Wi-Fi never
-  starts on the mobile data that came back. After held reads, the
-  controller checks the loaded book and settings before publishing slots or downloading.
+  starts on the mobile data that came back. A queued one can wait for long, so the store asks it
+  once more as its turn comes (`turnedAway` in `runOne`, fe#718): a no drops it unmarked, and
+  its planner plans it again once Wi-Fi is back. The book you start and the listener's own are
+  never asked, nor a waiting next book they start or ask for (it takes that origin). After held
+  reads, the controller checks the loaded book and settings before publishing slots or downloading.
   A book change schedules a plan for the new book.
 - **Keep the latest episodes** (`keepEpisodes`: Off / 1 / 3 / 5 per show, per device, default Off,
   fe#279; the rules card and Settings, only under `useDownloadsOffered`). Each followed show's newest
   N episodes that are ON their server are kept here; the app never asks a server to fetch one for it
   (the store's `download` refuses an absent episode for the origin `episodes`, and streaming an absent
-  file starts a fetch). A queued one can wait for long, so `latestMayRun` asks again as its turn
-  comes: the setting, the network rule and the item (one that can't be read counts as absent),
+  file starts a fetch). As its turn comes, `turnedAway` asks more of an episode (`latestMayRun`):
+  the setting, the network rule and the item (one that can't be read counts as absent),
   always read afresh for one that waited behind another; one that starts as it is queued goes on
   the item its planner just read. A no drops it unmarked, and it is planned again once it may go.
   A 404 or 503 from its stream asks once more, for a file that went in between. The pure rules are
