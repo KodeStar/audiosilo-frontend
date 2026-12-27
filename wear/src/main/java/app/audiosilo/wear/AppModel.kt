@@ -488,6 +488,7 @@ class AppModel private constructor(private val context: Context) {
     storageWait.ended()
     _canStartOver.value = false
     releaseHeld()
+    dropOrphans()
     publishState()
     PhoneLink.refresh(context)
     if (inForeground) becameActive() else retryRevokes()
@@ -1026,12 +1027,11 @@ class AppModel private constructor(private val context: Context) {
    * the player and clears the places and the offer, so a durable write per book would only lengthen
    * the sign-out's drain on the main thread. The files go at once, as the removals and the next
    * sign-in need their room on a full disk; at a launch that finishes a sign-out (`launching`) they
-   * go off the main thread, where gigabytes would hold the first frame (fe#459).
+   * are left to the launch's `dropOrphans`: here gigabytes would hold the first frame (fe#459).
    */
   private fun removeAllBooks(launching: Boolean) {
     BookWorker.cancelAll(context)
     downloads.removeAll { if (!launching) files.books.deleteRecursively() }
-    if (launching) dropOrphans()
   }
 
   /** Book folders no record names go, off the main thread (a kill inside a removal left them). */
@@ -1492,8 +1492,8 @@ class AppModel private constructor(private val context: Context) {
     if (!downloads.saved) {
       durable.submit(JsonFile.writerKey(files.downloadsIndex)) {
         downloads.removeAll()
-        // An index still there kept a launch's folders from going above.
-        if (downloads.saved && launching) dropOrphans()
+        // An index still there kept the launch's `dropOrphans` from the folders.
+        if (launching) dropOrphans()
         downloads.saved
       }
     }
