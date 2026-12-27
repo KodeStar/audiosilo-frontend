@@ -10,11 +10,10 @@ import type {
 import { getLocale } from '@/i18n/locale';
 import { bitrateKbps, formatReleaseDate } from '@/lib/format';
 import { bookLabels, LABEL_KINDS, type LabelKind } from '@/lib/labels';
+import { fileName } from '@/lib/paths';
 import { httpUrl, urlEndpoint } from '@/lib/url-host';
 import { codecLabel } from '@/playback/transcode';
 import { isNarrationEbook } from '@/reader/can-read';
-
-import { fileName } from './book-page-model';
 
 /**
  * The Details tab's rules (the prototype's `DetailsPanel`): how this device plays the

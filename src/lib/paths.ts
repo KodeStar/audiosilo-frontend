@@ -25,6 +25,13 @@ export function pathLeaf(relPath: string): string {
   return parts[parts.length - 1] ?? '';
 }
 
+/** A file's name in its book: its path inside the book's folder (a disc
+ * folder stays), else its leaf. */
+export function fileName(relPath: string, bookPath: string): string {
+  const prefix = bookPath ? `${bookPath.replace(/\/+$/, '')}/` : '';
+  return prefix && relPath.startsWith(prefix) ? relPath.slice(prefix.length) : pathLeaf(relPath);
+}
+
 /** A book's title as shown: its own, else its file or folder name. */
 export function bookTitle(title: string | undefined, relPath: string): string {
   return title || pathLeaf(relPath);

@@ -1,5 +1,4 @@
 import type { ReadalongMap, ReadalongSpan } from '@/api/types';
-import { pathLeaf } from '@/lib/paths';
 import { isRecord } from '@/lib/storage-keys';
 import { utf8Length } from '@/lib/utf8';
 import { fileStartsOf } from '@/playback/book-queue';
@@ -109,18 +108,11 @@ const MIN_SHIFT_S = 0.05;
  * its start and length there. */
 type PlacedFile = { from: number; to: number; length: number };
 
-/** A map's files placed on `audio`, matched by path (the map's are relative to the book: the
- * folder's own, or a single file's name); null when they are not the book's files, one has no
- * length in the map, or none is moved. */
-function placeFiles(
-  files: ReadalongMap['audio']['files'],
-  audio: BookAudio | null,
-): PlacedFile[] | null {
-  if (!audio || files.length !== audio.files.length) return null;
-  const folder = `${audio.bookPath}/`;
-  const relative = (path: string) =>
-    path.startsWith(folder) ? path.slice(folder.length) : pathLeaf(path);
-  const byPath = new Map(audio.files.map((f) => [relative(f.path), f]));
+/** A map's files placed on `audio`, matched by path (both are relative to the book's folder);
+ * null when they are not the book's files, one has no length in the map, or none is moved. */
+function placeFiles(files: ReadalongMap['audio']['files'], audio: BookAudio): PlacedFile[] | null {
+  if (files.length !== audio.files.length) return null;
+  const byPath = new Map(audio.files.map((f) => [f.path, f]));
   const starts = fileStartsOf(files);
   const placed: PlacedFile[] = [];
   let moved = false;
@@ -135,9 +127,9 @@ function placeFiles(
   return moved ? placed : null;
 }
 
-type MapOnAudio = Pick<ReadalongMap, 'sections' | 'audio'>;
+type MapSections = Pick<ReadalongMap, 'sections'>;
 /** Each map's sentences as last placed (`mapOnAudio`), with the audio they were placed on. */
-const placedMaps = new WeakMap<MapOnAudio, { key: string; map: MapOnAudio }>();
+const placedMaps = new WeakMap<MapSections, { key: string; map: MapSections }>();
 
 /**
  * A map with its times on the book's own timeline (fe#725). The map's are whole-book seconds
@@ -149,11 +141,15 @@ const placedMaps = new WeakMap<MapOnAudio, { key: string; map: MapOnAudio }>();
  * reader of a map's times goes through here. The same object for the same map and audio, so
  * a surface opened again neither walks it nor sends it again.
  */
-export function mapOnAudio(map: MapOnAudio, audio: BookAudio | null): MapOnAudio {
+export function mapOnAudio(
+  map: Pick<ReadalongMap, 'sections' | 'audio'>,
+  audio: BookAudio | null,
+): MapSections {
+  if (!audio) return map;
   const last = placedMaps.get(map);
-  if (last && last.key === audio?.key) return last.map;
+  if (last?.key === audio.key) return last.map;
   const files = placeFiles(map.audio.files, audio);
-  if (!files || !audio) return map;
+  if (!files) return map;
   // The file a time is in. A start is rounded, so one just short of a file's is that file's.
   // Sentences come in order, nearly always: the search goes on from the last one's file.
   let at = 0;
@@ -167,8 +163,7 @@ export function mapOnAudio(map: MapOnAudio, audio: BookAudio | null): MapOnAudio
     const seconds = to + (length > 0 ? Math.min(inFile, length) : inFile);
     return Math.round(seconds * 1000) / 1000;
   };
-  const placed: MapOnAudio = {
-    audio: map.audio,
+  const placed: MapSections = {
     sections: map.sections.map(({ href, spans }) => ({
       href,
       spans: spans.map(({ cfi, start, end }) => {

@@ -9,7 +9,6 @@ import {
   BODY_COLUMNS_MIN,
   bookPageLayout,
   chapterList,
-  fileName,
   heroEyebrow,
   heroSubtitle,
   knownChaptersSource,
@@ -412,14 +411,6 @@ describe('knownChaptersSource', () => {
     for (const source of [undefined, '', 'retimed', 'constructor', 'toString', '__proto__']) {
       expect(knownChaptersSource(source)).toBeUndefined();
     }
-  });
-});
-
-describe('fileName', () => {
-  it('names a file inside the book folder by its path there, else by its leaf', () => {
-    expect(fileName('A/B/Disc 1/01.mp3', 'A/B')).toBe('Disc 1/01.mp3');
-    expect(fileName('A/B.m4b', 'A/B.m4b')).toBe('B.m4b');
-    expect(fileName('X/y.mp3', 'A/B')).toBe('y.mp3');
   });
 });
 

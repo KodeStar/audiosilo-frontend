@@ -117,55 +117,47 @@ describe('parseReadalongMap', () => {
 
 describe('mapOnAudio (fe#725)', () => {
   type Lengths = [name: string, duration: number][];
-  /** A map of `files` with one sentence `at` seconds into each (or the given ones). */
-  const mapOf = (files: Lengths, at = 5, spans?: ReturnType<typeof span>[]) => {
+  /** `1.mp3`, `2.mp3` and on, of these lengths. */
+  const files = (...durations: number[]): Lengths => durations.map((d, i) => [`${i + 1}.mp3`, d]);
+  const hundred = (duration: number) => files(...Array<number>(100).fill(duration));
+  /** A map of `lengths` with one sentence 5 s into each file, or the given ones. */
+  const mapOf = (lengths: Lengths, spans?: ReturnType<typeof span>[]) => {
     let from = 0;
-    const made = files.map(([, duration]) => {
-      const s = span(from + at, from + at + 2);
+    const made = lengths.map(([, duration]) => {
+      const s = span(from + 5, from + 7);
       from += duration;
       return s;
     });
     return {
-      audio: { duration: from, files: files.map(([path, duration]) => ({ path, duration })) },
+      audio: { duration: from, files: lengths.map(([path, duration]) => ({ path, duration })) },
       sections: [{ href: 'a.xhtml', spans: spans ?? made }],
     };
   };
-  const audioOf = (files: Lengths, bookPath = 'A/Book'): BookAudio => {
+  const audioOf = (lengths: Lengths): BookAudio => {
     let from = 0;
-    const laid = files.map(([name, duration]) => {
-      const file = { path: `${bookPath}/${name}`, start: from, duration };
+    const laid = lengths.map(([path, duration]) => {
+      const file = { path, start: from, duration };
       from += duration;
       return file;
     });
-    return { bookPath, files: laid, key: JSON.stringify(laid) };
+    return { files: laid, key: JSON.stringify(laid) };
   };
   const times = (map: { sections: { spans: { start: number; end: number }[] }[] }) =>
     map.sections.flatMap((s) => s.spans.map(({ start, end }) => [start, end]));
-  const hundred = (duration: number): Lengths =>
-    Array.from({ length: 100 }, (_, i) => [`${i + 1}.mp3`, duration]);
 
   it('moves each sentence with its file: 100 files, each 0.044 s shorter', () => {
-    const placed = mapOnAudio(mapOf(hundred(600)), audioOf(hundred(599.956)));
-    times(placed).forEach(([start, end], i) => {
+    const placed = times(mapOnAudio(mapOf(hundred(600)), audioOf(hundred(599.956))));
+    placed.forEach(([start, end], i) => {
       expect(start).toBeCloseTo(i * 599.956 + 5, 2);
       expect(end - start).toBeCloseTo(2, 2);
     });
     // 4.4 s of drift by the last file.
-    expect(times(placed)[99][0]).toBeCloseTo(99 * 600 + 5 - 4.356, 2);
+    expect(placed[99][0]).toBeCloseTo(99 * 600 + 5 - 4.356, 2);
   });
 
   it('moves what follows a longer file later', () => {
-    const map = mapOf([
-      ['1.mp3', 10],
-      ['2.mp3', 10],
-      ['3.mp3', 10],
-    ]);
-    const audio = audioOf([
-      ['1.mp3', 10],
-      ['2.mp3', 11.5],
-      ['3.mp3', 10],
-    ]);
-    expect(times(mapOnAudio(map, audio))).toEqual([
+    const placed = mapOnAudio(mapOf(files(10, 10, 10)), audioOf(files(10, 11.5, 10)));
+    expect(times(placed)).toEqual([
       [5, 7],
       [15, 17],
       [26.5, 28.5],
@@ -173,22 +165,12 @@ describe('mapOnAudio (fe#725)', () => {
   });
 
   it('goes by path, not by place, for files in another order', () => {
+    const one: Lengths[number] = ['1.mp3', 10];
+    const two: Lengths[number] = ['CD/2.mp3', 20];
+    const three: Lengths[number] = ['3.mp3', 30.004];
     // The first sentence of 3.mp3 is rounded to just short of the file's start.
-    const map = mapOf(
-      [
-        ['1.mp3', 10],
-        ['CD/2.mp3', 20],
-        ['3.mp3', 30.004],
-      ],
-      0,
-      [span(1, 2), span(12, 13), span(29.99, 33)],
-    );
-    const audio = audioOf([
-      ['3.mp3', 30.004],
-      ['1.mp3', 10],
-      ['CD/2.mp3', 20],
-    ]);
-    expect(times(mapOnAudio(map, audio))).toEqual([
+    const map = mapOf([one, two, three], [span(1, 2), span(12, 13), span(29.99, 33)]);
+    expect(times(mapOnAudio(map, audioOf([three, one, two])))).toEqual([
       [31.004, 32.004],
       [42.004, 43.004],
       [0, 3],
@@ -196,19 +178,8 @@ describe('mapOnAudio (fe#725)', () => {
   });
 
   it('never lets a sentence leave its file', () => {
-    const map = mapOf(
-      [
-        ['1.mp3', 10],
-        ['2.mp3', 10],
-      ],
-      0,
-      [span(9.6, 9.9), span(8, 12), span(12, 25)],
-    );
-    const audio = audioOf([
-      ['1.mp3', 9.5],
-      ['2.mp3', 10],
-    ]);
-    expect(times(mapOnAudio(map, audio))).toEqual([
+    const map = mapOf(files(10, 10), [span(9.6, 9.9), span(8, 12), span(12, 25)]);
+    expect(times(mapOnAudio(map, audioOf(files(9.5, 10))))).toEqual([
       [9.5, 9.5],
       [8, 9.5],
       [11.5, 19.5],
@@ -216,18 +187,8 @@ describe('mapOnAudio (fe#725)', () => {
   });
 
   it('places every sentence whatever order the map lists them in', () => {
-    const files: Lengths = [
-      ['1.mp3', 10],
-      ['2.mp3', 10],
-      ['3.mp3', 10],
-    ];
-    const map = mapOf(files, 0, [span(25, 26), span(5, 6), span(15, 16)]);
-    const audio = audioOf([
-      ['1.mp3', 9],
-      ['2.mp3', 9],
-      ['3.mp3', 9],
-    ]);
-    expect(times(mapOnAudio(map, audio))).toEqual([
+    const map = mapOf(files(10, 10, 10), [span(25, 26), span(5, 6), span(15, 16)]);
+    expect(times(mapOnAudio(map, audioOf(files(9, 9, 9))))).toEqual([
       [23, 24],
       [5, 6],
       [14, 15],
@@ -235,137 +196,31 @@ describe('mapOnAudio (fe#725)', () => {
   });
 
   it('moves by the start of a file whose own length is unknown', () => {
-    const map = mapOf([
-      ['1.mp3', 10],
-      ['2.mp3', 10],
-    ]);
-    expect(
-      times(
-        mapOnAudio(
-          map,
-          audioOf([
-            ['1.mp3', 9],
-            ['2.mp3', 0],
-          ]),
-        ),
-      ),
-    ).toEqual([
+    expect(times(mapOnAudio(mapOf(files(10, 10)), audioOf(files(9, 0))))).toEqual([
       [5, 7],
       [14, 16],
     ]);
   });
 
   it.each<[string, Lengths, BookAudio | null]>([
-    [
-      'has no file lengths',
-      [],
-      audioOf([
-        ['1.mp3', 9],
-        ['2.mp3', 9],
-      ]),
-    ],
-    [
-      'is of a book whose files are not known',
-      [
-        ['1.mp3', 10],
-        ['2.mp3', 10],
-      ],
-      null,
-    ],
-    [
-      'has another count of files',
-      [
-        ['1.mp3', 10],
-        ['2.mp3', 10],
-      ],
-      audioOf([['1.mp3', 9]]),
-    ],
-    [
-      'names another file',
-      [
-        ['1.mp3', 10],
-        ['x.mp3', 10],
-      ],
-      audioOf([
-        ['1.mp3', 9],
-        ['2.mp3', 9],
-      ]),
-    ],
-    [
-      'names a file twice',
-      [
-        ['1.mp3', 10],
-        ['1.mp3', 10],
-      ],
-      audioOf([
-        ['1.mp3', 9],
-        ['2.mp3', 9],
-      ]),
-    ],
-    [
-      'has a file of no length',
-      [
-        ['1.mp3', 0],
-        ['2.mp3', 10],
-      ],
-      audioOf([
-        ['1.mp3', 9],
-        ['2.mp3', 9],
-      ]),
-    ],
+    ['has no file lengths', [], audioOf(files(9, 9))],
+    ['is of a book whose files are not known', files(10, 10), null],
+    ['names fewer files than the book', [['2.mp3', 10]], audioOf(files(9, 9))],
+    ['names another file', [...files(10), ['x.mp3', 10]], audioOf(files(9, 9))],
+    ['names a file twice', [...files(10), ...files(10)], audioOf(files(9, 9))],
+    ['has a file of no length', files(0, 10), audioOf(files(9, 9))],
     ['has the lengths of the book', hundred(600), audioOf(hundred(600.0002))],
-  ])('leaves a map alone that %s', (_what, files, audio) => {
-    const map = mapOf(files, 0, [span(12, 13)]);
+  ])('leaves a map alone that %s', (_what, lengths, audio) => {
+    const map = mapOf(lengths, [span(12, 13)]);
     expect(mapOnAudio(map, audio)).toBe(map);
   });
 
-  it('leaves a one-file book alone, named by its file', () => {
-    const map = mapOf([['Book.m4b', 100]]);
-    const file = { path: 'A/Book.m4b', start: 0, duration: 99.9 };
-    expect(mapOnAudio(map, { bookPath: 'A/Book.m4b', files: [file], key: 'k' })).toBe(map);
-  });
-
   it('answers the same object for the same audio, and places it again on other lengths', () => {
-    const map = mapOf([
-      ['1.mp3', 10],
-      ['2.mp3', 10],
-    ]);
-    const placed = mapOnAudio(
-      map,
-      audioOf([
-        ['1.mp3', 9],
-        ['2.mp3', 9],
-      ]),
-    );
-    expect(
-      mapOnAudio(
-        map,
-        audioOf([
-          ['1.mp3', 9],
-          ['2.mp3', 9],
-        ]),
-      ),
-    ).toBe(placed);
-    expect(
-      times(
-        mapOnAudio(
-          map,
-          audioOf([
-            ['1.mp3', 8],
-            ['2.mp3', 9],
-          ]),
-        ),
-      )[1],
-    ).toEqual([13, 15]);
-    expect(
-      mapOnAudio(
-        map,
-        audioOf([
-          ['1.mp3', 10],
-          ['2.mp3', 10],
-        ]),
-      ),
-    ).toBe(map);
+    const map = mapOf(files(10, 10));
+    const placed = mapOnAudio(map, audioOf(files(9, 9)));
+    expect(mapOnAudio(map, audioOf(files(9, 9)))).toBe(placed);
+    expect(times(mapOnAudio(map, audioOf(files(8, 9))))[1]).toEqual([13, 15]);
+    expect(mapOnAudio(map, audioOf(files(10, 10)))).toBe(map);
   });
 });
 

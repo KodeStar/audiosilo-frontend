@@ -6,6 +6,7 @@ import {
   bookHref,
   collectionHref,
   downloadsHref,
+  fileName,
   findLibrivoxHref,
   findShowsHref,
   finishedHref,
@@ -30,6 +31,14 @@ import {
   yearHref,
   youHref,
 } from '@/lib/paths';
+
+describe('fileName', () => {
+  it('names a file inside the book folder by its path there, else by its leaf', () => {
+    expect(fileName('A/B/Disc 1/01.mp3', 'A/B')).toBe('Disc 1/01.mp3');
+    expect(fileName('A/B.m4b', 'A/B.m4b')).toBe('B.m4b');
+    expect(fileName('X/y.mp3', 'A/B')).toBe('y.mp3');
+  });
+});
 
 describe('downloadsHref', () => {
   it("names the watch's connection apart from ?connection=, and tells one link from the next", () => {

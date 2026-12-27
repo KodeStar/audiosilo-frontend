@@ -88,7 +88,8 @@ export type BookReadalongMap = {
    * Mount the host without a map so an unreadable download can fall back to the server. */
   selectingEbook: boolean;
   /** The map's sections and spans for the reader (`readerMapOf`; memoised per map), their
-   * times on the book's own files (`mapOnAudio`), or null: none to follow (no map, a stale one, one with no sentence, or its read failed). */
+   * times on the book's own files (`mapOnAudio`), or null: none to follow (no map, a stale
+   * one, one with no sentence, or its read failed). */
   map: ReaderReadalongMap | null;
   /** Still reading it: nothing is shown about read-along yet. */
   pending: boolean;
@@ -151,7 +152,6 @@ export const downloadedReadalongQuery = (
  * map never loses it in between. Download metadata checks the fit before the host selects
  * its file; `onEbook` then supplies the actual bytes' identity, including a server fallback
  * after an unreadable download. Neither local nor server maps may describe another EPUB.
- * Its times are on the timeline the book is played on (`useBookAudio`, `mapOnAudio`).
  */
 export function useBookReadalong(
   ref: { connectionId: string; libraryId: number; path: string },

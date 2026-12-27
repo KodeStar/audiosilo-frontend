@@ -2,29 +2,33 @@ import { useMemo } from 'react';
 
 import type { Book } from '@/api/types';
 import { contentKey } from '@/lib/content-key';
-import { type BookQueue, fileOf, fileStartsOf } from '@/playback/book-queue';
+import { fileName } from '@/lib/paths';
+import { type BookQueue, fileOf, filesInOrder, fileStartsOf } from '@/playback/book-queue';
 import { selectBookKey, usePlayer } from '@/playback/store';
 
 /** One audio file of a book on its whole-book timeline (seconds): where it starts, and its
- * length (0: unknown). `path` is library-relative. */
+ * length (0: unknown). `path` is relative to the book's folder (`fileName`). */
 type AudioFile = { path: string; start: number; duration: number };
 
 /** A book's audio files as the player lays them out, for a read-along map's times
  * (`mapOnAudio`). `key` is the same for the same files at the same places. */
-export type BookAudio = { bookPath: string; files: AudioFile[]; key: string };
+export type BookAudio = { files: AudioFile[]; key: string };
 
-/** Null for one file or none: with nothing before it, it starts at 0 whatever its length. */
+/** `files` by their library-relative paths. Null for one file or none: with nothing before
+ * it, it starts at 0 whatever its length. */
 function bookAudio(bookPath: string, files: AudioFile[]): BookAudio | null {
-  return files.length > 1 ? { bookPath, files, key: JSON.stringify(files) } : null;
+  if (files.length < 2) return null;
+  const named = files.map((f) => ({ ...f, path: fileName(f.path, bookPath) }));
+  return { files: named, key: JSON.stringify(named) };
 }
 
 /** The files of a book's item, in play order; null when it lists none (a list row) or one. */
 function audioOfBook(bookPath: string, files: Book['files']): BookAudio | null {
-  const ordered = [...(files ?? [])].sort((a, b) => a.seq - b.seq);
+  const ordered = filesInOrder(files ?? []);
   const starts = fileStartsOf(ordered);
   return bookAudio(
     bookPath,
-    ordered.map((f, i) => ({ path: f.rel_path, start: starts[i], duration: f.duration })),
+    ordered.map(({ path, duration }, i) => ({ path, start: starts[i], duration })),
   );
 }
 
@@ -34,7 +38,7 @@ function audioOfQueue(bookPath: string, libraryId: number, queue: BookQueue): Bo
     bookPath,
     queue.tracks.map((t, i) => ({
       path: fileOf({ libraryId, queue }, i) ?? '',
-      start: queue.offsets[i] ?? 0,
+      start: queue.offsets[i],
       duration: t.duration ?? 0,
     })),
   );

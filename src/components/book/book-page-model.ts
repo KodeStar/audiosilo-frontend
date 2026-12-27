@@ -13,7 +13,7 @@ import type { IconName } from '@/components/ui/icon';
 import { contradictedTitle, resumeChapterLabel } from '@/lib/chapter-label';
 import { formatBytes, formatDuration, formatRecordDate, formatSpeed } from '@/lib/format';
 import type { LayoutClass } from '@/lib/layout';
-import { type BookPlace, type FilePlace, pathLeaf } from '@/lib/paths';
+import { type BookPlace, fileName, type FilePlace } from '@/lib/paths';
 import { yearOf } from '@/lib/published';
 import { seriesNumber } from '@/lib/series-position';
 import {
@@ -212,13 +212,6 @@ export function knownChaptersSource(source: string | undefined): ChaptersSource 
   return source !== undefined && Object.hasOwn(KNOWN_CHAPTERS_SOURCES, source)
     ? (source as ChaptersSource)
     : undefined;
-}
-
-/** A file's name as the book shows it: its path inside the book's folder (a disc
- * folder stays), else its leaf. */
-export function fileName(relPath: string, bookPath: string): string {
-  const prefix = bookPath ? `${bookPath.replace(/\/+$/, '')}/` : '';
-  return prefix && relPath.startsWith(prefix) ? relPath.slice(prefix.length) : pathLeaf(relPath);
 }
 
 /**
