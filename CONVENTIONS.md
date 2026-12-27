@@ -2596,7 +2596,9 @@ media GETs only.
   (`dropSeekOnFailedItem`: AVQueuePlayer leaves a failed item by itself, and a seek still held
   would keep the next file's change and progress from JS for good). As the move can be told while a `seekTo` or
   `skipToTrack` of the app's own is still out (it replaced it), on iOS that call's place is not
-  taken as it resolves (`ownMove`). A JS `seekTo(position, fileIndex)` carries the file the scrubber
+  taken as it resolves (`ownMove`). Nor is one a later move, load or reset of the app's own replaced,
+  on any platform: AVPlayer completes a seek whose queue was replaced after the call that replaced it
+  has answered. A JS `seekTo(position, fileIndex)` carries the file the scrubber
   showed. iOS rebuilds if the player has moved to another file. Android maps that file and
   position to a chapter item, even if the controller has already published a remote move.
   Older JS can omit the index. On older binaries without `supportsIndexedSeek`, JS uses

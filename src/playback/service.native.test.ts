@@ -820,6 +820,42 @@ describe('a progress tick that jumped while playing', () => {
     },
   );
 
+  // AVPlayer completes a seek whose queue was replaced only after the call that replaced it has
+  // answered.
+  it.each([
+    ['a later chapter change', { trackIndex: 1, position: 5 }],
+    ['the load of another book', { trackIndex: 1, position: 7 }],
+    ['a stop', { trackIndex: 0, position: 0 }],
+  ] as const)('drops the place of an own seek %s replaced', async (by, place) => {
+    const { svc } = await playing();
+    const out = Promise.withResolvers<void>();
+    Object.assign(mockModule, {
+      supportsIndexedSeek: true,
+      seekTo: jest.fn(() => out.promise),
+      skipToTrack: jest.fn(async () => {}),
+      reset: jest.fn(async () => {}),
+    });
+    const own = svc.seekTo(40, 0);
+    if (by === 'a stop') await svc.reset();
+    else if (by === 'a later chapter change') await svc.skipToTrack(1, 5);
+    else await svc.load(tracks, 1, 7, [], { ...book, path: 'B' });
+    out.resolve();
+    await own;
+    expect(svc.getSnapshot()).toMatchObject(place);
+  });
+
+  it('takes an own seek asked while a load was on its way', async () => {
+    const { svc } = await playing();
+    const out = Promise.withResolvers<void>();
+    Object.assign(mockModule, { supportsIndexedSeek: true, seekTo: jest.fn(() => out.promise) });
+    const loaded = svc.load(tracks, 1, 7, [], book);
+    const own = svc.seekTo(40, 1);
+    await loaded;
+    out.resolve();
+    await own;
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 40 });
+  });
+
   it('takes the iOS file duration on natural advance before its first tick', async () => {
     const { svc } = await nearTheEnd();
     send('onTrackChange', { index: 1n, duration: 200 });

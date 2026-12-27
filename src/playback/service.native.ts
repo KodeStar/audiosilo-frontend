@@ -133,6 +133,11 @@ class NativePlaybackService implements PlaybackService {
    * ticks are never held (`progress`, `ownMoveOut`). */
   private moving = 0;
   private movedAt = 0;
+  /** The app's own moves asked so far, and the latest one that resolved (`ownMove`). */
+  private ownMoves = 0;
+  private ownMoved = 0;
+  /** The latest load or reset that landed: the queue the engine holds (`ownMove`). */
+  private landedLoad = 0;
 
   private emit() {
     for (const listener of this.listeners) listener(this.snapshot);
@@ -211,6 +216,7 @@ class NativePlaybackService implements PlaybackService {
   }
   /** That load landed: every one asked before it is superseded for good, failed or not. */
   private loadLanded(tag: number) {
+    this.landedLoad = tag;
     this.standing = this.standing.filter((t) => t >= tag);
     if (this.heldLanding && this.heldLanding.tag < tag) this.heldLanding = null;
   }
@@ -551,12 +557,16 @@ class NativePlaybackService implements PlaybackService {
    * heard meanwhile: a skip from the lock screen that replaced a seek still landing is told as it
    * is made, before the replaced call resolves, whose place would undo it (fe#724). iOS tells
    * each move's place before it answers, so the snapshot holds the later one whichever came
-   * first. */
+   * first. Nor once a later move of the app's own resolved, or a load or reset asked since
+   * landed: AVPlayer completes a seek whose queue was replaced only after the call that replaced
+   * it has answered, and the old place would be told as the new file's, or the new book's. */
   private async ownMove(
     place: { trackIndex: number; position: number },
     call: () => Promise<void>,
   ) {
     const moves = this.remoteMoves;
+    const move = ++this.ownMoves;
+    const load = this.lastLoad;
     this.moving++;
     this.movedAt = performance.now();
     try {
@@ -564,6 +574,8 @@ class NativePlaybackService implements PlaybackService {
     } finally {
       this.moving--;
     }
+    if (move < this.ownMoved || this.landedLoad > load) return;
+    this.ownMoved = move;
     if (Platform.OS === 'android' || this.remoteMoves === moves) this.update(place);
   }
   /** Is a move of the app's own out? Not one out `OWN_MOVE_MAX_MS` or more: a call that never
