@@ -144,6 +144,7 @@ import {
 } from './playing-claim';
 import { clampRate } from './rate';
 import { createPlaybackService } from './service';
+import { atShownPlace, type QueuePlace } from './shown-place';
 import { provideSpanCut } from './span-cut';
 import { spanRecovered } from './span-recovery';
 import { bookSpeed } from './time-left';
@@ -1133,6 +1134,10 @@ export type NowPlaying = {
    * keep-ahead (it downloads only when asked, or started with `autoDownloadEpisodes` on). A
    * view field only. */
   episode?: true;
+  /** Set only on a book whose start failed as its place could not be looked up: the place this
+   * device last knew of it, which screens show (`atShownPlace`) while the snapshot is at 0.
+   * Never saved, nor what Retry loads (it looks the place up again). */
+  unreadPlace?: QueuePlace;
 };
 
 /** The loaded book as the player shows it, built the same way by every path that loads one
@@ -1231,7 +1236,7 @@ type PlayerState = {
   goToTrack: (index: number) => Promise<void>;
   skipSeconds: (delta: number) => Promise<void>;
   /** Where a move relative to the place begins (a skip, Previous/Next: `stepSegment`): the
-   * target of a seek still landing, else the engine's place (`snapshot`). Two quick presses
+   * target of a seek still landing, else the place shown (`atShownPlace`). Two quick presses
    * then move on from the first's target, not twice from where the engine still reports. */
   landingPlace: () => { trackIndex: number; position: number };
   setRate: (rate: number) => Promise<void>;
@@ -1623,6 +1628,24 @@ async function knownProgress(
         : cached
       : (cached ?? mirror);
   return { row: cached && (cached.server ?? cached), newest };
+}
+
+/** The place in `queue` the app last had from the server for a book whose place can't be looked
+ * up now: its own cached row, else the progress list's. None for a finished book (it starts
+ * again) or one with no row. This device's own record is not asked: with one, the lookup does
+ * not fail. */
+function lastKnownPlace(
+  { connectionId, libraryId, path }: BookRef,
+  queue: BookQueue,
+): QueuePlace | undefined {
+  const row: PlacedProgress | null | undefined =
+    queryClient.getQueryData<PlacedProgress | null>(qk.progress(connectionId, libraryId, path)) ??
+    queryClient
+      .getQueryData<Progress[]>(qk.allProgress(connectionId))
+      ?.find((p) => p.library_id === libraryId && p.path === path);
+  if (!row || row.finished || !(row.position > 0)) return undefined;
+  const { index, positionInTrack } = locateBookPlace(queue, libraryId, row.position, row.file);
+  return { trackIndex: index, position: positionInTrack };
 }
 
 /**
@@ -5618,7 +5641,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
           // (`emptiedFor`), or its ticks would save under the new path.
           clearPlaybackIntent();
           leftBook = null;
-          const failed = loadedBook();
+          const failed = { ...loadedBook(), unreadPlace: lastKnownPlace(ref, queue) };
           emptiedFor = failed;
           set({
             rate: speed,
@@ -6159,9 +6182,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
   landingPlace: () => {
     const { nowPlaying: np, snapshot } = get();
     const seeking = seekOf(np);
-    return seeking
-      ? { trackIndex: seeking.trackIndex, position: seeking.position }
-      : { trackIndex: snapshot.trackIndex, position: snapshot.position };
+    const { trackIndex, position } = seeking ?? atShownPlace({ nowPlaying: np, snapshot }).snapshot;
+    return { trackIndex, position };
   },
 
   skipSeconds: async (delta) => {

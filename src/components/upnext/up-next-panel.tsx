@@ -25,6 +25,7 @@ import { percentHeard } from '@/lib/progress-view';
 import { quietly } from '@/lib/quietly';
 import { savedTimeline } from '@/playback/progress-sync';
 import { cn } from '@/lib/utils';
+import { atShownPlace } from '@/playback/shown-place';
 import {
   type NowPlaying,
   selectCurrentChapter,
@@ -206,7 +207,7 @@ function EmptyQueue() {
 function NowPlayingCard({ nowPlaying }: { nowPlaying: NowPlaying }) {
   const { t } = useTranslation();
   const themed = useThemeColors();
-  const chapter = usePlayer(selectCurrentChapter);
+  const chapter = usePlayer((s) => selectCurrentChapter(atShownPlace(s)));
   const isPlaying = usePlayer(selectIsPlaying);
   const toggle = usePlayer((s) => s.toggle);
   const left = usePlayingTimeLeft();

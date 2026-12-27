@@ -1,6 +1,7 @@
 import { View } from 'react-native';
 
 import { progressFractionRemaining } from '@/lib/progress-view';
+import { atShownPlace } from '@/playback/shown-place';
 import { selectBookPosition, usePlayer } from '@/playback/store';
 
 /**
@@ -11,7 +12,7 @@ import { selectBookPosition, usePlayer } from '@/playback/store';
  * only when it moves. (Time left in the playing book: `usePlayingTimeLeft`.)
  */
 export function BookProgressLine({ total, className }: { total: number; className: string }) {
-  const second = usePlayer((s) => Math.floor(selectBookPosition(s)));
+  const second = usePlayer((s) => Math.floor(selectBookPosition(atShownPlace(s))));
   const { fraction } = progressFractionRemaining(second, total);
   return (
     <View className={className}>

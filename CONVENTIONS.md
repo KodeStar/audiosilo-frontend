@@ -3138,7 +3138,11 @@ media GETs only.
   press still reloads. So does a fault an ask called off, and an ask still standing, in the same file of the download's queue (`moveAsk`),
   a run held for the listener's move with it (`EngineAsk.held`, its report the engine's own,
   read through the swap when its wait ends). A start whose load rejects shows the place it
-  asked for in its error state at once (Retry loads there), never the snapshot it had. Once the
+  asked for in its error state at once (Retry loads there), never the snapshot it had. A start
+  whose place could not be looked up at all has none to load: the snapshot stays at 0 (so nothing
+  is saved), and the screens show the place this device last knew of the book
+  (`NowPlaying.unreadPlace`), read through `atShownPlace` (`src/playback/shown-place.ts`, fe#729).
+  A component that shows the live place or chapter reads the selectors through it. Once the
   engine has played on, its moves and its end are the book's, as for any book: a server length
   can overestimate the audio (ffprobe's bitrate estimate for a header-less VBR file), and the
   listener who played to the real end has finished.

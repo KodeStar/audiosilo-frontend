@@ -29,6 +29,7 @@ import { isLargeText, scaleCapped, useFontScale } from '@/lib/text-scale';
 import { useLatest } from '@/lib/use-latest';
 import { cn } from '@/lib/utils';
 import { prettifyChapterTitle } from '@/playback/prettify-title';
+import { atShownPlace } from '@/playback/shown-place';
 import { selectBookPosition, selectCurrentChapterIndex, usePlayer } from '@/playback/store';
 import { wholeSecondsLeft } from '@/playback/time-left';
 import { tabularNums } from '@/theme/tabular-nums';
@@ -255,9 +256,9 @@ export function ChaptersPanel({
   const total = queue?.total ?? 0;
   const perTrack = total <= 0;
   // Whole seconds: the right-hand column's resolution.
-  const position = usePlayer((s) => Math.floor(selectBookPosition(s)));
-  const chapterIndex = usePlayer((s) => Math.max(0, selectCurrentChapterIndex(s)));
-  const trackIndex = usePlayer((s) => s.snapshot.trackIndex);
+  const position = usePlayer((s) => Math.floor(selectBookPosition(atShownPlace(s))));
+  const chapterIndex = usePlayer((s) => Math.max(0, selectCurrentChapterIndex(atShownPlace(s))));
+  const trackIndex = usePlayer((s) => atShownPlace(s).snapshot.trackIndex);
   const rate = usePlayer((s) => s.rate);
   const scale = useFontScale();
   const rowHeight = chapterRowHeight(scale);

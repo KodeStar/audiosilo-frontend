@@ -94,7 +94,8 @@ import { startBookInPlace, startUnderWay } from '@/components/player/start-book'
 import { cancelEpisodeFetch, requestEpisodeFetch, useEpisodeFetch } from './episode-fetch';
 import { noPress, playedOnByItself, playPressed, startPressed } from './latest-press';
 import { bookPlayPressed } from './playing-claim';
-import { onPickedUpAgain, usePlayer } from './store';
+import { atShownPlace } from './shown-place';
+import { onPickedUpAgain, selectBookPosition, usePlayer } from './store';
 /* eslint-enable import/first */
 
 const book = (path: string): Book => ({
@@ -586,6 +587,69 @@ describe("a start whose place can't be read, while the engine is emptied for its
     await Promise.all([q, r]);
     expect(loaded()).toBe('R');
     expect(store().snapshot.state).toBe('playing');
+  });
+});
+
+// fe#729: the page and the dock said 0:00 and 0% of a book the listener was far into.
+describe("a start whose place can't be read, of a book this device has a row of", () => {
+  const row = {
+    library_id: 2,
+    path: 'P',
+    position: 700,
+    duration: 1000,
+    finished: false,
+    playback_speed: 1,
+    version: 3,
+    device_id: 'tablet',
+    updated_at: '2026-01-01T00:00:00Z',
+  };
+  const shown = () => selectBookPosition(atShownPlace(store()));
+  /** P's place could not be read. */
+  async function failP() {
+    queryClient.setQueryDefaults(['progress'], { gcTime: Infinity });
+    mockPlace.mockResolvedValueOnce({ kind: 'failed' });
+    await store().playBook('c1', 2, book('P'));
+    expect(store().snapshot.state).toBe('error');
+    mockSave.mockClear();
+    mockSvc.load.mockClear();
+  }
+
+  it('shows the last place known, from its own row or the list, and saves none of it', async () => {
+    queryClient.setQueryData(qk.allProgress('c1'), [{ ...row, path: 'Other' }, row]);
+    await failP();
+    expect(shown()).toBe(700);
+    queryClient.setQueryData(qk.progress('c1', 2, 'P'), { ...row, position: 650 });
+    await failP();
+    expect(shown()).toBe(650);
+    // The snapshot, which the saves read, holds no place.
+    expect(selectBookPosition(store())).toBe(0);
+    await store().stop();
+    expect(mockSave).not.toHaveBeenCalled();
+  });
+
+  it('is not what Retry loads, which is asked for again', async () => {
+    queryClient.setQueryData(qk.allProgress('c1'), [row]);
+    await failP();
+    mockPlace.mockResolvedValueOnce({ kind: 'progress', progress: { ...row, position: 900 } });
+    await store().retry();
+    expect(mockSvc.load.mock.calls.map((c) => c.slice(1, 3))).toEqual([[0, 900]]);
+    report('playing', 900);
+    expect(shown()).toBe(900);
+  });
+
+  it('is where a skip counts from', async () => {
+    queryClient.setQueryData(qk.allProgress('c1'), [row]);
+    await failP();
+    expect(store().landingPlace()).toEqual({ trackIndex: 0, position: 700 });
+  });
+
+  it('is none for a finished book, or one never started', async () => {
+    queryClient.setQueryData(qk.allProgress('c1'), [{ ...row, finished: true }]);
+    await failP();
+    expect(shown()).toBe(0);
+    queryClient.clear();
+    await failP();
+    expect(shown()).toBe(0);
   });
 });
 

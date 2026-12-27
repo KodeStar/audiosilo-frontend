@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 
+import { atShownPlace } from '@/playback/shown-place';
 import { selectBookPosition, usePlayer } from '@/playback/store';
 import { useListenerDefaultRate } from '@/playback/listener-settings';
 import { bookSpeed, displaySeconds, formatTimeLeft, timeLeft } from '@/playback/time-left';
@@ -36,7 +37,9 @@ export function usePlayingTimeLeft(): string {
   const { t } = useTranslation();
   const [seconds, speed] = usePlayer(
     useShallow((s: PlayerSlice) =>
-      s.nowPlaying ? liveLeft(selectBookPosition(s), s.nowPlaying.queue.total, s.rate) : NONE,
+      s.nowPlaying
+        ? liveLeft(selectBookPosition(atShownPlace(s)), s.nowPlaying.queue.total, s.rate)
+        : NONE,
     ),
   );
   return seconds < 0 ? '' : formatTimeLeft(t, { seconds, speed });

@@ -21,6 +21,7 @@ import { percentHeard } from '@/lib/progress-view';
 import { quietly } from '@/lib/quietly';
 import { cn } from '@/lib/utils';
 import { prettifyChapterTitle } from '@/playback/prettify-title';
+import { atShownPlace } from '@/playback/shown-place';
 import { selectBookPosition, usePlayer } from '@/playback/store';
 import { tabularNums } from '@/theme/tabular-nums';
 import type { ThemeColors } from '@/theme/tokens';
@@ -266,7 +267,7 @@ function WholeBook({
   const { t } = useTranslation();
   const themed = useThemeColors();
   const live = usePlayer((s) =>
-    loaded ? timelinePosition(selectBookPosition(s), total, starts) : -1,
+    loaded ? timelinePosition(selectBookPosition(atShownPlace(s)), total, starts) : -1,
   );
   const seekBook = usePlayer((s) => s.seekBook);
   const position = live >= 0 ? live : savedPosition;

@@ -13,6 +13,7 @@ import { chapterLabel } from '@/lib/chapter-label';
 import { quietly } from '@/lib/quietly';
 import { cn } from '@/lib/utils';
 import { wallClockSeconds } from '@/playback/rate';
+import { atShownPlace } from '@/playback/shown-place';
 import {
   selectBookKey,
   selectBookPosition,
@@ -125,8 +126,8 @@ export function KidsPlayer({ width }: { width: number }) {
   const loadingIn = usePlayer((s) => s.loadingBook !== null && s.loadingBook === selectBookKey(s));
   const busy = state === 'loading' || loadingIn;
   const playing = usePlayer(selectIsPlaying);
-  const chapter = usePlayer(selectCurrentChapter);
-  const bookPosition = usePlayer(selectBookPosition);
+  const chapter = usePlayer((s) => selectCurrentChapter(atShownPlace(s)));
+  const bookPosition = usePlayer((s) => selectBookPosition(atShownPlace(s)));
   const trackPosition = usePlayer((s) => s.snapshot.position);
   const trackDuration = usePlayer((s) => s.snapshot.duration);
   const rate = usePlayer((s) => s.rate);
