@@ -265,6 +265,7 @@ export default function PlayerScreen() {
     // with nothing loaded, there is nothing to wait for; else the player is that book's.
     const { start, press } = asked;
     asked.start = null;
+    start?.read();
     const endedWithout = () => {
       const isHere = selectIsLoaded({ connectionId: cid, libraryId, path: book.rel_path });
       start?.end(isHere(usePlayer.getState()));

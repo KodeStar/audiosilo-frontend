@@ -235,10 +235,20 @@ async function playsOnLoaded(
  * whether its book started. */
 export type RouteStart = {
   press: StartPress;
+  /** The route has read its book and hands the start to the store, whose own read of the place
+   * has `ROUTE_READ_WAIT_MS` from here. */
+  read: () => void;
   /** It is over: its book plays (or its server fetches the episode), or nothing starts. Told
    * once; a later word changes nothing. */
   end: (started: boolean) => void;
 };
+
+/** How long a start stands while the route reads its book, and again while the store reads its
+ * place: a little longer than the client's own two tries (15 s each, a second apart). With the
+ * screen off on Android neither those timeouts nor the retry ever run, and the end of the loaded
+ * book would wait for good. A book read later still starts, unless something else was started or
+ * played since. */
+export const ROUTE_READ_WAIT_MS = 35_000;
 
 /** The player route was asked to start `book` (its content key): by a link, now, or by Retry.
  * The route reads the book's item and chapters itself, so it says when the start is over. */
@@ -249,13 +259,18 @@ export function routeStartPressed(book: string): RouteStart {
   const start = new Promise<boolean>((resolve) => (settle = resolve));
   latest = { key, book, press, start };
   starting.set(key, start);
-  return {
-    press,
-    end: (started) => {
-      starting.delete(key);
-      settle(started);
-    },
+  const wait = () => engineTimeout(() => end(false), ROUTE_READ_WAIT_MS);
+  let reading = wait();
+  const end = (started: boolean) => {
+    reading.cancel();
+    starting.delete(key);
+    settle(started);
   };
+  const read = () => {
+    reading.cancel();
+    if (starting.has(key)) reading = wait();
+  };
+  return { press, read, end };
 }
 
 /** How long a tap's start stands without the player route taking it, or while the route waits

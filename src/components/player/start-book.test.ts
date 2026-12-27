@@ -74,6 +74,7 @@ import { overtaken, pausePressed, playPressed } from '@/playback/latest-press';
 import {
   FRESH_SOURCE_WAIT_MS,
   rememberRouteStart,
+  ROUTE_READ_WAIT_MS,
   ROUTE_START_WAIT_MS,
   routeStartPressed,
   startBookInPlace,
@@ -848,6 +849,38 @@ describe('a start through the player route', () => {
       expect(startUnderWay()).toBe(true);
       jest.setSystemTime(pressed + ROUTE_START_WAIT_MS);
       engineTick();
+      expect(startUnderWay()).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // A link, a Retry or a tap the route took: the client's own timeout and its retry are plain
+  // timers, so with the screen off the route's read of its book never ended.
+  it('is over at an engine event once the route reads its book too long', () => {
+    jest.useFakeTimers();
+    try {
+      const pressed = Date.now();
+      const link = routeStartPressed('c:1:Q');
+      jest.setSystemTime(pressed + ROUTE_READ_WAIT_MS - 1);
+      engineTick();
+      expect(startUnderWay()).toBe(true);
+      jest.setSystemTime(pressed + ROUTE_READ_WAIT_MS);
+      engineTick();
+      expect(startUnderWay()).toBe(false);
+      link.end(false);
+      // Read in time, the store's read of its place has as long again.
+      const read = routeStartPressed('c:1:Q');
+      jest.setSystemTime(Date.now() + ROUTE_READ_WAIT_MS - 1);
+      read.read();
+      jest.setSystemTime(Date.now() + ROUTE_READ_WAIT_MS - 1);
+      engineTick();
+      expect(startUnderWay()).toBe(true);
+      jest.setSystemTime(Date.now() + 1);
+      engineTick();
+      expect(startUnderWay()).toBe(false);
+      // Over already: nothing stands again.
+      read.read();
       expect(startUnderWay()).toBe(false);
     } finally {
       jest.useRealTimers();

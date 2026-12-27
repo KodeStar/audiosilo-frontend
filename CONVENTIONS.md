@@ -3178,7 +3178,10 @@ media GETs only.
   (`end`), on every way out: handed on and answered by the store, handed to the episode's fetch,
   pressed over, its book unreadable (said in a toast when another book was loaded, whose player
   shows), the player closed. A tap no route takes, and a wait for a server's flags, end after
-  `ROUTE_START_WAIT_MS`, timed by `engineTimeout` (Android stops plain timers with the screen off).
+  `ROUTE_START_WAIT_MS`, and a route still reading its book after `ROUTE_READ_WAIT_MS` (from
+  `read` on, the store its place: as long again), timed by `engineTimeout` (Android stops plain timers with the screen
+  off, the client's own request timeout among them). A book read later still starts, unless
+  something else was started or played since.
   An address move ended by a press is
   made at a later report. The play-on past a partial download (`playOnNow`) ends only for a start
   of another book: a play of its own book asks for the same, and it starts again. **A pause

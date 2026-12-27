@@ -98,6 +98,7 @@ import { useReachability } from '@/api/reachability';
 import PlayerScreen from '@/app/player';
 import {
   rememberRouteStart,
+  ROUTE_READ_WAIT_MS,
   ROUTE_START_WAIT_MS,
   startBookInPlace,
   startUnderWay,
@@ -370,6 +371,56 @@ describe('the player route', () => {
       await render(<PlayerScreen />);
       expect(startUnderWay()).toBe(false);
       expect(mockToast).toHaveBeenCalledTimes(1);
+    });
+
+    it('is over when its book is never answered, and starts it when it is', async () => {
+      jest.useFakeTimers();
+      try {
+        const r = await render(<PlayerScreen />);
+        expect(startUnderWay()).toBe(true);
+        // By an engine event: with the screen off the request's own timeout never runs.
+        jest.setSystemTime(Date.now() + ROUTE_READ_WAIT_MS);
+        await act(async () => engineTick());
+        expect(startUnderWay()).toBe(false);
+        mockBookQuery = null;
+        await r.rerender(<PlayerScreen />);
+        expect(mockPlayBook).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it("is over when the store never has its place, and the store's start goes on", async () => {
+      jest.useFakeTimers();
+      try {
+        mockBookQuery = null;
+        let loads!: () => void;
+        mockPlayBook.mockReturnValue(new Promise<void>((done) => (loads = done)));
+        await render(<PlayerScreen />);
+        jest.setSystemTime(Date.now() + ROUTE_READ_WAIT_MS - 1);
+        await act(async () => engineTick());
+        expect(startUnderWay()).toBe(true);
+        jest.setSystemTime(Date.now() + 1);
+        await act(async () => engineTick());
+        expect(startUnderWay()).toBe(false);
+        await act(async () => loads());
+        expect(mockPlayBook).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    // Nothing was loaded at the press; the car started a book while this one was read.
+    it("leaves the page to a book loaded since, when its own can't be read", async () => {
+      setNowPlaying(null);
+      const r = await render(<PlayerScreen />);
+      await act(async () => setNowPlaying(OTHER));
+      const error = new TypeError('Network request failed');
+      mockBookQuery = { data: undefined, isError: true, error, fetchStatus: 'idle' };
+      await r.rerender(<PlayerScreen />);
+      expect(startUnderWay()).toBe(false);
+      expect(mockToast).not.toHaveBeenCalled();
+      expect(mockSetParams).toHaveBeenCalledTimes(1);
     });
 
     it('is over, with the page saying why, for a book that is not in the library', async () => {
