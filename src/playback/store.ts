@@ -5380,6 +5380,13 @@ async function createService(): Promise<PlaybackService> {
     pausedSince = true;
     if (playIntent === 'remote') playIntent = null;
     pauseFenceUntil = 0;
+    // A play-on past a partial download still asking its server has nothing in the engine to
+    // pause: ended here, or it would play over this pause once answered.
+    if (playingOn?.asking && standsAtPartialEnd()) {
+      pausePressed();
+      stopPlayOnThroughStall();
+      showStartPaused();
+    }
   });
   // Native: the OS changed the speed and the engine already runs at it. Only a speed
   // outside the app's range goes back to the engine, clamped.
@@ -7237,7 +7244,7 @@ async function playOnPastPart(evenMarkedDown: boolean, askedAt = playAskedAt): P
   // first caller alone tells the listener when it can't, so the notice comes once. A play
   // pressed after a pause ended it asks anew, as the last press wins.
   if (playingOn && (!evenMarkedDown || playingOn.due())) return playingOn.done.then(() => true);
-  const own: PlayingOn = { due: playOnDue(), done: Promise.resolve(false) };
+  const own: PlayingOn = { due: playOnDue(), asking: false, done: Promise.resolve(false) };
   playingOn = own;
   own.done = playOnNow(own, evenMarkedDown, askedAt).finally(() => {
     if (playingOn === own) playingOn = null;
@@ -7257,9 +7264,9 @@ async function playPastPartialEnd(askedAt?: number): Promise<void> {
   if (!(await playOnPastPart(true, askedAt))) tellPartialEnd();
 }
 
-/** A `playOnPastPart`: whether it still plays on, which a pause ends (`playOnDue`), and its
- * answer. */
-type PlayingOn = { due: () => boolean; done: Promise<boolean> };
+/** A `playOnPastPart`: whether it still plays on, which a pause ends (`playOnDue`), whether its
+ * server is still being asked (the book not started yet), and its answer. */
+type PlayingOn = { due: () => boolean; asking: boolean; done: Promise<boolean> };
 /** The latest one on its way, if any. */
 let playingOn: PlayingOn | null = null;
 
@@ -7277,7 +7284,9 @@ async function playOnNow(
   const press = noPress();
   const before = usePlayer.getState().snapshot;
   usePlayer.setState({ snapshot: { ...before, state: 'loading' } });
+  own.asking = true;
   const served = await serverChaptersOf(ref, api, evenMarkedDown);
+  own.asking = false;
   // Another book (or another start of this one) since: it stands.
   if (usePlayer.getState().nowPlaying !== np) return true;
   /** Back to the state before the spinner, unless the engine has reported since, or it is a

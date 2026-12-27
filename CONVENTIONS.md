@@ -4432,7 +4432,8 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     (`toggle`, while the engine's last word is that `ended`: `atPartialEnd`) starts no
     attempt, since the ended engine reports no `playing` and the stall watchdog would call
     it an error: the notice again. A Play on the web's media controls does the same
-    (`onRemotePlay` answers true and the web engine starts nothing, fe#729); on Android the
+    (`onRemotePlay` answers true and the web engine starts nothing, fe#729), and a Pause there
+    (`onPauseAsked`) ends the play-on below while it asks the server; on Android the
     media session plays before JS hears of it, so its Play there still restarts the last file.
     **Online again in the same session** it streams on
     (`playOnPastPart`): a Play pressed at that end, or the engine reaching it with the device

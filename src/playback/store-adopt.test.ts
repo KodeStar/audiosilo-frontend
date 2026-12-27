@@ -27,6 +27,8 @@ const INITIAL: PlaybackSnapshot = {
 let playAsked: (() => void) | null = null;
 /** A Play on the web's media controls (`onRemotePlay`): whether the store plays it itself. */
 let remotePlay: (() => boolean) | null = null;
+/** The media controls' Pause (`onPauseAsked`). */
+let pauseAsked: (() => void) | null = null;
 /** The engine's word of a move made outside the app (`onRemoteMove`) and of a speed the OS
  * set (`onRateChange`). */
 let remoteMove: ((trackIndex: number, positionInTrack: number) => void) | null = null;
@@ -46,6 +48,9 @@ const mockSvc = {
   }),
   onRemotePlay: jest.fn((handler: typeof remotePlay) => {
     remotePlay = handler;
+  }),
+  onPauseAsked: jest.fn((handler: typeof pauseAsked) => {
+    pauseAsked = handler;
   }),
   onRemoteMove: jest.fn((handler: typeof remoteMove) => {
     remoteMove = handler;
@@ -1367,6 +1372,34 @@ describe('adoptLoaded', () => {
         stopTelling();
         await usePlayer.getState().pause();
         expect(remotePlay!()).toBe(false);
+        await usePlayer.getState().pause();
+      });
+
+      it('a Pause on the media controls while it asks ends it, and Play asks again', async () => {
+        const told = jest.fn();
+        const stopTelling = onPartialDownloadEnd(told);
+        await atPartialEnd();
+        const answers: ((c: ChaptersResponse) => void)[] = [];
+        mockFetchQuery.mockImplementation(
+          () => new Promise<ChaptersResponse>((resolve) => answers.push(resolve)),
+        );
+        const state = () => usePlayer.getState().snapshot.state;
+        expect(remotePlay!()).toBe(true);
+        await flushMicrotasks();
+        expect(state()).toBe('loading');
+        pauseAsked!();
+        expect(state()).toBe('paused');
+        for (const answer of answers) answer(withB3);
+        await flushMicrotasks();
+        expect(mockSvc.load).not.toHaveBeenCalled();
+        expect(state()).toBe('paused');
+        serverAnswers(withB3);
+        expect(remotePlay!()).toBe(true);
+        await untilCalled(mockSvc.load as jest.Mock);
+        await flushMicrotasks();
+        expect((mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3))).toEqual([[2, 0]]);
+        expect(told).toHaveBeenCalledTimes(1);
+        stopTelling();
         await usePlayer.getState().pause();
       });
 
