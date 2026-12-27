@@ -294,7 +294,8 @@ export interface PlaybackService {
   /**
    * Native: the engine ALREADY moved because of something outside the JS API (the lock
    * screen or notification scrubber, its skip and chapter buttons, a headset, CarPlay,
-   * Android Auto and their chapter lists), and landed at `(trackIndex, positionInTrack)`.
+   * Android Auto and their chapter lists), and landed at `(trackIndex, positionInTrack)`
+   * (iOS: is landing there, told as the seek is made; one that lands elsewhere is told again).
    * The landed place reaches the snapshot's listeners right AFTER `handler`, on the native
    * engine and the Cast route alike (fe#211: the handler ends the listening span where the
    * engine was, before any save, cut or keep sees the landed place), so a save for the move

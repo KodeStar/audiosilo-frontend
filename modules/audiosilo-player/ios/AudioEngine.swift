@@ -108,8 +108,8 @@ final class AudioEngine: NSObject {
   /// still read the place before it, and a skip counts on from here (`remoteSeek(by:)`).
   private var seekOut: (target: ClipTarget, remote: Bool)?
   /// That target when the seek is a remote one: it is the engine's place already
-  /// (`currentPosition`). The progress timer and a natural file change wait for its landing,
-  /// which tells the move first. The app's own seek holds back nothing.
+  /// (`currentPosition`), told to JS as it was made. The progress timer and a natural file change
+  /// wait for its landing. The app's own seek holds back nothing.
   private var remoteSeekTarget: ClipTarget? { seekOut.flatMap { $0.remote ? $0.target : nil } }
   private var queueEndReported = false
   /// The file JS was last told the engine is in (`onProgress`, `onTrackChange`,
@@ -443,8 +443,10 @@ final class AudioEngine: NSObject {
 
   /// Seek within file `fileIndex` (JS's: the file its scrubber showed; a rebuild when the
   /// player is in another), else the current file. `remote` = the lock screen, a headset or CarPlay asked
-  /// (never the JS API): `onRemoteMove` goes out once the seek has landed, before its
-  /// `onProgress` (one that rebuilds: see `rebuildQueue`). `landed`: run then too, superseded or
+  /// (never the JS API): `onRemoteMove` goes out at once with the place asked for, as for one that
+  /// rebuilds (`rebuildQueue`), so a kill while a slow link still seeks keeps it (fe#724). The
+  /// landing then tells only the place, unless it is not the one told (`TransportReports.landed`):
+  /// a second `onRemoteMove` puts JS where the engine is. `landed`: run then too, superseded or
   /// not (the JS `seekTo` resolves on it, fe#351, so no tick from before the seek reaches JS
   /// after it).
   func seek(to seconds: Double, fileIndex: Int? = nil, remote: Bool = false, landed: (() -> Void)? = nil) {
@@ -475,10 +477,14 @@ final class AudioEngine: NSObject {
     }
     seekGeneration += 1
     let generation = seekGeneration
-    let fromIndex = currentIndex
-    seekOut = (target: ClipTarget(fileIndex: playing, position: target), remote: remote)
+    let told = ClipTarget(fileIndex: playing, position: target)
+    seekOut = (target: told, remote: remote)
+    if remote, synchronizeCurrentIndex() {
+      publishPlace(remote: true, fileChanged: currentIndex != publishedIndex)
+      updateNowPlayingInfo()
+    }
     // Unclamped: a seek past the last file's end ends the book.
-    player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 1000)) { [weak self] finished in
+    player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 1000)) { [weak self] _ in
       onMain {
         defer { landed?() }
         guard let self, self.seekGeneration == generation else { return }
@@ -488,8 +494,13 @@ final class AudioEngine: NSObject {
           if self.player.currentItem == nil { self.reportQueueEnd() }
           return
         }
+        // A remote seek on an item that failed meanwhile lands nowhere: the place told stands (a
+        // Retry loads there), as for a rebuild whose stream never readies.
+        if remote, self.player.currentItem?.status == .failed { return }
         self.seekOut = nil
-        self.publishPlace(remote: remote && finished, fileChanged: self.currentIndex != fromIndex)
+        let at = ClipTarget(fileIndex: self.currentIndex, position: self.currentPosition())
+        self.publishPlace(remote: remote && !TransportReports.landed(at, told: told),
+                          fileChanged: self.currentIndex != self.publishedIndex)
         self.updateNowPlayingInfo()
       }
     }
@@ -671,11 +682,11 @@ final class AudioEngine: NSObject {
       send("onState", ["state": "ended"])
       return
     }
-    let remote = remoteSeekTarget != nil
+    let told = remoteSeekTarget
     seekOut = nil
     currentIndex = last.index
     publishedIndex = last.index
-    TransportReports.queueEnded(remoteSeek: remote, index: last.index,
+    TransportReports.queueEnded(told: told, index: last.index,
                                 duration: duration(of: last.item, index: last.index), send: send)
   }
 
@@ -832,7 +843,7 @@ final class AudioEngine: NSObject {
     addCommand(cc.playCommand) { [weak self] _ in self?.togglePlayback(); return .success }
     addCommand(cc.pauseCommand) { [weak self] _ in self?.togglePlayback(); return .success }
     addCommand(cc.togglePlayPauseCommand) { [weak self] _ in self?.togglePlayback(); return .success }
-    // Every move below is a REMOTE move (onRemoteMove once it lands): the JS store treats it
+    // Every move below is a REMOTE move (onRemoteMove as it is made): the JS store treats it
     // as the listener's own and lowers the resume floor, so a scrub back is saved.
     cc.skipForwardCommand.preferredIntervals = [NSNumber(value: jumpForward)]
     addCommand(cc.skipForwardCommand) { [weak self] event in

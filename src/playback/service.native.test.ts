@@ -76,6 +76,7 @@ describe('the native engine, Phase 6 events', () => {
       send('onProgress', { trackIndex: 1, position: 10, duration: 100 });
       const scrub = svc.seekTo(25, 1);
       send('onRemoteMove', { trackIndex: 0, position: 80 });
+      send('onProgress', { trackIndex: 1, position: 25, duration: 100 }); // the scrub lands
       await scrub;
       if (indexed) expect(seekTo).toHaveBeenCalledWith(25, 1);
       else expect(skipToTrack).toHaveBeenCalledWith(1, 25);
@@ -797,6 +798,45 @@ describe('a progress tick that jumped while playing', () => {
     expect(places.every(([file]) => file === 1)).toBe(true);
     expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 26, duration: 200 });
   });
+
+  // fe#724: iOS tells a remote seek inside the file as it is made. One that failed leaves the
+  // engine where it was, told as a second move: a mere tick there reads as from before the first.
+  it('tells an iOS remote seek at once, and again where it landed elsewhere', async () => {
+    const { svc, places } = await heardPlaces();
+    const moved = jest.fn();
+    svc.onRemoteMove!(moved);
+    send('onRemoteMove', { trackIndex: 0, position: 74.4, duration: 100 });
+    send('onProgress', { trackIndex: 0, position: 74.4, duration: 100 });
+    expect(places[0]).toEqual([0, 74.4]);
+    send('onRemoteMove', { trackIndex: 0, position: 14, duration: 100 });
+    send('onProgress', { trackIndex: 0, position: 14, duration: 100 });
+    expect(moved.mock.calls).toEqual([
+      [0, 74.4],
+      [0, 14],
+    ]);
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 14 });
+  });
+
+  // A lock screen skip replaces the app's seek still landing: told at once, then the seek's call
+  // resolves, and its place is not the engine's any more.
+  it.each(['seekTo', 'skipToTrack'] as const)(
+    'keeps an iOS remote move told while the app’s own %s was out',
+    async (call) => {
+      const { svc } = await playing();
+      const out = Promise.withResolvers<void>();
+      Object.assign(mockModule, { supportsIndexedSeek: true, [call]: jest.fn(() => out.promise) });
+      const own = call === 'seekTo' ? svc.seekTo(40, 0) : svc.skipToTrack(0, 40);
+      send('onRemoteMove', { trackIndex: 0, position: 70, duration: 100 });
+      send('onProgress', { trackIndex: 0, position: 70, duration: 100 });
+      out.resolve();
+      await own;
+      expect(svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 70 });
+      // The next one is its own.
+      Object.assign(mockModule, { [call]: jest.fn(async () => {}) });
+      await (call === 'seekTo' ? svc.seekTo(20, 0) : svc.skipToTrack(0, 20));
+      expect(svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 20 });
+    },
+  );
 
   it('takes the iOS file duration on natural advance before its first tick', async () => {
     const { svc } = await nearTheEnd();

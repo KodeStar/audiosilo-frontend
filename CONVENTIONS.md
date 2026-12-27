@@ -2586,15 +2586,22 @@ media GETs only.
   rebuilds the queue (another file, or an item not ready) at once, at the chosen file and target
   (so a stream that never readies, a download hot-swap or a kill during the wait keeps the chosen
   place); its deferred start seek's landing is progress only, never a second move. A remote seek
-  in the ready item is told once it lands: iOS holds the progress timer and the file change
-  meanwhile (`remoteMovePending`, the latest seek only, `seekGeneration`). A JS `seekTo(position, fileIndex)` carries the file the scrubber
+  in the ready item is told at once too (fe#724: told as it landed, a kill or a pause while a slow
+  link still sought kept the place before a skip): iOS holds the progress timer and the file
+  change meanwhile (`seekOut`; the latest seek only, `seekGeneration`), and the landing is
+  progress only. Unless it landed elsewhere (`TransportReports.landed`: the seek failed, or ran
+  into another file): then the place it landed at is a second `onRemoteMove`, since a mere tick
+  from the place a move left is dropped as one sent before the move (`staleSinceSeek`). An item
+  that failed meanwhile keeps the place told. As the move can be told while a `seekTo` or
+  `skipToTrack` of the app's own is still out (it replaced it), on iOS that call's place is not
+  taken as it resolves (`ownMoveTaken`). A JS `seekTo(position, fileIndex)` carries the file the scrubber
   showed. iOS rebuilds if the player has moved to another file. Android maps that file and
   position to a chapter item, even if the controller has already published a remote move.
   Older JS can omit the index. On older binaries without `supportsIndexedSeek`, JS uses
   `skipToTrack` for an indexed seek. Android holds controller samples until the remote
   discontinuity confirms the move or 300 ms elapse. A newer JS seek supersedes a held move.
   On iOS a remote seek that exhausts the queue sends the final file and its end before
-  `ended`. A rebuild waiting to play at its start seek reports `loading`; cancelling that
+  `ended`, unless that is the place it told already. A rebuild waiting to play at its start seek reports `loading`; cancelling that
   play reports `paused`. `service.native.ts` tells the store of the
   move before its listeners take the landed place (fe#211). For a binary that sends the place
   first, a tick that jumped while playing (in one file, past what playing explains, or a second
