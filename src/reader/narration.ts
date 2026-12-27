@@ -3,6 +3,7 @@ import { type RefObject, useCallback, useEffect, useMemo } from 'react';
 import { selectPlacedBookKey } from '@/components/player/use-listening-position';
 import { contentKey } from '@/lib/content-key';
 import { quietly } from '@/lib/quietly';
+import { atShownPlace } from '@/playback/shown-place';
 import {
   selectBookPosition,
   selectIsPlaying,
@@ -23,12 +24,13 @@ type PlayerSlice = ReturnType<typeof usePlayer.getState>;
 /** A book, by identity. */
 export type NarrationTarget = { connectionId: string; libraryId: number; path: string };
 
-/** The narration's place in the book `key` (whole-book seconds, the listener's speed,
- * whether it plays), or null while that book is not the one placed in the player (another
- * book, or its load has not landed: `selectPlacedBookKey`). */
+/** The narration's place in the book `key` (whole-book seconds as the player shows them
+ * (`atShownPlace`), the listener's speed, whether it plays), or null while that book is not
+ * the one placed in the player (another book, or its load has not landed:
+ * `selectPlacedBookKey`). */
 export function narrationOf(s: PlayerSlice, key: string): ReadalongPosition | null {
   if (selectPlacedBookKey(s) !== key) return null;
-  return { t: selectBookPosition(s), rate: s.rate, playing: selectIsPlaying(s) };
+  return { t: selectBookPosition(atShownPlace(s)), rate: s.rate, playing: selectIsPlaying(s) };
 }
 
 /** One look at the narration: its place (null: not this book) and when it was taken. */

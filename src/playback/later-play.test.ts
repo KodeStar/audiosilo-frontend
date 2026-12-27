@@ -94,10 +94,14 @@ import { qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
 import { startBookInPlace, startUnderWay } from '@/components/player/start-book';
 import { stepSegment } from '@/components/player/transport';
+import { useDownloads } from '@/downloads/store';
+import type { DownloadEntry } from '@/downloads/types';
+import { narrationOf } from '@/reader/narration';
 import { cancelEpisodeFetch, requestEpisodeFetch, useEpisodeFetch } from './episode-fetch';
 import { noPress, playedOnByItself, playPressed, startPressed } from './latest-press';
 import { bookPlayPressed } from './playing-claim';
 import { atShownPlace } from './shown-place';
+import { useSleepTimer } from './sleep-timer';
 import { onPickedUpAgain, selectBookPosition, usePlayer } from './store';
 import { runTrackKey } from './track-keys';
 /* eslint-enable import/first */
@@ -718,6 +722,104 @@ describe("a start whose place can't be read, of a book this device has a row of"
     await store().seekInTrack(0);
     expect(store().landingPlace()).toEqual({ trackIndex: 1, position: 0 });
     expect(shown()).toBe(600);
+  });
+
+  // Files of unknown length share a start: the seek bar's place there is the shown file's.
+  it('is the file a seek to seconds two files share goes to', async () => {
+    const file = (n: number, duration: number) => ({
+      rel_path: `P/${n}.mp3`,
+      seq: n,
+      duration,
+      format: 'mp3',
+      size: 1,
+    });
+    const chapters = {
+      library_id: 2,
+      path: 'P',
+      duration: 1000,
+      is_folder: true,
+      files: [file(1, 0), file(2, 1000)],
+      chapters: [],
+    };
+    await store().playBook('c1', 2, book('P'), chapters, 0);
+    // As a failed lookup leaves it, the place last known in the second file.
+    store().nowPlaying!.unreadPlace = { trackIndex: 1, position: 40 };
+    usePlayer.setState({
+      snapshot: { state: 'error', trackIndex: 0, position: 0, duration: 0, rate: 1 },
+    });
+    await store().seekBook(0);
+    expect(store().landingPlace().trackIndex).toBe(1);
+  });
+
+  // The palette's or the sheet's "End of chapter", and the reader beside the player.
+  it('is where a chapter timer counts from, and what a reader follows', async () => {
+    const chapters = {
+      library_id: 2,
+      path: 'P',
+      duration: 1000,
+      is_folder: false,
+      files: [],
+      chapters: [0, 500].map((start, index) => ({
+        index,
+        title: `Chapter ${index + 1}`,
+        file_index: 0,
+        file_path: 'P',
+        start,
+        end: start + 500,
+        book_offset: start,
+      })),
+    };
+    queryClient.setQueryDefaults(['progress'], { gcTime: Infinity });
+    queryClient.setQueryData(qk.allProgress('c1'), [row]);
+    mockPlace.mockResolvedValueOnce({ kind: 'failed' });
+    await store().playBook('c1', 2, book('P'), chapters);
+    const timer = useSleepTimer.getState();
+    try {
+      timer.startChapterTimer({ allowEndOfBook: true });
+      expect(useSleepTimer.getState()).toMatchObject({ pauseAtPosition: 1000, remaining: 300 });
+      timer.tick();
+      expect(useSleepTimer.getState().remaining).toBe(300);
+    } finally {
+      timer.cancel();
+    }
+    expect(narrationOf(store(), 'c1:2:P')).toMatchObject({ t: 700, playing: false });
+  });
+
+  // A download landed: swapped in, its files were loaded at 0:00, which a lock-screen play then
+  // played and saved.
+  it('keeps the download that lands for Retry, never loading it at the start', async () => {
+    queryClient.setQueryData(qk.allProgress('c1'), [row]);
+    await failP();
+    const downloaded: DownloadEntry = {
+      status: 'downloaded',
+      connectionId: 'c1',
+      libraryId: 2,
+      path: 'P',
+      title: 'P',
+      progress: 1,
+      bytes: 0,
+      totalBytes: 0,
+      manifest: {
+        book: book('P'),
+        chapters: null,
+        files: [{ relPath: 'P', localUri: 'file:///P' }],
+        coverUri: null,
+        savedAt: '',
+      },
+    };
+    try {
+      useDownloads.setState({ entries: { 'c1:2:P': downloaded } });
+      await flush();
+      expect(mockSvc.load).not.toHaveBeenCalled();
+      expect(shown()).toBe(700);
+      mockPlace.mockResolvedValueOnce({ kind: 'progress', progress: { ...row, position: 900 } });
+      await store().retry();
+      expect(mockSvc.load.mock.calls.map((c) => c.slice(1, 3))).toEqual([[0, 900]]);
+      expect(store().nowPlaying?.queue.tracks[0]).toMatchObject({ local: true });
+    } finally {
+      await store().stop();
+      useDownloads.setState({ entries: {} });
+    }
   });
 
   it('is none for a finished book, or one never started', async () => {

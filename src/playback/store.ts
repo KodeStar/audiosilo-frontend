@@ -6153,7 +6153,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     const seeking = seekOf(np);
     const target = file
       ? locateBookPlace(np.queue, np.libraryId, clamped, file)
-      : locate(np.queue.offsets, clamped, seeking?.trackIndex ?? get().snapshot.trackIndex);
+      : locate(np.queue.offsets, clamped, get().landingPlace().trackIndex);
     moveListeningSpan(endAt(np, target.index, target.positionInTrack));
     userMoved({ np, trackIndex: target.index, position: target.positionInTrack });
     // A faulted engine sits in another file than the snapshot's (`engineFault`): it is put in
