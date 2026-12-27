@@ -1422,9 +1422,10 @@ reads while `ebooks` is unknown, offline, never when it is `false`). The route i
   then `ReaderStartError`. A death `STABLE_MS` (60 s) or more after that WebView's `opened`
   starts the count again (the system took a book that stayed open); never `opened` alone (a
   book that dies on its first page would reload for good), never Android's `didCrash`. A death
-  while `AppState.currentState === 'background'` makes the new WebView only once the app is
-  back (`whenActive`): made away, it may get no running process and its start timeout would run
-  out. Each new document is told to the screen (`onReopen`; the web host too, when its frame
+  off screen makes the new WebView only once the app is back (`whenOnScreen`: Android's
+  activity visibility, as `quietOffScreen` below reads it, so a reader seen behind a permission
+  dialog or in split screen reloads at once, fe#468; `AppState` elsewhere): made away, it may
+  get no running process and its start timeout would run out. Each new document is told to the screen (`onReopen`; the web host too, when its frame
   says `ready` after an open reached it): the screen clears `opened`, so the edges, toolbar and
   Jump offer wait for the next `opened`. A `drm` or `unreadable` after the book showed once on
   the screen is said as `start` (the same file opened before), and Try again reopens where the

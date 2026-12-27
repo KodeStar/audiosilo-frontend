@@ -1,15 +1,6 @@
-import { requireOptionalNativeModule } from 'expo';
-import { Platform } from 'react-native';
 import { createStore, type StoreApi, type UseBoundStore, useStore } from 'zustand';
 
-import { isOffScreen, onAppStateEdge } from './app-activity';
-
-/** Android's AppState goes to background on pause, including a still-visible activity.
- * Use start/stop for redraws while keeping the save and polling policies on AppState. */
-type ActivityVisibility = {
-  addListener(event: 'onVisibilityChange', listener: () => void): { remove(): void };
-  isVisible(): boolean;
-};
+import { activityVisibility, isOffScreen, onAppStateEdge } from './app-activity';
 
 /**
  * A store's React hook that does not redraw for a TICK while the app is off screen.
@@ -44,10 +35,7 @@ export function quietOffScreen<S extends object, K extends keyof S>(
   // What is shown: a store of its own, holding the same state object as the live one.
   const shown = createStore<S>()(() => store.getState());
   const show = (next: S) => shown.setState(next, true);
-  const activity =
-    Platform.OS === 'android'
-      ? requireOptionalNativeModule<ActivityVisibility>('AudiosiloActivityVisibility')
-      : null;
+  const activity = activityVisibility();
   let hidden = activity ? !activity.isVisible() : isOffScreen();
   const visibilityChanged = (offScreen: boolean) => {
     hidden = offScreen;
