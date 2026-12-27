@@ -376,16 +376,20 @@ enum Resume {
   }
 
   /// Whether the place here came after the cut this watch's own row holds, by the watch's own order
-  /// and not by a clock: it is no older than the book's last heard event still waiting, and that
-  /// event followed the cut (made on the row's version or a later one, so once the watch had its
-  /// answer; or the cut itself still waits, its answer lost). An event from before the row says
-  /// nothing (a queue a full disk stopped writing holds old ones): the clocks decide then.
+  /// and not by a clock: it is where the book's last heard event still waiting ended, and that event
+  /// followed the cut (made on the row's version or a later one, so once the watch had its answer; or
+  /// the cut itself still waits, its answer lost). An event from before the row says nothing (a queue
+  /// a full disk stopped writing holds old ones), nor does a place anywhere else (its later writes
+  /// can have failed): the clocks decide then. The two are never told apart by their times: a clock
+  /// set back dates an older place later, and an event's end is held to its start.
   private static func followsCut(_ local: LocalPlace, row: ProgressRow, waiting: [ListeningEvent]) -> Bool {
     let heard = waiting.compactMap { event -> SpanEvent? in
       if case .listen(let span) = event, span.heardPlace { return span }
       return nil
     }
-    guard let last = heard.last, let ended = ISOTime.parse(last.endedAt), micros(from: ended, to: local.at) >= -micros(SAME_MOMENT)
+    // Less than a span that says something apart: a play stopped at once moves the place and sends nothing.
+    guard let last = heard.last, abs(last.toPos - local.position) < Spans.EMPTY_SPAN,
+      last.toFile == nil || local.file == nil || last.toFile == local.file
     else { return false }
     if row.version > 0, last.baseVersion ?? 0 >= row.version { return true }
     guard let cut = row.lastSpan, let cutEnded = ISOTime.parse(cut.endedAt) else { return false }

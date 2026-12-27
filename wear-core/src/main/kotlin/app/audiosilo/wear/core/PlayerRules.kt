@@ -409,16 +409,19 @@ object Resume {
 
   /**
    * Whether the place here came after the cut this watch's own row holds, by the watch's own order
-   * and not by a clock: it is no older than the book's last heard event still waiting, and that
-   * event followed the cut (made on the row's version or a later one, so once the watch had its
-   * answer; or the cut itself still waits, its answer lost). An event from before the row says
-   * nothing (a queue a full disk stopped writing holds old ones): the clocks decide then.
+   * and not by a clock: it is where the book's last heard event still waiting ended, and that event
+   * followed the cut (made on the row's version or a later one, so once the watch had its answer; or
+   * the cut itself still waits, its answer lost). An event from before the row says nothing (a queue
+   * a full disk stopped writing holds old ones), nor does a place anywhere else (its later writes
+   * can have failed): the clocks decide then. The two are never told apart by their times: a clock
+   * set back dates an older place later, and an event's end is held to its start.
    */
   private fun followsCut(local: LocalPlace, row: ProgressRow, waiting: List<ListeningEvent>): Boolean {
     val heard = waiting.filterIsInstance<SpanEvent>().filter { it.heardPlace }
     val last = heard.lastOrNull() ?: return false
-    val ended = last.time ?: return false
-    if (micros(ended, local.at) < -micros(SAME_MOMENT)) return false
+    // Less than a span that says something apart: a play stopped at once moves the place and sends nothing.
+    if (!(abs(last.toPos - local.position) < Spans.EMPTY_SPAN)) return false
+    if (last.toFile != null && local.file != null && last.toFile != local.file) return false
     if (row.version > 0 && (last.baseVersion ?: 0) >= row.version) return true
     val cut = row.lastSpan ?: return false
     val cutEnded = ISOTime.parse(cut.endedAt) ?: return false
