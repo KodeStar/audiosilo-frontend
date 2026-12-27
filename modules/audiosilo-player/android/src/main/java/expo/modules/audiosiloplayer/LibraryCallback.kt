@@ -2,6 +2,7 @@ package expo.modules.audiosiloplayer
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -69,10 +70,13 @@ internal class LibraryCallback(private val service: AudiosiloPlayerService) : Me
   }
 
   /**
-   * Logged only ([MediaKeyLog], fe#301), then left to Media3 (false): a key from Bluetooth, a
-   * headset or the car reaches the player through the media notification controller (or, with
-   * none connected, the legacy session's own handling), and a play/pause waits out Media3's
-   * double-tap window first (a double tap is next).
+   * Logged ([MediaKeyLog], fe#301). A next / previous track key is ours while the listener's
+   * choice is to skip (fe#247, [AudiobookPlayer.trackKey]): its first press down, its repeats
+   * and its release taken with it. Everything else is left to Media3 (false): a key from
+   * Bluetooth, a headset or the car reaches the player through the media notification
+   * controller (or, with none connected, the legacy session's own handling), and a play/pause
+   * waits out Media3's double-tap window first (a double tap is next, a transport command by
+   * then: [AudiobookPlayer.seekToNext]).
    */
   override fun onMediaButtonEvent(
     session: MediaSession,
@@ -88,7 +92,14 @@ internal class LibraryCallback(private val service: AudiosiloPlayerService) : Me
         "next=${commands?.contains(Player.COMMAND_SEEK_TO_NEXT)}, " +
         "previous=${commands?.contains(Player.COMMAND_SEEK_TO_PREVIOUS)}"
     }
-    return false
+    val key = MediaKeyLog.keyOf(intent) ?: return false
+    val forward = when (key.keyCode) {
+      KeyEvent.KEYCODE_MEDIA_NEXT -> true
+      KeyEvent.KEYCODE_MEDIA_PREVIOUS -> false
+      else -> return false
+    }
+    if (key.action != KeyEvent.ACTION_DOWN || key.repeatCount > 0) return PlayerConfig.trackKeysSkip
+    return service.player?.trackKey(forward, service.isCarController(controllerInfo)) ?: false
   }
 
   override fun onCustomCommand(

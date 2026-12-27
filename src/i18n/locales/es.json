@@ -98,7 +98,13 @@
       "defaultSpeed": "Velocidad predeterminada",
       "autoRewind": "Retroceso automático al reanudar",
       "chapterLength": "Duración del capítulo (sin capítulos)",
-      "off": "Desactivado"
+      "off": "Desactivado",
+      "headphoneKeys": {
+        "label": "Siguiente / anterior en los auriculares",
+        "description": "Qué hacen siguiente y anterior en tus auriculares, la pantalla de bloqueo y las teclas multimedia. CarPlay y Android Auto conservan sus botones de capítulo.",
+        "skip": "Saltar",
+        "chapter": "Capítulo"
+      }
     },
     "sleep": {
       "auto": {

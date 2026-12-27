@@ -98,7 +98,13 @@
       "defaultSpeed": "Vitesse par défaut",
       "autoRewind": "Retour arrière auto à la reprise",
       "chapterLength": "Durée de chapitre (sans chapitres)",
-      "off": "Désactivé"
+      "off": "Désactivé",
+      "headphoneKeys": {
+        "label": "Suivant / précédent du casque",
+        "description": "Ce que font suivant et précédent sur votre casque, l'écran de verrouillage et les touches multimédias. CarPlay et Android Auto gardent leurs boutons de chapitre.",
+        "skip": "Sauter",
+        "chapter": "Chapitre"
+      }
     },
     "sleep": {
       "auto": {

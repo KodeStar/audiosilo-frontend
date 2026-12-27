@@ -2504,7 +2504,7 @@ media GETs only.
   `AudiosiloPlayerModule.ts`): the transport, `load(tracks, startIndex, position, chapters?,
   book?)` (the chapter clips drive both lock screens; `book`, a `BookRef`, names the queue so an
   engine that outlives the JS can say later which book it holds), `setConfig` (auto-rewind, skip
-  lengths, `smartSpeed`, `voiceBoost`), `setCarSnapshot(json)`, `getLoadedBook()` (Android; iOS
+  lengths, `smartSpeed`, `voiceBoost`, `headphoneKeys`), `setCarSnapshot(json)`, `getLoadedBook()` (Android; iOS
   null) and `consumePendingBookmarks()` (Android; iOS `[]`); events `onRemoteMove`,
   `onRateChange`, `onRemoteBookmark`, `onCarConnection`, `onCarPlayRequest`,
   `onCarPlayCancel` (Android), `onProgress.silenceSaved` and `onProgress.trackIndex` (the file
@@ -2626,9 +2626,11 @@ media GETs only.
     mode, as `buildChapterClips` does). With 2+ clips Now Playing shows the chapter: its title,
     the book as album, a chapter-relative duration and elapsed, chapter number and count. The
     1 s tick updates only elapsed and rate unless the playhead crossed into another clip. The
-    scrubber's time is chapter-relative (clamped into the shown clip); next track = the next
-    clip (across files through `skip(to:position:)`), previous restarts the clip past 3 s
-    (`ChapterClips.restartThreshold`, Media3's rule), else the previous one. 0 or 1 clips:
+    scrubber's time is chapter-relative (clamped into the shown clip); a chapter
+    step forward = the next clip (across files through `skip(to:position:)`), back restarts the
+    clip past 3 s (`ChapterClips.restartThreshold`, Media3's rule), else goes to the previous
+    one. Whether a next / previous track command steps or skips is "Next / previous track"
+    below. 0 or 1 clips:
     whole-file info and next/previous file. Which of the skip or track buttons the lock screen
     draws is iOS's choice; headsets and CarPlay send the track commands.
     `changePlaybackRateCommand` lists `supportedPlaybackRates` 0.75-2 (CarPlay's rate button
@@ -2744,10 +2746,32 @@ media GETs only.
     another controller takes only car item ids and voice queries, and `AuthHolder` adds the
     bearer token **only to requests to the origin of the loaded book's tracks** (never to
     another host an item or artwork URI names). Keep all three when touching the service.
-  - **`PlayerConfig` persists** (auto-rewind and the skip lengths, in the `audiosilo.player`
-    SharedPreferences, beside the effects switches) whenever `setConfig` changes it, and the
+  - **`PlayerConfig` persists** (auto-rewind, the skip lengths and `trackKeysSkip`, in the
+    `audiosilo.player` SharedPreferences, beside the effects switches) whenever `setConfig` changes it, and the
     service restores it in `onCreate`, so a book the car starts with no JS honours the
     listener's Settings.
+- **Next / previous track** (fe#247, `headphoneKeys` in `src/stores/settings.ts`: `skip`, the
+  default, or `chapter`; one row in Settings > Playback; no wire change). A press that arrives
+  as next / previous track (a double or triple press on headphones, a keyboard's media keys, the
+  lock screen's track buttons, a car on plain Bluetooth) skips by the skip lengths or steps by
+  chapter. CarPlay's and Android Auto's own next / previous always step by chapter. The choice
+  reaches each engine through `configure`, at once and at every launch, and a press is always a
+  remote move. The seek lock (below) never holds it.
+  - **iOS** (`AudioEngine.trackKey`, the pure rule in `TrackKeys.swift`): the car is told by
+    the audio route (`.carAudio`, CarPlay), since its buttons and its wheel send the same
+    command as headphones; a car on plain Bluetooth can't be told apart and follows the choice.
+  - **Android** has two doors, both in `AudiobookPlayer`. A KEY
+    (`LibraryCallback.onMediaButtonEvent`) goes to `trackKey` before Media3 sees it: Media3
+    drops a next key when the player has no next item (a book of one item, the last chapter),
+    and hands a car's key on as the notification controller's. A transport COMMAND (System
+    UI's previous / next on the notification and the lock screen, Media3's own double tap of
+    play/pause) arrives as `seekToNext` / `seekToPrevious`, which skip instead unless the app
+    itself or the car asked (`isCarRequest`: `controllerForCurrentRequest` in `CAR_PACKAGES`).
+    So the notification's own previous / next buttons follow the choice too, beside the two
+    skip buttons.
+  - **Web**: `nexttrack` / `previoustrack` in `mediaSession` go through `onTrackKey` to the
+    store, which skips or steps with the app's own `skipSeconds` / `stepSegment`
+    (`runTrackKey`, `src/playback/track-keys.ts`).
 - **Smart speed and Voice boost** (two device-wide settings, `smartSpeed` / `voiceBoost` in
   `src/stores/settings.ts`, off by default, reaching the engine through `configure`; the pure
   platform rules in `src/playback/effects.ts`; ONE `EffectsSettings` component in both the
@@ -6017,7 +6041,7 @@ native module's pure parts have checks of their own that need no device: the And
 (`TimelineMapTest`, `NarrationSilenceProcessorTest`, `VoiceBoostProcessorTest`; after an
 Android prebuild, `./gradlew :audiosilo-player:testDebugUnitTest` under JDK 17) and the iOS
 host self-check for `ChapterClips.swift` + `VoiceBoostDSP.swift` + `CarArtworkPath.swift` +
-`AuthScope.swift` + `TransportReports.swift`
+`AuthScope.swift` + `TransportReports.swift` + `TrackKeys.swift`
 (`modules/audiosilo-player/ios/SelfCheck/run.sh`, Xcode toolchain only). Android Auto needs the
 Desktop Head Unit, CarPlay the Simulator, and lock
 screens, the effects by ear, widgets and the locked-phone token read a device; the docs' Testing

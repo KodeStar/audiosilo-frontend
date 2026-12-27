@@ -33,10 +33,13 @@ internal object MediaKeyLog {
     return digest.take(4).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
   }
 
+  /** The key a media button intent carries. */
+  @Suppress("DEPRECATION")
+  fun keyOf(intent: Intent?): KeyEvent? = intent?.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+
   /** A media button intent's key: its name, down or up, and its repeat count. */
   fun describe(intent: Intent?): String {
-    @Suppress("DEPRECATION")
-    val key = intent?.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT) ?: return "no key"
+    val key = keyOf(intent) ?: return "no key"
     val action = if (key.action == KeyEvent.ACTION_DOWN) "down" else "up"
     return "${KeyEvent.keyCodeToString(key.keyCode)} $action repeat=${key.repeatCount}"
   }

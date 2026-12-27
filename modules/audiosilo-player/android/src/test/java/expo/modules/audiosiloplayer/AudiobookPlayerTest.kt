@@ -4,6 +4,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import java.lang.reflect.Proxy
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -44,6 +45,16 @@ class AudiobookPlayerTest {
           Unit
         }
         "setPlaylistMetadata" -> Unit
+        "getCurrentPosition" -> 100_000L
+        "getDuration" -> 600_000L
+        "seekTo" -> {
+          calls.add("seek ${args!!.last()}")
+          Unit
+        }
+        "seekToNext", "seekToPrevious", "seekToNextMediaItem", "seekToPreviousMediaItem" -> {
+          calls.add(method.name)
+          Unit
+        }
         "prepare" -> {
           calls.add("prepare")
           state = Player.STATE_BUFFERING
@@ -170,5 +181,86 @@ class AudiobookPlayerTest {
     assertSame(reloaded, engine.queue[0])
     player.setMediaItems(answered.toMutableList(), 0, 0L)
     assertSame(reloaded, engine.queue[0])
+  }
+
+  // ---- Next / previous track (fe#247) ----------------------------------------------------
+
+  /** Who sends the command: a headset or the lock screen by default. */
+  private class Sender(val remote: Boolean = true, val car: Boolean = false) : AudiobookPlayerHooks {
+    var moves = 0
+    override fun isRemoteRequest() = remote
+    override fun isCarRequest() = car
+    override fun onRemoteMove() {
+      moves++
+    }
+    override fun onRemoteRate(rate: Float) = Unit
+  }
+
+  private fun configure(trackKeysSkip: Boolean) =
+    PlayerConfig.update(null, 0L, jumpForwardMs = 30_000, jumpBackwardMs = 15_000, trackKeysSkip = trackKeysSkip)
+
+  @After fun resetConfig() = configure(trackKeysSkip = true)
+
+  /** The engine's calls for each transport command, sent by [sender] with [items] chapters. */
+  private fun commands(sender: AudiobookPlayerHooks, items: Int = 3): List<String> {
+    val engine = Engine().apply { this.items = items }
+    val player = AudiobookPlayer(engine.player, sender)
+    player.seekToNext()
+    player.seekToPrevious()
+    player.seekToNextMediaItem()
+    player.seekToPreviousMediaItem()
+    return engine.calls
+  }
+
+  private val skips = listOf("seek 130000", "seek 85000")
+  private val chapters = listOf("seekToNext", "seekToPrevious", "seekToNextMediaItem", "seekToPreviousMediaItem")
+
+  @Test fun aHeadsetsNextAndPreviousSkipByDefault() {
+    configure(trackKeysSkip = true)
+    val headset = Sender()
+    assertEquals(skips + skips, commands(headset))
+    // Each the listener's own move, told once.
+    assertEquals(4, headset.moves)
+  }
+
+  @Test fun aHeadsetsNextAndPreviousStepByChapterWhereChosen() {
+    configure(trackKeysSkip = false)
+    assertEquals(chapters, commands(Sender()))
+  }
+
+  @Test fun theCarsAndTheAppsStayChapters() {
+    configure(trackKeysSkip = true)
+    assertEquals(chapters, commands(Sender(car = true)))
+    assertEquals(chapters, commands(Sender(remote = false)))
+  }
+
+  /** Whether each of a next and a previous key was taken, and the engine's calls. */
+  private fun keys(fromCar: Boolean, items: Int, sender: AudiobookPlayerHooks = Sender(remote = false)): Pair<List<Boolean>, List<String>> {
+    val engine = Engine().apply { this.items = items }
+    val player = AudiobookPlayer(engine.player, sender)
+    val taken = listOf(player.trackKey(true, fromCar), player.trackKey(false, fromCar))
+    return Pair(taken, engine.calls)
+  }
+
+  @Test fun aTrackKeySkipsEvenInABookOfOneItem() {
+    configure(trackKeysSkip = true)
+    // No request is in progress for a key, and it still counts as the listener's.
+    val none = Sender(remote = false)
+    assertEquals(Pair(listOf(true, true), skips), keys(fromCar = false, items = 1, sender = none))
+    assertEquals(2, none.moves)
+    assertEquals(Pair(listOf(true, true), skips), keys(fromCar = false, items = 3))
+  }
+
+  @Test fun aCarsTrackKeyStepsByChapterAndDoesNothingWithoutOne() {
+    configure(trackKeysSkip = true)
+    assertEquals(Pair(listOf(true, true), chapters.take(2)), keys(fromCar = true, items = 3))
+    assertEquals(Pair(listOf(true, true), emptyList<String>()), keys(fromCar = true, items = 1))
+  }
+
+  @Test fun aTrackKeyIsMedia3sWhereChaptersAreChosenOrNothingIsLoaded() {
+    configure(trackKeysSkip = false)
+    assertEquals(Pair(listOf(false, false), emptyList<String>()), keys(fromCar = false, items = 3))
+    configure(trackKeysSkip = true)
+    assertEquals(Pair(listOf(false, false), emptyList<String>()), keys(fromCar = false, items = 0))
   }
 }

@@ -415,5 +415,20 @@ do {
         "with no known length the skip lands where asked")
 }
 
+// MARK: - TrackKeys (fe#247)
+
+do {
+  func press(_ next: Bool, _ keys: String, inCarPlay: Bool = false) -> Double? {
+    TrackKeys.skip(next: next, headphoneKeys: keys, inCarPlay: inCarPlay, forward: 30, back: 15)
+  }
+  check(press(true, "skip") == 30 && press(false, "skip") == -15,
+        "headphones' next and previous skip by the skip lengths")
+  check(press(true, "chapter") == nil && press(false, "chapter") == nil,
+        "they step by chapter where the listener chose it")
+  check(press(true, "skip", inCarPlay: true) == nil && press(false, "skip", inCarPlay: true) == nil,
+        "CarPlay's next and previous stay chapter buttons")
+  check(press(true, "") == 30, "a value it does not know skips, the default")
+}
+
 print("\(checks - failures)/\(checks) checks passed")
 if failures > 0 { exit(1) }

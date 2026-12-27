@@ -95,6 +95,7 @@ describe('settings store', () => {
         shakeSensitivity: 'medium',
         smartSpeed: false,
         voiceBoost: false,
+        headphoneKeys: 'skip',
         seekLocked: false,
         portraitStyle: 'painted',
         version: 1,
@@ -276,22 +277,23 @@ describe('settings store', () => {
     expect(useSettings.getState().voiceBoost).toBe(true);
   });
 
-  it('keeps the seek controls unlocked for an older or a corrupt blob', async () => {
+  it('skips on the headphone buttons, seek controls unlocked, for an older or a corrupt blob', async () => {
     await AsyncStorage.setItem(KEY, JSON.stringify({ skipForward: 45 }));
     await useSettings.getState().hydrate();
-    expect(useSettings.getState()).toMatchObject({ seekLocked: false });
+    expect(useSettings.getState()).toMatchObject({ headphoneKeys: 'skip', seekLocked: false });
 
     load();
-    await AsyncStorage.setItem(KEY, JSON.stringify({ seekLocked: 'on' }));
+    await AsyncStorage.setItem(KEY, JSON.stringify({ headphoneKeys: 'track', seekLocked: 'on' }));
     await useSettings.getState().hydrate();
-    expect(useSettings.getState()).toMatchObject({ seekLocked: false });
+    expect(useSettings.getState()).toMatchObject({ headphoneKeys: 'skip', seekLocked: false });
   });
 
-  it('persists and round-trips the seek lock', async () => {
+  it('persists and round-trips the headphone buttons and the seek lock', async () => {
     await useSettings.getState().hydrate();
+    useSettings.getState().setHeadphoneKeys('chapter');
     useSettings.getState().setSeekLocked(true);
     await restart();
-    expect(useSettings.getState()).toMatchObject({ seekLocked: true });
+    expect(useSettings.getState()).toMatchObject({ headphoneKeys: 'chapter', seekLocked: true });
   });
 
   it('pictures people in the painted style for a blob saved before the setting, or a corrupt one', async () => {

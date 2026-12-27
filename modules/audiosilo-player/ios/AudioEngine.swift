@@ -51,6 +51,8 @@ final class AudioEngine: NSObject {
   private var autoRewindMax: Double = 0
   private var jumpForward: Double = 30
   private var jumpBackward: Double = 15
+  /// The listener's choice for next / previous track presses (`TrackKeys`).
+  private var headphoneKeys = "skip"
   private var pausedAt: Date?
   private var timeObserver: Any?
   private var statusObs: NSKeyValueObservation?
@@ -157,6 +159,7 @@ final class AudioEngine: NSObject {
     autoRewindMax = c.autoRewindMax
     jumpForward = c.jumpForward
     jumpBackward = c.jumpBackward
+    headphoneKeys = c.headphoneKeys
     let cc = MPRemoteCommandCenter.shared()
     cc.skipForwardCommand.preferredIntervals = [NSNumber(value: jumpForward)]
     cc.skipBackwardCommand.preferredIntervals = [NSNumber(value: jumpBackward)]
@@ -828,8 +831,8 @@ final class AudioEngine: NSObject {
       self.remoteScrub(to: e.positionTime)
       return .success
     }
-    addCommand(cc.nextTrackCommand) { [weak self] _ in self?.remoteNext(); return .success }
-    addCommand(cc.previousTrackCommand) { [weak self] _ in self?.remotePrevious(); return .success }
+    addCommand(cc.nextTrackCommand) { [weak self] _ in self?.trackKey(next: true); return .success }
+    addCommand(cc.previousTrackCommand) { [weak self] _ in self?.trackKey(next: false); return .success }
     // CarPlay's Now Playing rate button needs this command (and the rates it may offer). The
     // engine applies the rate, then tells JS so the store's speed follows (it doesn't call
     // setRate back).
@@ -879,6 +882,21 @@ final class AudioEngine: NSObject {
     guard let target = clips.filePosition(clip: ci, chapterTime: positionTime,
                                           fileDuration: fileDuration > 0 ? fileDuration : nil) else { return }
     moveRemotely(to: target)
+  }
+
+  /// A next / previous track press: a skip or a chapter step, as the listener chose
+  /// (`TrackKeys`). CarPlay is told by where the sound goes: its Now Playing buttons and its
+  /// wheel arrive as this same command.
+  private func trackKey(next: Bool) {
+    let inCarPlay = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .carAudio }
+    if let delta = TrackKeys.skip(next: next, headphoneKeys: headphoneKeys, inCarPlay: inCarPlay,
+                                  forward: jumpForward, back: jumpBackward) {
+      remoteSeek(by: delta)
+    } else if next {
+      remoteNext()
+    } else {
+      remotePrevious()
+    }
   }
 
   /// Next chapter (the last chapter: nothing), or the next file without chapters.

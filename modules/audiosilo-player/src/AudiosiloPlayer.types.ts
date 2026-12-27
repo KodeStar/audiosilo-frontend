@@ -140,6 +140,10 @@ export type PlayerConfig = {
   /** Compress and lift speech. Default false. Ignored by binaries that predate the audio
    * effects. */
   voiceBoost?: boolean;
+  /** What a next / previous track press from headphones or the lock screen does: the skip
+   * intervals above (default), or a chapter step. A car's own buttons always step by
+   * chapter. Ignored by binaries that predate it (they step by chapter). */
+  headphoneKeys?: 'skip' | 'chapter';
 };
 
 export type AudiosiloPlayerModuleEvents = {

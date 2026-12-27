@@ -203,6 +203,7 @@ describe('WebPlaybackService (transcoded tracks)', () => {
       jumpBackward: 15,
       smartSpeed: false,
       voiceBoost: false,
+      headphoneKeys: 'skip',
     });
     await startPlaying(200);
     await svc.pause();
@@ -286,6 +287,7 @@ describe('WebPlaybackService (transcoded tracks)', () => {
         jumpBackward: 15,
         smartSpeed: false,
         voiceBoost: false,
+        headphoneKeys: 'skip',
       });
       await svc.load(transcoded ? transcodedTracks : directTracks, 0, 200);
       el().emit('loadedmetadata');
@@ -693,6 +695,7 @@ describe('WebPlaybackService file boundaries (direct tracks)', () => {
         jumpBackward: 15,
         smartSpeed: false,
         voiceBoost: false,
+        headphoneKeys: 'skip',
       });
       await startPlaying(0);
       const streaming = el();
@@ -1221,6 +1224,7 @@ describe('WebPlaybackService Media Session (transcoded tracks)', () => {
       jumpBackward: 15,
       smartSpeed: false,
       voiceBoost: false,
+      headphoneKeys: 'skip',
     });
     await svc.load(transcodedTracks, 0, 250);
     const src = el().src;
@@ -1230,6 +1234,22 @@ describe('WebPlaybackService Media Session (transcoded tracks)', () => {
     // The store's seek lowers the resume floor and saves; the engine is not seeked behind
     // its back.
     expect(storeSeek.mock.calls).toEqual([[20], [235], [280]]);
+    expect(el().src).toBe(src);
+  });
+
+  it('hands next and previous track to the store (fe#247), and does nothing without it', async () => {
+    const svc = createPlaybackService();
+    await svc.load(transcodedTracks, 0, 250);
+    const src = el().src;
+    const next = handlers.get('nexttrack') as () => void;
+    const previous = handlers.get('previoustrack') as () => void;
+    next();
+    expect(el().src).toBe(src);
+    const pressed = jest.fn();
+    svc.onTrackKey!(pressed);
+    next();
+    previous();
+    expect(pressed.mock.calls).toEqual([[1], [-1]]);
     expect(el().src).toBe(src);
   });
 
@@ -1477,6 +1497,7 @@ describe('WebPlaybackService Voice Boost (Web Audio)', () => {
     jumpBackward: 15,
     smartSpeed: false,
     voiceBoost,
+    headphoneKeys: 'skip',
   });
   const ctx = () => FakeAudioContext.all[0];
   /** Where the element's source node sends its sound, by name. */

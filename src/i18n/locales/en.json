@@ -98,7 +98,13 @@
       "defaultSpeed": "Default speed",
       "autoRewind": "Auto-rewind on resume",
       "chapterLength": "Chapter length (unchaptered)",
-      "off": "Off"
+      "off": "Off",
+      "headphoneKeys": {
+        "label": "Headphone next / previous",
+        "description": "What next and previous do on your headphones, the lock screen and media keys. CarPlay and Android Auto keep their chapter buttons.",
+        "skip": "Skip",
+        "chapter": "Chapter"
+      }
     },
     "sleep": {
       "auto": {

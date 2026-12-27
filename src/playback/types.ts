@@ -2,6 +2,7 @@ import type {
   BookRef,
   NativeTrack,
 } from '../../modules/audiosilo-player/src/AudiosiloPlayer.types';
+import type { HeadphoneKeys } from '@/stores/settings';
 
 export type { BookRef };
 
@@ -113,6 +114,9 @@ export type PlaybackConfig = {
   smartSpeed: boolean;
   /** Compress and lift speech (native; web through Web Audio, never in Safari). */
   voiceBoost: boolean;
+  /** Native: what a next / previous track press from headphones or the lock screen does
+   * (the web asks the store, `onTrackKey`). */
+  headphoneKeys: HeadphoneKeys;
 };
 
 /** A book's identity (the module's `BookRef`, re-exported above: the one definition), as
@@ -272,6 +276,12 @@ export interface PlaybackService {
    * module handles its remote commands itself.
    */
   onRemoteSeek?(handler: ((positionInTrack: number) => void) | null): void;
+  /**
+   * Web: route the OS's next (1) / previous (-1) track (Media Session: headphones, media
+   * keys, the browser's media controls) through `handler`, which skips or steps by chapter
+   * as the listener chose (`runTrackKey`). Optional; the native module decides itself.
+   */
+  onTrackKey?(handler: ((direction: 1 | -1) => void) | null): void;
   /**
    * Native: the engine ALREADY moved because of something outside the JS API (the lock
    * screen or notification scrubber, its skip and chapter buttons, a headset, CarPlay,

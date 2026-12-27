@@ -98,7 +98,13 @@
       "defaultSpeed": "Standardgeschwindigkeit",
       "autoRewind": "Auto-Rücklauf beim Fortsetzen",
       "chapterLength": "Kapitellänge (ohne Kapitel)",
-      "off": "Aus"
+      "off": "Aus",
+      "headphoneKeys": {
+        "label": "Weiter / Zurück am Kopfhörer",
+        "description": "Was Weiter und Zurück an deinem Kopfhörer, auf dem Sperrbildschirm und mit Medientasten machen. CarPlay und Android Auto behalten ihre Kapiteltasten.",
+        "skip": "Springen",
+        "chapter": "Kapitel"
+      }
     },
     "sleep": {
       "auto": {

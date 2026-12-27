@@ -684,6 +684,9 @@ export class RoutedPlaybackService implements PlaybackService {
   onRemoteSeek(handler: ((positionInTrack: number) => void) | null) {
     this.local.onRemoteSeek?.(handler);
   }
+  onTrackKey(handler: ((direction: 1 | -1) => void) | null) {
+    this.local.onTrackKey?.(handler);
+  }
   onRemoteMove(handler: RemoteMoveHandler | null) {
     this.remoteMove = handler;
   }
