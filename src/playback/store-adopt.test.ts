@@ -148,6 +148,7 @@ import { setConnectionAliases } from '@/lib/connection-id';
 import { resetProfilesForTests, switchProfile, useProfiles } from '@/stores/profiles';
 import { useSettings } from '@/stores/settings';
 
+import { startPressed } from './latest-press';
 import {
   engineOtherBook,
   engineOtherBookPlays,
@@ -1389,6 +1390,26 @@ describe('adoptLoaded', () => {
         expect(mockSvc.load).not.toHaveBeenCalled();
         expect(usePlayer.getState().snapshot.state).toBe('paused');
         expect(told).toHaveBeenCalledTimes(1);
+        stopTelling();
+      });
+
+      // fe#716: that start's own reads can still fail, which left a spinner nothing ended.
+      it('a start of another book while it asks stands, and leaves no spinner', async () => {
+        const stopTelling = onPartialDownloadEnd(jest.fn());
+        await atPartialEnd();
+        let answer: (c: ChaptersResponse) => void = () => undefined;
+        mockFetchQuery.mockImplementation(
+          () => new Promise<ChaptersResponse>((resolve) => (answer = resolve)),
+        );
+        const pressed = usePlayer.getState().toggle();
+        await flushMicrotasks();
+        expect(usePlayer.getState().snapshot.state).toBe('loading');
+        startPressed();
+        answer(withB3);
+        await pressed;
+        await flushMicrotasks();
+        expect(mockSvc.load).not.toHaveBeenCalled();
+        expect(usePlayer.getState().snapshot.state).toBe('paused');
         stopTelling();
       });
 

@@ -3128,7 +3128,8 @@ media GETs only.
   path (MediaToolbox `-12864`) and lose chapter info.
 - **The listener's last press wins over a start still being looked up** (fe#716,
   `src/playback/latest-press.ts`). A start takes its press when it is asked for (`startPressed`;
-  a phone's at the tap, `rememberStart` / `takeStart`, as the player route mounts later) and
+  a phone's at the tap, `rememberStart` / `takeStart`, as the player route mounts later; an
+  episode's Try again in `requestEpisodeFetch`) and
   hands it on (`StartHow.press`, `playBook`'s `press`), and `startBookInPlace`, the player route
   and `playBook` ask it after each read. **A play of the loaded book since** (`playedAfter`)
   ends the start: it loads nothing, saves nothing, shows no error, and `startBookInPlace`
@@ -3138,7 +3139,9 @@ media GETs only.
   asked for can still fail its own reads). A start the player makes by itself (the next book
   after an end, `followPlayingBook`, a fetched episode, a retry) takes no press (`noPress`): it
   ends no start, a press after it ends it, and the next book and the address move stand back
-  while a start is on its way (`startUnderWay`). **A pause
+  while a start is on its way (`startUnderWay`; the credits don't open over one, nor does an
+  episode's end close the full player on it). An address move ended by a press is made at a
+  later report. **A pause
   since** (`pausedAfter`) wins too: the book loads paused, as one pressed off while it loads
   (`pressDuringStart`), and an episode still to fetch is not fetched. Counted: the store's
   `toggle` and `retry`, a play of the loaded book while it plays already (a chapter row, the
@@ -3147,14 +3150,17 @@ media GETs only.
   counted: Android's focus back after a moment (its engine never stopped wanting to play), an
   iOS or Cast play after a pause reported since the start (it can be a call ending), the sleep
   timer's shake (`playedOnByItself`; a `toggle` or `retry` given `askedAt` counts nothing, its
-  caller told of the press or it is none), a rejoin's adoption. The sleep timer running out is a
+  caller told of the press or it is none), a rejoin's adoption, a Cast session that begins (the
+  route switch pauses the book here and plays it on there: `pausedByItself`). The sleep timer running out is a
   pause. Android's audio taken for good by another app reads as one too: its engine says only
   that it stopped wanting to play. A start whose book is on its way into the engine is past
   this ("a press during a start's load", `startOnItsWay`), and so is an episode's fetch, under
   which the loaded book plays on. `playBook` clears the loaded book's state as it begins
   (`switchBook`), so a play of that book first gives it back (`leaveLoaded`,
   `takeBackLoaded`): its failed lookup, its pick-up check, its next span's reason, its saves.
-  Add what a start clears there too.
+  Add what a start clears there too, and tell of a press before the snapshot shows the book
+  playing, as `takeBackLoaded` reads it. A Retry of a failed lookup leaves the book the same way
+  (`resumeLookupFailed` stands until `switchBook`), so a second press looks the place up again.
 - **Never navigate while the app is in the background.** `/player` and `/finished` are
   root `fullScreenModal`s and iOS cannot present one from the background (a book that
   ended locked with auto-play on came back to a black screen until a relaunch). Code

@@ -32,6 +32,8 @@ const mockSvc = {
   setVolume: jest.fn(async () => {}),
   reset: jest.fn(async () => {}),
   isCasting: jest.fn(() => false),
+  // Undefined: an engine that names no book. Null: a route switch under way.
+  reportedBook: jest.fn((): null | undefined => undefined),
   getSnapshot: jest.fn(),
   subscribe: jest.fn((listener: (s: PlaybackSnapshot) => void) => {
     mockEngine.push = listener;
@@ -76,6 +78,9 @@ const mockClient = {
   streamUrl: (_lib: number, path: string) => `stream:${path}`,
   authHeaders: () => ({}),
   addHistory: jest.fn(async () => {}),
+  // An episode's fetch, never answered here.
+  prepareEpisodeStream: () => new Promise(() => {}),
+  retryPodcastFetch: () => new Promise(() => {}),
 };
 jest.mock('@/api/connection-clients', () => ({
   resolveClient: () => mockClient,
@@ -86,6 +91,7 @@ jest.mock('@/api/connection-clients', () => ({
 import { qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
 import { startBookInPlace, startUnderWay } from '@/components/player/start-book';
+import { cancelEpisodeFetch, requestEpisodeFetch, useEpisodeFetch } from './episode-fetch';
 import { noPress, playedOnByItself, playPressed, startPressed } from './latest-press';
 import { bookPlayPressed } from './playing-claim';
 import { onPickedUpAgain, usePlayer } from './store';
@@ -158,6 +164,7 @@ beforeEach(() => {
   mockPlace.mockReset().mockResolvedValue({ kind: 'empty' });
   mockDrop.mockClear();
   mockSvc.isCasting.mockReturnValue(false);
+  mockSvc.reportedBook.mockReturnValue(undefined);
   enginePlays();
 });
 afterEach(async () => {
@@ -284,6 +291,24 @@ describe.each<Held>(['item', 'place'])('a start still reading its %s', (held) =>
 });
 
 describe('a play that is no press of the listener', () => {
+  it("the sleep timer's resume of a book still loading, with a later start on its way", async () => {
+    await loadP();
+    let land!: () => void;
+    mockSvc.load.mockImplementationOnce(() => new Promise<void>((r) => (land = r)));
+    const first = startBookInPlace(at('A'));
+    await flush();
+    expect(loaded()).toBe('A');
+    await store().pause();
+    const q = await startQ('item');
+    playedOnByItself();
+    await store().toggle(bookPlayPressed('c1'));
+    q.answer();
+    land();
+    await first;
+    await expect(q.start).resolves.toBe(true);
+    expect(loaded()).toBe('Q');
+  });
+
   it('Android: the audio focus back after a moment (the engine never stopped wanting to play)', async () => {
     Platform.OS = 'android';
     await loadP('playing');
@@ -333,7 +358,51 @@ describe('a play that is no press of the listener', () => {
   });
 });
 
+describe('a Cast session that begins, which pauses the loaded book here and plays it on there', () => {
+  /** The route switch hands P to the receiver: no book is named until it landed. */
+  const handOver = () => {
+    mockSvc.isCasting.mockReturnValue(true);
+    mockSvc.reportedBook.mockReturnValue(null);
+    report('paused');
+  };
+
+  it('never loads a start on its way paused', async () => {
+    await loadP('playing');
+    const q = await startQ('item');
+    handOver();
+    q.answer();
+    await q.start;
+    expect(loaded()).toBe('Q');
+    expect(mockSvc.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends no start asked for while the book is on its way there', async () => {
+    await loadP('playing');
+    handOver();
+    const q = await startQ('item');
+    mockSvc.reportedBook.mockReturnValue(undefined);
+    report('playing');
+    q.answer();
+    await expect(q.start).resolves.toBe(true);
+    expect(loaded()).toBe('Q');
+  });
+});
+
 describe('a press outside the app', () => {
+  it('Android: a play of a book in error is followed, once it ended the start', async () => {
+    Platform.OS = 'android';
+    await loadP();
+    report('error');
+    const q = await startQ('place');
+    mockEngine.playAsked?.();
+    // Its spinner and its stall watchdog, not an error held over a stream that hangs.
+    report('loading');
+    expect(store().snapshot.state).toBe('loading');
+    q.answer();
+    await expect(q.start).resolves.toBe(false);
+    expect(loaded()).toBe('P');
+  });
+
   it('iOS: a play from the lock screen or CarPlay of a book paused before the start', async () => {
     await loadP();
     const q = await startQ('item');
@@ -424,6 +493,25 @@ describe('the loaded book given back', () => {
     }
   });
 
+  it('asks for it too when the play is only reported (iOS: the lock screen, CarPlay)', async () => {
+    const now = jest.spyOn(Date, 'now');
+    const pickedUp = jest.fn();
+    const off = onPickedUpAgain(pickedUp);
+    try {
+      await loadP();
+      const later = Date.now() + 10 * 60_000;
+      now.mockImplementation(() => later);
+      const q = await startQ('place');
+      report('playing');
+      expect(pickedUp).toHaveBeenCalledTimes(1);
+      q.answer();
+      await expect(q.start).resolves.toBe(false);
+    } finally {
+      off();
+      now.mockRestore();
+    }
+  });
+
   it('looks its place up again on Retry, never playing it from 0', async () => {
     // P's place could not be read: it shows its error, with nothing loaded in the engine.
     mockPlace.mockResolvedValueOnce({ kind: 'failed' });
@@ -441,6 +529,45 @@ describe('the loaded book given back', () => {
     expect(loaded()).toBe('P');
     expect(mockSvc.load).toHaveBeenCalledTimes(1);
     expect(mockSvc.load.mock.calls[0].slice(1, 3)).toEqual([0, 700]);
+  });
+});
+
+describe('a Retry whose place is still looked up', () => {
+  const place = {
+    kind: 'progress',
+    progress: { position: 820, finished: false, version: 0, updated_at: '2026-01-01T00:00:00Z' },
+  };
+  /** P shows its error (its place could not be read), and a Retry asks for it again. */
+  async function retrying() {
+    mockPlace.mockResolvedValueOnce({ kind: 'failed' });
+    await store().playBook('c1', 2, book('P'));
+    expect(store().snapshot.state).toBe('error');
+    mockSvc.load.mockClear();
+    const answers: (() => void)[] = [];
+    mockPlace.mockImplementation(() => new Promise((r) => answers.push(() => r(place))));
+    const first = store().retry();
+    await flush();
+    return { first, answer: () => answers.forEach((a) => a()) };
+  }
+
+  it.each(['retry', 'toggle'] as const)('looks it up again on a second press (%s)', async (via) => {
+    const { first, answer } = await retrying();
+    const second = store()[via]();
+    await flush();
+    answer();
+    await Promise.all([first, second]);
+    // Never from where the error shows it (0, or the floor of the book before it), which would
+    // then be saved over the real place.
+    expect(mockSvc.load.mock.calls.map((c) => c.slice(1, 3))).toEqual([[0, 820]]);
+  });
+
+  it('is not ended by a headset, with nothing in the engine to play', async () => {
+    Platform.OS = 'android';
+    const { first, answer } = await retrying();
+    mockEngine.playAsked?.();
+    answer();
+    await first;
+    expect(mockSvc.load.mock.calls.map((c) => c.slice(1, 3))).toEqual([[0, 820]]);
   });
 });
 
@@ -495,6 +622,21 @@ describe('two starts, the first one slow', () => {
     q.answer();
     await expect(q.start).resolves.toBe(true);
     expect(loaded()).toBe('Q');
+  });
+
+  it("an episode's Try again ends one of another episode still being read", async () => {
+    queryClient.setQueryData(qk.server('c1'), { capabilities: { podcast_fetch: true } });
+    const episode = (path: string) =>
+      ({ ...book(path), episode: { show_path: 'Show', downloaded: false } }) as unknown as Book;
+    let answer!: (b: Book) => void;
+    mockItem.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const first = startBookInPlace(at('Show/Y'));
+    await flush();
+    requestEpisodeFetch(at('Show/X'), episode('Show/X'), {}, { retry: true });
+    answer(episode('Show/Y'));
+    await expect(first).resolves.toBe(false);
+    expect(useEpisodeFetch.getState().pending?.target.path).toBe('Show/X');
+    cancelEpisodeFetch();
   });
 
   it("a start of the player's own never ends the listener's", async () => {

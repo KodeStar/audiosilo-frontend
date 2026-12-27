@@ -21,7 +21,7 @@ import {
   pollDelay,
   REFUSAL_CODES,
 } from './episode-fetch-rules';
-import { noPress, overtaken } from './latest-press';
+import { noPress, overtaken, startPressed } from './latest-press';
 import { bookPlayPressed, newerTabPlay } from './playing-claim';
 
 /**
@@ -169,10 +169,11 @@ function showTitleOf(target: PlayTarget, book: Book): string {
  * Wait for `book` (an episode, `needsEpisodeFetch`) to be on its server, then start it in
  * place. The same episode asked for again while it is on its way joins it (a second tap),
  * starting where the last tap asked; another one replaces it. `retry` asks the server to
- * fetch again (Try again), else the stream is asked once, which starts a fetch when none is
- * on its way. `wanted` is the asking start's own check (`StartHow.wanted`, the car's): once
- * it says no, the fetch ends and nothing starts. A fetch joined by a start with no such check
- * (the listener's own tap) can no longer be called off.
+ * fetch again (Try again on a row or the page: a press of its own, which ends a start pressed
+ * before it), else the stream is asked once, which starts a fetch when none is on its way.
+ * `wanted` is the asking start's own check (`StartHow.wanted`, the car's): once it says no, the
+ * fetch ends and nothing starts. A fetch joined by a start with no such check (the listener's own
+ * tap) can no longer be called off.
  */
 export function requestEpisodeFetch(
   target: PlayTarget,
@@ -185,6 +186,8 @@ export function requestEpisodeFetch(
   }: { retry?: boolean; wanted?: () => boolean; askedAt?: number } = {},
 ) {
   const key = contentKeyOf(target);
+  // Else the start that asks took its press (`startBookInPlace`, the player route).
+  if (retry) startPressed();
   const pending = useEpisodeFetch.getState().pending;
   if (!retry && pending?.key === key && run && !isStopped(pending.phase)) {
     // The listener's own tap stands whatever the car gives up on; the car's joins as it is.

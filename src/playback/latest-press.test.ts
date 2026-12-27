@@ -2,6 +2,7 @@ import {
   noPress,
   overtaken,
   pausedAfter,
+  pausedByItself,
   pausePressed,
   pauseReported,
   playedAfter,
@@ -80,6 +81,25 @@ describe('the last press wins (fe#716)', () => {
       playReported();
       expect(ends(start)).toBe('gives way');
     });
+  });
+
+  it('a pause the player makes itself, and the play that goes on from it, are no presses', () => {
+    const before = startPressed();
+    pausedByItself();
+    expect(ends(before)).toBe('plays');
+    const after = startPressed();
+    playReported();
+    expect(ends(after)).toBe('plays');
+    // Only that one play: the next is the listener's, and so is one after their own pause.
+    pauseReported();
+    const start = startPressed();
+    playReported();
+    expect(ends(start)).toBe('gives way');
+    pausedByItself();
+    pausePressed();
+    const again = startPressed();
+    playReported();
+    expect(ends(again)).toBe('gives way');
   });
 
   describe('a start through the player route', () => {

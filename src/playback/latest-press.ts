@@ -30,6 +30,8 @@ let lastPlay = 0;
 let lastPause = 0;
 /** The last pause was read off an engine that can't say who paused it (`pauseReported`). */
 let pauseUnnamed = false;
+/** The player paused the loaded book itself, to play it on (`pausedByItself`). */
+let heldByItself = false;
 let onPlay: (() => void) | null = null;
 
 /** A book was asked to start. Taken at the press, before anything is read, and handed on with
@@ -63,6 +65,7 @@ export function takeStart(key: string): StartPress | undefined {
  * chapter row's Play). */
 export function playPressed(): void {
   lastPlay = ++presses;
+  heldByItself = false;
   onPlay?.();
 }
 
@@ -70,6 +73,14 @@ export function playPressed(): void {
 export function pausePressed(): void {
   lastPause = ++presses;
   pauseUnnamed = false;
+  heldByItself = false;
+}
+
+/** The player paused the loaded book without a press and plays it on by itself (a Cast session
+ * that begins hands it to the receiver): the pause holds no start paused, and the play that
+ * follows ends none, also one asked for in between. */
+export function pausedByItself(): void {
+  heldByItself = true;
 }
 
 /** The loaded book plays on without a press (the sleep timer's shake): the pause it ends holds
@@ -86,8 +97,12 @@ export function pauseReported(): void {
 }
 
 /** Such an engine plays again. After a pause it reported since the last start it may be a call
- * ending, so it is no press; any other is the listener's. */
+ * ending, so it is no press, nor is a play the player goes on with (`pausedByItself`); any other
+ * is the listener's. */
 export function playReported(): void {
+  const byItself = heldByItself;
+  heldByItself = false;
+  if (byItself) return;
   if (pauseUnnamed && lastPause > lastStart) playedOnByItself();
   else playPressed();
 }

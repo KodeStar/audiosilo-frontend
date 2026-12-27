@@ -99,6 +99,7 @@ import {
   onPlayPressed,
   overtaken,
   pausedAfter,
+  pausedByItself,
   pausePressed,
   pauseReported,
   playedAfter,
@@ -983,10 +984,12 @@ async function pressDuringStart(
   svc: PlaybackService,
   start: StartOnItsWay,
   askedAt: number | undefined,
+  /** The listener's press, not yet told of (`toggle`). */
+  pressed: boolean,
 ) {
   start.play = !(start.play && wantsPlayback);
   if (start.play) {
-    playPressed();
+    if (pressed) playPressed();
     beginPlaybackAttempt(askedAt);
     const { snapshot } = usePlayer.getState();
     usePlayer.setState({ snapshot: { ...snapshot, state: 'loading' } });
@@ -4441,10 +4444,11 @@ function playAskedFromOutside() {
   if (wantsPlayback) return;
   const { snapshot, nowPlaying, loadingBook } = usePlayer.getState();
   // A press on the loaded book (one whose place could not be looked up has nothing to play).
-  if (nowPlaying && !loadingBook && !(leftBook?.lookupFailed ?? resumeLookupFailed)) {
-    playPressed();
-  }
-  if (startsInFlight > 0 || resumeLookupFailed || loadedFaulted()) return;
+  const pressed = !!nowPlaying && !loadingBook && !(leftBook?.lookupFailed ?? resumeLookupFailed);
+  if (pressed) playPressed();
+  // That press ended a start still looking its book up; one whose load is on its way stands.
+  const startStands = startsInFlight > 0 && (!pressed || startOnItsWay !== null);
+  if (startStands || resumeLookupFailed || loadedFaulted()) return;
   if (!nowPlaying || loadingBook || snapshot.state !== 'error') return;
   beginPlaybackAttempt();
   outsidePlay = {
@@ -4748,6 +4752,11 @@ function ensureService(): Promise<PlaybackService> {
  * report that they play or stopped. */
 const tellsPresses = (svc: PlaybackService): boolean => Platform.OS !== 'ios' && !svc.isCasting?.();
 
+/** Whether the loaded book is on its way to a Cast receiver (a session begins): the route switch
+ * pauses it here and plays it on there by itself. It names no book until it landed. */
+const handingToReceiver = (svc: PlaybackService): boolean =>
+  !!svc.isCasting?.() && svc.reportedBook?.() === null;
+
 async function createService(): Promise<PlaybackService> {
   const svc = createPlaybackService();
   await svc.setup();
@@ -4968,6 +4977,11 @@ async function createService(): Promise<PlaybackService> {
     if (snapshot.position !== prev.position || snapshot.trackIndex !== prev.trackIndex)
       lastPlaceAt = Date.now();
     observeSeek(np, snapshot, prev);
+    const plays = isPlayingState(snapshot.state) && !isPlayingState(prev.state);
+    // Told while the snapshot still shows the book paused: it has back what a start on its way
+    // took (`takeBackLoaded`), its pick-up check too, before this play reads it below. Not while a
+    // load holds the store: that is the book it replaces.
+    if (plays && np && !loadingBook && !wantsPlayback && !tellsPresses(svc)) playReported();
     usePlayer.setState({ snapshot });
     // Before any cut or save that this same report drives.
     const lateLanding = landTabPlaceLate(prev);
@@ -4993,14 +5007,12 @@ async function createService(): Promise<PlaybackService> {
     }
     // Listening spans use the STRICT reading (see `isPlayingState`): a span must cover
     // audio the listener actually heard, so a buffer is not the start of one.
-    if (isPlayingState(snapshot.state) && !isPlayingState(prev.state)) {
+    if (plays) {
       // Native engines have no separate OS play signal yet. Keep their pickup and offer
       // checks tied to a new play after a pause. Only the web arbitrates between tabs.
       // Nor does a Cast receiver's (a TV remote, the Google Home app): on the web a play it
       // begins by itself is asked for now, as it is on native.
       const castPlay = Platform.OS === 'web' && !wantsPlayback && !!svc.isCasting?.();
-      // Not while a load holds the store: that is the book it replaces.
-      if (np && !loadingBook && !wantsPlayback && !tellsPresses(svc)) playReported();
       if ((Platform.OS !== 'web' && !wantsPlayback) || castPlay) playAskedAt = Date.now();
       // An OS play begins in the engine, before the store can move to the shared place.
       const behind = playIntent === 'remote' || castPlay ? otherTabPlayed : null;
@@ -5098,7 +5110,8 @@ async function createService(): Promise<PlaybackService> {
         // Paused from outside the app (a press here ended the intent already), where the engine
         // says it was asked to: Android's focus lost for a moment only holds its play back.
         if (np && snapshot.state === 'paused' && wantsPlayback && !partialEnd) {
-          if (!tellsPresses(svc)) pauseReported();
+          if (handingToReceiver(svc)) pausedByItself();
+          else if (!tellsPresses(svc)) pauseReported();
           else if (pausedSince) pausePressed();
         }
         clearPlaybackIntent();
@@ -5793,7 +5806,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     const svc = await ensureService();
     const start = pressableStart();
     if (start) {
-      await pressDuringStart(svc, start, askedAt);
+      await pressDuringStart(svc, start, askedAt, pressedAt === undefined);
       return;
     }
     // persist + save-loop start/stop are handled by the engine state transition.
@@ -5887,8 +5900,10 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // progress) rather than reloading at a stale 0 - this is the recovery for the
     // fail-safe in playBook.
     if (resumeLookupFailed && lastPlayRequest) {
+      // `resumeLookupFailed` stands until the start leaves the book (`switchBook`): it goes into
+      // `leftBook`, so a play pressed again while this one still asks looks the place up again,
+      // never reloading the book at the 0 it shows.
       const { connectionId, libraryId, book, chapterData } = lastPlayRequest;
-      resumeLookupFailed = false;
       // Like the reload below, never rejects (its callers are presses): a start that fails
       // shows where the book is, in its error state.
       await get()
@@ -7193,6 +7208,12 @@ async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<bool
     settle();
     return false;
   }
+  // Another start asked for, or a play from outside the app, since: that one has the player, and
+  // its failing must not leave this spinner.
+  if (overtaken(press)) {
+    settle();
+    return true;
+  }
   // It answered: reachable, so the start streams the rest (`playBook`'s `offlineShort`).
   noteSuccess(np.connectionId);
   // By the file, not a book position: a file the server has not measured yet (duration 0)
@@ -7213,6 +7234,8 @@ async function playOnNow(evenMarkedDown: boolean, askedAt: number): Promise<bool
       press,
     )
     .catch((err: unknown) => console.warn('[player] could not play on past the download', err));
+  // Ended by such a press before it loaded.
+  if (usePlayer.getState().nowPlaying === np && !wantsPlayback) settle();
   return true;
 }
 
