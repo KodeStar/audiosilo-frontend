@@ -1,5 +1,6 @@
 import { act, render, screen } from '@testing-library/react-native';
 
+import { usePlayerSheets } from '@/components/player/player-sheets';
 import { dismissToast, toast } from '@/components/ui/toast';
 import { setFontScale } from '@/testing/font-scale';
 
@@ -18,7 +19,10 @@ jest.mock('@/playback/store', () => ({ usePlayer: () => true }));
 let id = 0;
 beforeEach(() => useShellMetrics.setState({ edges: { bar: 83 }, playerHeader: undefined }));
 afterEach(async () => {
-  await act(async () => dismissToast(id));
+  await act(async () => {
+    dismissToast(id);
+    usePlayerSheets.getState().close();
+  });
   await setFontScale(1);
 });
 
@@ -42,6 +46,12 @@ async function placeOf(segments: string[], fontScale: number) {
 // player covered the play button.
 it('puts a toast below the player header under large text', async () => {
   expect(await placeOf(PLAYER, 2)).toEqual({ top: 130, bottom: undefined });
+});
+
+// Below the header it covered the sheet's title row, its Close included.
+it('keeps it at the bottom while a sheet of the player is open', async () => {
+  usePlayerSheets.getState().openSheet('chapters');
+  expect(await placeOf(PLAYER, 2)).toEqual({ top: undefined, bottom: 50 });
 });
 
 it('keeps it at the bottom of the player at the default text size', async () => {

@@ -7402,9 +7402,10 @@ under their empty state).
   tablet/desktop with nothing loaded and over a root modal: just above the home indicator). Over a
   phone's full player under large text they sit below its header instead (`toastTopOffset`, the
   header's bottom edge published by `PlayerView`, `setPlayerHeader`): there the toast and the
-  controls both grow, and one at the bottom covered the play button (fe#724). The web mini
-  player sits on its tab bar through a `100%` bottom offset, no measured height. The accessory renders
-  nothing on tablet/desktop (iOS mounts both placements behind the hidden bar).
+  controls both grow, and one at the bottom covered the play button (fe#724). Not while one of the
+  player's sheets is open (`usePlayerSheets`): there it covered the sheet's title row and Close.
+  The web mini player sits on its tab bar through a `100%` bottom offset, no measured height. The
+  accessory renders nothing on tablet/desktop (iOS mounts both placements behind the hidden bar).
 - **The device's online signal** (`src/lib/device-online.ts`): `useDeviceOnline()` / `watchDeviceOnline()`
   say whether the device has a network at all, never whether the internet answers: the browser's
   `navigator.onLine` on the web (read at start, then on its `online`/`offline` events), expo-network's `isConnected` on native

@@ -1,6 +1,6 @@
 import { ToastHost } from '@/components/ui/toast';
 import { useRootInsets } from '@/components/ui/overlay';
-import { usePlayerOnTop } from '@/components/player/player-sheets';
+import { usePlayerOnTop, usePlayerSheets } from '@/components/player/player-sheets';
 import { useLayout } from '@/lib/layout';
 import { useLargeText } from '@/lib/text-scale';
 import { usePlayer } from '@/playback/store';
@@ -14,7 +14,8 @@ import { toastBottomOffset, toastTopOffset } from './toast-offset';
  * over the full-screen player), lifted clear of whatever chrome is at the bottom: the
  * top edge the shell measured (`useShellMetrics`: the phone tab bar and mini player, or
  * the docked player bar), through `toastBottomOffset`. Over a phone's full player under
- * large text it sits below the player's header instead (`toastTopOffset`).
+ * large text it sits below the player's header instead (`toastTopOffset`), unless one of the
+ * player's sheets is open: up there it would cover the sheet's title row and its Close.
  */
 export function ShellToastHost() {
   const phone = useLayout() === 'phone';
@@ -30,11 +31,12 @@ export function ShellToastHost() {
   });
   const largeText = useLargeText();
   const playerOnTop = usePlayerOnTop();
+  const sheetOpen = usePlayerSheets((s) => s.open !== null);
   const playerHeader = useShellMetrics((s) => s.playerHeader);
   const top = toastTopOffset({
     phone,
     largeText,
-    playerHeader: playerOnTop ? playerHeader : undefined,
+    playerHeader: playerOnTop && !sheetOpen ? playerHeader : undefined,
   });
   return <ToastHost bottomInset={bottom} topInset={top} />;
 }
