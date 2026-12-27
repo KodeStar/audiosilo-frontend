@@ -663,6 +663,22 @@ describe('two starts, the first one slow', () => {
     expect(store().snapshot.state).toBe('playing');
   });
 
+  // An Up next entry from before its book moved: the server answers with the loaded book.
+  it.each(['playing', 'paused'] as const)(
+    'Q, then the loaded book (%s) by an old path: it stays',
+    async (state) => {
+      await loadP(state);
+      const q = await startQ('place');
+      mockItem.mockResolvedValueOnce(book('P'));
+      await expect(startBookInPlace(at('P/part 1'))).resolves.toBe(true);
+      q.answer();
+      await expect(q.start).resolves.toBe(false);
+      expect(loaded()).toBe('P');
+      expect(store().snapshot.state).toBe('playing');
+      expect(mockSvc.load).not.toHaveBeenCalled();
+    },
+  );
+
   it('says nothing of the first one when it fails after the second', async () => {
     await loadP();
     const q = await startQ('item');

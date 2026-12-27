@@ -7,7 +7,13 @@ import { contentKeyOf } from '@/lib/content-key';
 import type { BookPlace } from '@/lib/paths';
 import { isDeviceOnline, waitForDeviceOnline } from '@/lib/device-online';
 import { type BookSource, bookSourceOf, fetchBookSource } from '@/playback/book-source';
-import { overtaken, pausedAfter, startPressed, type StartPress } from '@/playback/latest-press';
+import {
+  overtaken,
+  pausedAfter,
+  playPressed,
+  startPressed,
+  type StartPress,
+} from '@/playback/latest-press';
 import { bookPlayPressed, newerTabPlay } from '@/playback/playing-claim';
 import { readPlaceEarly } from '@/playback/progress-sync';
 import {
@@ -215,7 +221,11 @@ async function playsOnLoaded(
   const state = player.snapshot.state;
   if (state === 'ended' || state === 'error') return false;
   // Paused since it was asked for: it stays so.
-  if (!selectIsTransportLive(player) && !pausedAfter(press)) await player.toggle(askedAt);
+  const plays = !selectIsTransportLive(player) && !pausedAfter(press);
+  // The loaded book is what was asked for last: an earlier start already looking its place up in
+  // the store ends (told here, as `toggle` with a date tells of none).
+  playPressed();
+  if (plays) await player.toggle(askedAt);
   dropStartedBook(target.connectionId, target.libraryId, book.rel_path, target.path);
   return true;
 }

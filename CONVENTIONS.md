@@ -3147,7 +3147,7 @@ media GETs only.
   since** (`pausedAfter`) wins too: the book loads paused, as one pressed off while it loads
   (`pressDuringStart`), and an episode still to fetch is not fetched. Counted: the store's
   `toggle` and `retry`, a play of the loaded book while it plays already (a chapter row, the
-  car, a story: `playPressed`), Android's `onPlayAsked`, the web's Media Session, and on iOS and
+  car, a story, an Up next entry whose old path is the loaded book: `playPressed`), Android's `onPlayAsked`, the web's Media Session, and on iOS and
   a Cast receiver, which never say who asked, a `playing` the store did not ask for. Not
   counted: Android's focus back after a moment (its engine never stopped wanting to play), an
   iOS or Cast play after a pause reported since the start (it can be a call ending), the sleep
