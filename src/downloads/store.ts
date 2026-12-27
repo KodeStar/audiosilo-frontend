@@ -97,6 +97,7 @@ import {
   type DownloadOrigin,
   type DownloadOutcome,
   type DownloadStatus,
+  inProgress,
   isPlannedAhead,
   makesWay,
   type StorageEstimate,
@@ -620,8 +621,10 @@ function queueBook(
         ? isPlannedAhead(existing.origin)
         : origin === 'auto' && existing.origin === 'keep-ahead' && existing.status === 'queued';
     if (taken && !away[key]) {
-      if (origin === 'auto') goesNext(key);
-      patchEntry(key, { origin });
+      patchEntry(
+        key,
+        origin === 'auto' ? { origin, manifest: goesNext(key, existing) } : { origin },
+      );
       void persist();
     }
     return done('exists'); // queued/downloading/done
@@ -699,14 +702,13 @@ function begin(
 }
 
 /** Move the waiting `key` to the front of the queue, as a book started now joins it
- * (`enqueue`); its entry says since when, which the Downloads page orders by. */
-function goesNext(key: string) {
+ * (`enqueue`). Returns its manifest, saved now: the Downloads page orders by that. */
+function goesNext(key: string, { manifest }: DownloadEntry): DownloadManifest {
   const idx = queue.indexOf(key);
-  const entry = useDownloads.getState().entries[key];
-  if (idx < 0 || !entry) return;
+  if (idx < 0) return manifest;
   queue.splice(idx, 1);
   queue.unshift(key);
-  patchEntry(key, { manifest: { ...entry.manifest, savedAt: new Date().toISOString() } });
+  return { ...manifest, savedAt: new Date().toISOString() };
 }
 
 /** Put a book's entry in the registry as `queued` (saved at once): its manifest from `book`
@@ -1655,10 +1657,6 @@ export function followStoredRegistry(raw: string | null): void {
   }
   followStored(parsed);
 }
-
-/** Whether a download is on its way (waiting its turn or its server, or transferring). */
-const inProgress = (e: DownloadEntry | undefined): e is DownloadEntry =>
-  e?.status === 'queued' || e?.status === 'downloading';
 
 /** `record` without `keys` (the same object when it holds none of them). */
 function without<T>(record: Record<string, T>, keys: readonly string[]): Record<string, T> {

@@ -58,6 +58,10 @@ export type DownloadFailure = {
  * `auto` like the listener's own (it is the book they chose to play). */
 export type DownloadOrigin = 'listener' | 'auto' | 'keep-ahead' | 'episodes';
 
+/** Whether a download is on its way (waiting its turn or its server, or transferring). */
+export const inProgress = (e: DownloadEntry | undefined): e is DownloadEntry =>
+  e?.status === 'queued' || e?.status === 'downloading';
+
 /** Whether a download is one the app planned ahead of any listening (the next books, the
  * latest episodes) rather than one somebody asked for or started: it makes way for the book
  * being started, and one cut short is dropped and planned again, never left to retry. */
