@@ -206,7 +206,8 @@ export async function runLatestEpisodes(active = () => true): Promise<void> {
   const people = peopleSignature();
   // Until the registry and the people on this device have been read, everything looks
   // missing, or everyone's: wait for them.
-  if (!supported || !hydrated || !useProfiles.getState().hydrated) return publish('idle');
+  if (!hydrated || !useProfiles.getState().hydrated) return publish('unknown');
+  if (!supported) return publish('idle');
   if (activeProfile()?.kids) return publish('idle');
   const settings = settingsSignature();
   const current = () =>
@@ -215,10 +216,17 @@ export async function runLatestEpisodes(active = () => true): Promise<void> {
   if (!current()) return;
   if (network === 'never') return publish('never');
   try {
+    let unread = false;
     const answers = await Promise.all(
-      profileConnectionIds().map((cid) => readFollowed(cid).catch(() => null)),
+      profileConnectionIds().map((cid) =>
+        readFollowed(cid).catch(() => {
+          unread = true;
+          return null;
+        }),
+      ),
     );
     const read = answers.filter((a): a is Followed => a !== null);
+    unread ||= read.some((r) => r.shows.some((s) => s.episodes === null));
     const placeAtStart = await placesIn(read);
     const shows = latestByShow(
       read.flatMap((r) => r.shows),
@@ -232,7 +240,8 @@ export async function runLatestEpisodes(active = () => true): Promise<void> {
       window: latestWindow(shows, placeAtStart),
       origin: 'episodes',
       current,
-      publish,
+      // Nothing to keep is only true of lists that were read.
+      publish: (status) => publish(status === 'idle' && unread ? 'unknown' : status),
     });
     if (!plan) return;
     // The starts can take long (each reads its item from its server), and one of
@@ -256,7 +265,7 @@ export async function runLatestEpisodes(active = () => true): Promise<void> {
       await useDownloads.getState().prune(e.connectionId, e.libraryId, e.path);
     }
   } catch {
-    if (current()) publish('idle');
+    if (current()) publish('unknown');
   }
 }
 

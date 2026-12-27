@@ -182,7 +182,8 @@ export async function runKeepAhead(active = () => true): Promise<void> {
 
   if (count === 0) return publish('off');
   // Until the registry has loaded, everything looks missing: wait for it.
-  if (!downloads.supported || !downloads.hydrated) return publish('idle');
+  if (!downloads.hydrated) return publish('unknown');
+  if (!downloads.supported) return publish('idle');
   const bookAtStart = currentSignature();
   const settingsAtStart = settingsSignature();
   const currentPlan = () =>
@@ -234,7 +235,7 @@ export async function runKeepAhead(active = () => true): Promise<void> {
       publish,
     });
   } catch {
-    if (currentPlan()) publish('idle');
+    if (currentPlan()) publish('unknown');
   }
 }
 

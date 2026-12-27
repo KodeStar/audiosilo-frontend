@@ -6882,6 +6882,10 @@ are asked, at most 10,000 rows.
   A book change schedules a plan for the new book. A setting or the network that changes also says
   at once what the books planned last mean now (`restateKeepAhead`, no reads, starts nothing): the
   plan it asks for can be held for the network, and the page went on saying "downloading" (fe#468).
+  Both planners plan on `onNetworkChange`, which speaks only when the type, the connection or
+  whether it reaches the internet changed: Android reports the same network again about every 3 s, and each
+  report put the 4 s settle off again, for up to 40 s after launch (fe#721). Until a plan has read
+  what there is to keep, the status is `unknown` and its line says nothing.
 - **Keep the latest episodes** (`keepEpisodes`: Off / 1 / 3 / 5 per show, per device, default Off,
   fe#279; the rules card and Settings, only under `useDownloadsOffered`). Each followed show's newest
   N episodes that are ON their server are kept here; the app never asks a server to fetch one for it

@@ -116,6 +116,7 @@ export function AutoDownloadHint({ mode }: { mode: AutoDownloadMode }) {
 
 const STATUS_KEY = {
   off: null,
+  unknown: null,
   idle: 'downloads.rules.keepAheadStatus.idle',
   never: 'downloads.rules.keepAheadStatus.never',
   working: 'downloads.rules.keepAheadStatus.working',
@@ -153,7 +154,9 @@ export function KeepEpisodesStatusLine() {
   return <PlanStatusLine status={status} count={count} keys={EPISODES_STATUS_KEY} />;
 }
 
-/** A planner's status in words. `never` wins over a stale plan: automatic downloads are off. */
+/** A planner's status in words, or nothing while it is not known. `never` wins over a stale
+ * plan: automatic downloads are off. A planner still saying `off` or `never` once the settings
+ * don't has yet to plan. */
 function PlanStatusLine({
   status,
   count,
@@ -166,7 +169,13 @@ function PlanStatusLine({
   const { t } = useTranslation();
   const mode = useSettings((s) => s.autoDownloadNext);
   const shown: KeepAheadStatus =
-    count === 0 ? 'off' : mode === 'never' ? 'never' : status === 'off' ? 'idle' : status;
+    count === 0
+      ? 'off'
+      : mode === 'never'
+        ? 'never'
+        : status === 'off' || status === 'never'
+          ? 'unknown'
+          : status;
   const key = keys[shown];
   if (!key) return null;
   return (
