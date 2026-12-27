@@ -201,7 +201,7 @@ describe('useBookReadalong', () => {
       const book = bookWith(9.5);
       const { result } = await renderHook(() => useBookReadalong(REF, book, true), { wrapper });
       const unloaded = result.current.map;
-      const load = (path: string, first: number) =>
+      const load = (path: string, first: number, known = true) =>
         act(() =>
           playerStoreMock().usePlayer.setState({
             nowPlaying: {
@@ -211,7 +211,7 @@ describe('useBookReadalong', () => {
                 chapters: [],
                 total: first + 10,
                 offsets: [0, first],
-                tracks: [first, 10].map((duration, i) => ({
+                tracks: [known ? first : undefined, 10].map((duration, i) => ({
                   id: `1:${path}/${i + 1}.mp3`,
                   duration,
                 })),
@@ -227,6 +227,10 @@ describe('useBookReadalong', () => {
       expect(result.current.map).toBe(unloaded);
       // Loaded before its files were measured again: the lengths it plays on.
       await load(REF.path, 10);
+      expect(spans(result)).toEqual([SPAN, IN_SECOND]);
+      // The first file's length unknown to it: both files start at 0, where the sentences of
+      // the second would mix with those of the first. The map as it is.
+      await load(REF.path, 0, false);
       expect(spans(result)).toEqual([SPAN, IN_SECOND]);
     });
   });

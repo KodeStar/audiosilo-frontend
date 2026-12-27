@@ -1801,7 +1801,8 @@ reader follows the narration in the book with it.
   are matched by path. The book's side is
   `useBookAudio`: the player's queue while the book is loaded (the place followed is on its
   starts), else the item's `files`. The map as it is when every start is within 0.05 s, it has
-  no lengths, or its files are not the book's. Shifted once per map and audio (a `WeakMap`),
+  no lengths, its files are not the book's (a Cast queue or a download short of the last), or two
+  of the book's files share a start (a length unknown). Shifted once per map and audio (a `WeakMap`),
   before the map leaves `useBookReadalong`, so the Text tab, Follow narration and a tapped
   sentence agree, and the reader document knows nothing of it. Whatever else reads a map's times
   goes through it too ("Listen from where you read").

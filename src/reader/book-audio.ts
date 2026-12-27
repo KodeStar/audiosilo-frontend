@@ -3,7 +3,13 @@ import { useMemo } from 'react';
 import type { Book } from '@/api/types';
 import { contentKey } from '@/lib/content-key';
 import { fileName } from '@/lib/paths';
-import { type BookQueue, fileOf, filesInOrder, fileStartsOf } from '@/playback/book-queue';
+import {
+  type BookQueue,
+  fileOf,
+  filesInOrder,
+  fileStartsOf,
+  hasTiedFiles,
+} from '@/playback/book-queue';
 import { selectBookKey, usePlayer } from '@/playback/store';
 
 /** One audio file of a book on its whole-book timeline (seconds): where it starts, and its
@@ -15,9 +21,10 @@ type AudioFile = { path: string; start: number; duration: number };
 export type BookAudio = { files: AudioFile[]; key: string };
 
 /** `files` by their library-relative paths. Null for one file or none: with nothing before
- * it, it starts at 0 whatever its length. */
+ * it, it starts at 0 whatever its length. Null too where files share a start (one of unknown
+ * length before the last): whole-book seconds don't say which of them a sentence is in. */
 function bookAudio(bookPath: string, files: AudioFile[]): BookAudio | null {
-  if (files.length < 2) return null;
+  if (files.length < 2 || hasTiedFiles(files.map((f) => f.start))) return null;
   const named = files.map((f) => ({ ...f, path: fileName(f.path, bookPath) }));
   return { files: named, key: JSON.stringify(named) };
 }
@@ -48,8 +55,8 @@ function audioOfQueue(bookPath: string, libraryId: number, queue: BookQueue): Bo
  * The audio files of the book `ref` on the timeline its narration is played on: the player's
  * queue while the book is loaded (the place followed and a tap's seek are on its starts,
  * which can be older than the server's answer, or a download's), else the files `book` (its
- * item) lists. Null for a book of one file, when neither names any, or while not `wanted`
- * (there is no map to place).
+ * item) lists. Null when they place nothing (`bookAudio`), when neither names any, or while
+ * not `wanted` (there is no map to place).
  */
 export function useBookAudio(
   ref: { connectionId: string; libraryId: number; path: string },
