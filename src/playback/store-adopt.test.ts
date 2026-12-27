@@ -1375,7 +1375,7 @@ describe('adoptLoaded', () => {
         await usePlayer.getState().pause();
       });
 
-      it('a Pause on the media controls while it asks ends it, and Play asks again', async () => {
+      it("a Pause on the web's media controls while it asks ends it, and Play asks again", async () => {
         const told = jest.fn();
         const stopTelling = onPartialDownloadEnd(told);
         await atPartialEnd();
@@ -1387,7 +1387,10 @@ describe('adoptLoaded', () => {
         expect(remotePlay!()).toBe(true);
         await flushMicrotasks();
         expect(state()).toBe('loading');
+        const os = Platform.OS;
+        Platform.OS = 'web';
         pauseAsked!();
+        Platform.OS = os;
         expect(state()).toBe('paused');
         for (const answer of answers) answer(withB3);
         await flushMicrotasks();
@@ -1399,6 +1402,34 @@ describe('adoptLoaded', () => {
         await flushMicrotasks();
         expect((mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3))).toEqual([[2, 0]]);
         expect(told).toHaveBeenCalledTimes(1);
+        stopTelling();
+        await usePlayer.getState().pause();
+      });
+
+      // Android tells of the app's own pause a moment late: a Play pressed meanwhile stands.
+      it.each(['android', 'ios'] as const)('a pause %s tells of late ends no Play', async (on) => {
+        const os = Platform.OS;
+        const stopTelling = onPartialDownloadEnd(jest.fn());
+        await atPartialEnd();
+        let answer!: (c: ChaptersResponse) => void;
+        mockFetchQuery.mockImplementation(
+          () => new Promise<ChaptersResponse>((resolve) => (answer = resolve)),
+        );
+        Platform.OS = on;
+        try {
+          const played = usePlayer.getState().toggle();
+          await flushMicrotasks();
+          pauseAsked!();
+          expect(usePlayer.getState().snapshot.state).toBe('loading');
+          serverAnswers(withB3);
+          answer(withB3);
+          await played;
+          expect((mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3))).toEqual([
+            [2, 0],
+          ]);
+        } finally {
+          Platform.OS = os;
+        }
         stopTelling();
         await usePlayer.getState().pause();
       });

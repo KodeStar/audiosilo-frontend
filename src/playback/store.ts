@@ -5392,8 +5392,10 @@ async function createService(): Promise<PlaybackService> {
     if (playIntent === 'remote') playIntent = null;
     pauseFenceUntil = 0;
     // A play-on past a partial download still asking its server has nothing in the engine to
-    // pause: ended here, or it would play over this pause once answered.
-    if (playingOn?.asking && standsAtPartialEnd()) {
+    // pause: ended here, or it would play over this pause once answered. The web's media controls
+    // only: Android tells of the app's own pause too, a moment late, and a Play pressed since
+    // would be ended by it.
+    if (Platform.OS === 'web' && playingOn?.asking && standsAtPartialEnd()) {
       pausePressed();
       stopPlayOnThroughStall();
       showStartPaused();
