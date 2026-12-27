@@ -6724,8 +6724,10 @@ are asked, at most 10,000 rows.
   N episodes that are ON their server are kept here; the app never asks a server to fetch one for it
   (the store's `download` refuses an absent episode for the origin `episodes`, and streaming an absent
   file starts a fetch). A queued one can wait for long, so `latestMayRun` asks again as its turn
-  comes: the setting, the network rule and the item (one that can't be read counts as absent). A no
-  drops it unmarked, and it is planned again once it may go. The pure rules are
+  comes: the setting, the network rule and the item (one that can't be read counts as absent),
+  always read afresh for one that waited behind another; one that starts as it is queued goes on
+  the item its planner just read. A no drops it unmarked, and it is planned again once it may go.
+  A 404 or 503 from its stream asks once more, for a file that went in between. The pure rules are
   `latest-episodes.ts` (which episodes, `latestWindow`; what goes, `outdated`) around the books'
   `planKeepAhead`; `latest-episodes-controller.ts` reads and acts through `plan-runner.ts`, so the
   network rule, the reserve, the decline mark and "a failure is never retried" are the books' own.

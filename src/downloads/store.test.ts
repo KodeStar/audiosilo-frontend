@@ -3040,6 +3040,84 @@ describe('podcast episodes', () => {
       expect(isDeclined('c1', 2, 'Show/Monday.mp3')).toBe(false);
     });
 
+    // A queue of two, by the real cache's rule: an item read less than `staleTime` ago is
+    // not asked for again.
+    describe('with its item read a moment ago', () => {
+      const tuesdayKey = downloadKey('c1', 2, 'Show/Tuesday.mp3');
+      const tuesday = () => useDownloads.getState().entries[tuesdayKey];
+      const onServer = { 'Show/Monday.mp3': true, 'Show/Tuesday.mp3': true };
+      const episode = (path: keyof typeof onServer) =>
+        episodeBook(onServer[path], { rel_path: path });
+      const askBoth = async () => {
+        for (const path of ['Show/Monday.mp3', 'Show/Tuesday.mp3'] as const) {
+          const files = [{ ...chapters.files[0], rel_path: path }];
+          await useDownloads
+            .getState()
+            .download('c1', 2, episode(path), { ...chapters, files }, 'episodes');
+        }
+      };
+      const streamed = () =>
+        mockEngine.downloadFile.mock.calls
+          .map((c: unknown[]) => String(c[4]))
+          .filter((url: string) => url.startsWith('stream:'));
+      let asked: string[];
+      beforeEach(() => {
+        onServer['Show/Monday.mp3'] = onServer['Show/Tuesday.mp3'] = true;
+        asked = [];
+        const cached = {
+          'Show/Monday.mp3': episodeBook(true),
+          'Show/Tuesday.mp3': episodeBook(true),
+        };
+        mockFetchQuery.mockImplementation(async (o) => {
+          const path = o.queryKey[3] as keyof typeof onServer;
+          if ((o as { staleTime?: number }).staleTime) return cached[path];
+          asked.push(path);
+          return episode(path);
+        });
+      });
+
+      it('asks the server again at the turn of one that waited, and only for that one', async () => {
+        let land!: () => void;
+        mockEngine.downloadFile.mockImplementationOnce(async () => 'cover');
+        mockEngine.downloadFile.mockImplementationOnce(
+          () => new Promise((r) => (land = () => r('local:monday'))),
+        );
+        await askBoth();
+        await settle();
+        // Started as it was queued, on the item its planner just read.
+        expect(entry()?.status).toBe('downloading');
+        expect(asked).toEqual([]);
+        // The file of the one behind it goes meanwhile.
+        onServer['Show/Tuesday.mp3'] = false;
+        land();
+        await settle();
+        expect(entry()?.status).toBe('downloaded');
+        expect(asked).toEqual(['Show/Tuesday.mp3']);
+        expect(tuesday()).toBeUndefined();
+        expect(streamed()).toEqual(['stream:2:Show/Monday.mp3']);
+      });
+
+      it.each<[number, boolean]>([
+        [503, false],
+        [404, false],
+        [503, true],
+        [500, false],
+      ])('ends one whose stream answers %i (still listed: %s)', async (status, listed) => {
+        mockEngine.downloadFile.mockImplementation(async (...a: unknown[]) => {
+          if (a[4] !== 'stream:2:Show/Monday.mp3') return 'local';
+          onServer['Show/Monday.mp3'] = listed;
+          throw new Error(`Download failed (${status})`);
+        });
+        await askBoth();
+        await settle();
+        // Gone: dropped, unmarked. Any other failure stays one.
+        if (status !== 500 && !listed) expect(entry()).toBeUndefined();
+        else expect(entry()).toMatchObject({ status: 'error', failure: { status } });
+        expect(isDeclined('c1', 2, 'Show/Monday.mp3')).toBe(false);
+        expect(tuesday()?.status).toBe('downloaded');
+      });
+    });
+
     it('leaves one the listener asked for while it was being checked', async () => {
       let answer!: (book: Book) => void;
       mockFetchQuery.mockImplementation(() => new Promise((r) => (answer = r as typeof answer)));

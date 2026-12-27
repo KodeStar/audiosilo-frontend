@@ -2375,9 +2375,10 @@ async function runQueue() {
     // Taken off before it runs: the same book queued again while it runs (a cancel, then
     // Download) waits its own turn instead of being taken off with it.
     let key: string | undefined;
-    while ((key = takeNext()) !== undefined) {
+    // The first one starts as it is queued; those after it waited for their turn.
+    for (let waited = false; (key = takeNext()) !== undefined; waited = true) {
       const entry = useDownloads.getState().entries[key];
-      if (entry && entry.status !== 'downloaded') await runOne(key);
+      if (entry && entry.status !== 'downloaded') await runOne(key, waited);
     }
   } finally {
     running = false;
@@ -2408,19 +2409,28 @@ async function keepCachedServerPlace(
  * of them in the queue: meanwhile the setting can be turned off or the device leave Wi-Fi, and
  * its server drop the file (it keeps its own newest ones). Streaming it then would have the
  * server fetch it again, which only a listener may ask for, so one whose item can't be read
- * now is not fetched either.
+ * now is not fetched either. The item is the server's answer now, at most `itemAge` ms old.
  */
-async function latestMayRun(api: ApiClient, { connectionId, libraryId, path }: BookRef) {
+async function latestMayRun(
+  api: ApiClient,
+  { connectionId, libraryId, path }: BookRef,
+  itemAge: number,
+) {
   const { keepEpisodes, autoDownloadNext } = useSettings.getState();
   if (keepEpisodes === 0 || !(await canAutoDownload(autoDownloadNext))) return false;
   const item = await fetchFailFast({
     ...itemQuery(connectionId, api, libraryId, path),
-    staleTime: 30_000,
+    staleTime: itemAge,
   }).catch(() => null);
   return !!item && !isAbsentEpisode(item);
 }
 
-async function runOne(key: string) {
+/** How old the item may be for a latest episode that starts as it is queued: its planner read
+ * it a moment ago (`startOne`), so it is not read twice in a row. */
+const JUST_READ_MS = 5_000;
+
+/** Run the download of `key`; `waited`: it was in the queue behind another. */
+async function runOne(key: string, waited: boolean) {
   const entry = useDownloads.getState().entries[key];
   if (!entry) return;
   // Resolve the download's OWN server client, so two servers' queued downloads never
@@ -2467,17 +2477,20 @@ async function runOne(key: string) {
   const earlier = entry.manifest.files;
   let plan: ReturnType<typeof retryPlan> | null = null;
   const handled = new Set<string>();
+  // Whether the run ends here, as a latest episode that may not be fetched (`latestMayRun`) or
+  // one stopped while that was asked. Dropped unmarked: its planner plans it again once it may.
+  // Only while it is this rule's own (a listener who asks for it meanwhile gets their download).
+  const latestEnds = async (itemAge: number) => {
+    const isLatest = () => useDownloads.getState().entries[key]?.origin === 'episodes';
+    if (!isLatest()) return false;
+    const mayRun = await latestMayRun(api, entry, itemAge);
+    if (!live()) return true;
+    if (mayRun || !isLatest()) return false;
+    void removeEntry(key);
+    return true;
+  };
   try {
-    if (entry.origin === 'episodes') {
-      const mayRun = await latestMayRun(api, entry);
-      if (!live()) return;
-      // Dropped unmarked: its planner plans it again once it may. Still this rule's own (a
-      // listener who asked for it meanwhile gets their download).
-      if (!mayRun && useDownloads.getState().entries[key]?.origin === 'episodes') {
-        void removeEntry(key);
-        return;
-      }
-    }
+    if (await latestEnds(waited ? 0 : JUST_READ_MS)) return;
     const specs = bookFileSpecs(entry.manifest.book, entry.manifest.chapters ?? undefined);
     fileCount = specs.length;
     plan = retryPlan(
@@ -2712,6 +2725,10 @@ async function runOne(key: string) {
       }
       const kept = fileCount > 0 ? Math.min(1, held.length / fileCount) : 0;
       const failure: DownloadFailure = { ...classifyDownloadError(e), kept };
+      // A latest episode whose file went between its check and its stream: dropped like one
+      // found gone at its turn. One its server still lists stays a failure, never retried.
+      const refused = failure.status === 404 || failure.status === 503;
+      if (refused && (await latestEnds(0))) return;
       const cur = useDownloads.getState().entries[key];
       patchEntry(key, {
         status: 'error',
