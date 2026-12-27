@@ -13,15 +13,6 @@ jest.mock('react-native-gesture-handler', () => ({
 jest.mock('@/components/library/book-cover', () => ({ BookCover: () => null }));
 jest.mock('@/theme/theme-provider', () => ({ useTheme: () => ({ scheme: 'light' }) }));
 jest.mock('@/api/hooks', () => ({
-  useChapters: () => ({
-    data: {
-      duration: 101,
-      files: [
-        { rel_path: 'a', duration: 50, seq: 0 },
-        { rel_path: 'b', duration: 51, seq: 1 },
-      ],
-    },
-  }),
   useSavedProgress: () => undefined,
   useBook: (_lib: number, path: string) => ({ data: { title: `Title of ${path}` } }),
   useKnownBook: (_lib: number, path: string) => ({ title: `Title of ${path}` }),
@@ -201,7 +192,7 @@ describe('UpNextPanel', () => {
             {
               kind: 'progress',
               ref: { library_id: 1, path: 'P' },
-              place: { position: 55, duration: 100, file: { path: 'b', pos: 5 } },
+              place: { position: 55, duration: 101 },
             },
             { kind: 'ghost', title: 'Book Three', position: '3', workId: 'w3' },
           ],

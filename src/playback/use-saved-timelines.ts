@@ -12,9 +12,10 @@ type Row = SourcedProgress & PlacedProgress;
 type Timeline = Pick<ChaptersResponse, 'duration' | 'files'>;
 
 /** The timelines of the books whose chapters the query cache has held while a list is on
- * screen, by content key. One whose chapters left the cache keeps its timeline, so a percent
- * never changes back by itself. Replaced, never changed in place (`placedRows`). */
-let known: ReadonlyMap<string, Timeline> = new Map();
+ * screen, by content key, read once for every list. One whose chapters left the cache keeps its
+ * timeline, so a percent never changes back by itself. Replaced, never changed in place
+ * (`placedRows`). Null: to be read (`timelines`). */
+let known: ReadonlyMap<string, Timeline> | null = null;
 const listeners = new Set<() => void>();
 let stop: (() => void) | undefined;
 
@@ -36,30 +37,47 @@ const cached = () =>
       .filter((entry) => entry !== null),
   );
 
+const timelines = () => (known ??= cached());
+
+/** Whether `timeline` is news: chapters read again unchanged are the same objects. */
+function note(key: string, timeline: Timeline): boolean {
+  const had = timelines().get(key);
+  if (had && had.files === timeline.files && had.duration === timeline.duration) return false;
+  known = new Map(timelines()).set(key, timeline);
+  return true;
+}
+
+// Batched as React Query's own hooks are, so a chapters write made while another component
+// renders never updates a list mid-render.
+const tell = notifyManager.batchCalls(() => {
+  for (const listener of listeners) listener();
+});
+
+/** One function for every list and render, so a list whose rows change stays subscribed and
+ * the timelines stand. */
 function subscribe(notify: () => void) {
   listeners.add(notify);
   if (listeners.size === 1) {
-    known = cached();
+    // What was read before any list followed the cache can be older.
+    cached().forEach((timeline, key) => note(key, timeline));
     stop = queryClient.getQueryCache().subscribe((e) => {
       if (e.type !== 'added' && !(e.type === 'updated' && e.action.type === 'success')) return;
       const entry = timelineIn(e.query);
-      if (!entry) return;
-      known = new Map(known).set(...entry);
-      for (const listener of listeners) listener();
+      if (entry && note(...entry)) tell();
     });
   }
   return () => {
     listeners.delete(notify);
     if (listeners.size > 0) return;
     stop?.();
-    known = new Map();
+    known = null;
   };
 }
 
 /** A row's place and length as Home's Now card and the player read them (`savedTimeline`). */
-function onTimeline(row: Row, timelines: ReadonlyMap<string, Timeline>): Row {
+function onTimeline(row: Row, on: ReadonlyMap<string, Timeline>): Row {
   if (row.finished) return row;
-  const timeline = timelines.get(contentKey(row.connectionId, row.library_id, row.path));
+  const timeline = on.get(contentKey(row.connectionId, row.library_id, row.path));
   if (!timeline) return row;
   const { position, total } = savedTimeline(row, timeline);
   return position === row.position && total === row.duration
@@ -67,26 +85,21 @@ function onTimeline(row: Row, timelines: ReadonlyMap<string, Timeline>): Row {
     : { ...row, position, duration: total };
 }
 
-/** `rows` as a store React can follow: read again only when a timeline came in, and the same
+/** `rows` as a snapshot React can follow: read again only when a timeline came in, and the same
  * array (and rows) while nothing in it changed. */
 function placedRows(rows: readonly Row[]) {
   let last: ReadonlyMap<string, Timeline> | null = null;
   let value = rows;
-  return {
-    // Batched as React Query's own hooks are, so a chapters write made while another component
-    // renders never updates this one mid-render.
-    follow: (notify: () => void) => subscribe(notifyManager.batchCalls(notify)),
-    read: () => {
-      const timelines = listeners.size > 0 ? known : cached();
-      if (timelines !== last) {
-        last = timelines;
-        value = replaceEqualDeep(
-          value,
-          rows.map((row) => onTimeline(row, timelines)),
-        );
-      }
-      return value;
-    },
+  return () => {
+    const now = timelines();
+    if (now !== last) {
+      last = now;
+      value = replaceEqualDeep(
+        value,
+        rows.map((row) => onTimeline(row, now)),
+      );
+    }
+    return value;
   };
 }
 
@@ -98,6 +111,6 @@ function placedRows(rows: readonly Row[]) {
  * (`useAllProgressAll`), so they all say the same. A row nothing changed keeps its identity.
  */
 export function useOnSavedTimelines(rows: readonly Row[]): readonly Row[] {
-  const { follow, read } = useMemo(() => placedRows(rows), [rows]);
-  return useSyncExternalStore(follow, read, read);
+  const read = useMemo(() => placedRows(rows), [rows]);
+  return useSyncExternalStore(subscribe, read, read);
 }

@@ -1,7 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { Platform, Pressable, View } from 'react-native';
 
-import { useChapters, useKnownBook } from '@/api/hooks';
+import { useKnownBook } from '@/api/hooks';
 import type { QueueEntry } from '@/api/types';
 import { OfflineState } from '@/components/layout/offline-state';
 import { serverRefusalState } from '@/components/layout/server-refusal-state';
@@ -23,15 +23,14 @@ import { useOpen } from '@/lib/open';
 import { bookTitle } from '@/lib/paths';
 import { percentHeard } from '@/lib/progress-view';
 import { quietly } from '@/lib/quietly';
-import { savedTimeline } from '@/playback/progress-sync';
 import { cn } from '@/lib/utils';
-import { atShownPlace } from '@/playback/shown-place';
 import {
   type NowPlaying,
   selectCurrentChapter,
   selectIsTransportLive,
   usePlayer,
 } from '@/playback/store';
+import { useShownPlayer } from '@/playback/use-shown-player';
 import { useProfileConnections } from '@/stores/profiles';
 import { linesFor, useLargeText } from '@/lib/text-scale';
 import { useConnectionName } from '@/stores/session';
@@ -207,7 +206,7 @@ function EmptyQueue() {
 function NowPlayingCard({ nowPlaying }: { nowPlaying: NowPlaying }) {
   const { t } = useTranslation();
   const themed = useThemeColors();
-  const chapter = usePlayer((s) => selectCurrentChapter(atShownPlace(s)));
+  const chapter = useShownPlayer(selectCurrentChapter);
   const live = usePlayer(selectIsTransportLive);
   const toggle = usePlayer((s) => s.toggle);
   const left = usePlayingTimeLeft();
@@ -370,12 +369,12 @@ function SuggestedBook({
   // Offline, a cached list's copy of the book (its `/item` can't answer).
   const { library_id: libraryId, path } = s.ref;
   const book = useKnownBook(libraryId, path, cid);
-  const chapters = useChapters(libraryId, path, cid, { enabled: false }).data;
   const coverVersion = s.kind === 'progress' ? s.coverVersion : undefined;
   let reason: string;
   if (s.kind === 'progress') {
-    const { position, total } = savedTimeline(s.place, chapters, book?.duration);
-    reason = t('upnext.continueAt', { percent: percentHeard(position, total, false) });
+    const { position, duration } = s.place;
+    const percent = percentHeard(position, duration || book?.duration || 0, false);
+    reason = t('upnext.continueAt', { percent });
   } else {
     reason = s.series
       ? t('upnext.nextInSeries', { series: s.series })

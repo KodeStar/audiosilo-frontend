@@ -76,6 +76,23 @@ describe('useOnSavedTimelines', () => {
     expect(percents(result.current)).toEqual([54]);
   });
 
+  it('keeps it when the list is read again, and tells no list of chapters read again unchanged', async () => {
+    await setChapters('A', chapters(1010));
+    let rows = [row('A')];
+    let renders = 0;
+    const { result, rerender } = await renderHook(() => {
+      renders++;
+      return useOnSavedTimelines(rows);
+    });
+    const before = renders;
+    await setChapters('A', chapters(1010));
+    expect(renders).toBe(before);
+    await act(async () => queryClient.removeQueries({ queryKey: ['chapters'] }));
+    rows = [row('A', 560)];
+    await rerender(undefined);
+    expect(percents(result.current)).toEqual([55]);
+  });
+
   it('counts a place saved in its file on the files, and leaves a finished book alone', async () => {
     const files = [
       { rel_path: 'A/2.mp3', duration: 500, seq: 1 },

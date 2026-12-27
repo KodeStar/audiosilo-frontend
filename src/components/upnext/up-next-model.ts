@@ -294,7 +294,7 @@ export function pickSuggestions({
     out.push({
       kind: 'progress',
       ref: { library_id: p.library_id, path: p.path },
-      place: { position: p.position, duration: p.duration, file: p.file },
+      place: { position: p.position, duration: p.duration },
       coverVersion: p.cover_version,
     });
     seen.add(entryKey(p));
