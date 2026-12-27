@@ -5,6 +5,7 @@ package app.audiosilo.wear.core
 
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.yield
 
 sealed interface AccountChange {
   /** Nobody signed in: sign in. */
@@ -47,11 +48,22 @@ object AccountRules {
    */
   fun keepsDiscard(chosen: Set<String>, unsent: List<String>): Boolean = unsent.all { it in chosen }
 
-  /** Stopping can close one last span. Give it a send on the same tap that asked to leave. */
-  suspend fun awaitSignOut(unsent: StateFlow<Int>, discard: Boolean, flush: suspend () -> Unit) {
-    if (discard || unsent.value == 0) return
-    flush()
-    // A later Sync now or timer can finish the request while the sign-out screen is still open.
-    unsent.first { it == 0 }
+  /**
+   * Stopping can close one last span. Give it a send on the same tap that asked to leave. An event
+   * that lands as the wait ends is sent and waited for too (fe#459): without it the tap would do
+   * nothing. `stands`: this sign-out is still the newest ask. Discarding waits for nothing, and a
+   * yield would let the span just closed start a send.
+   */
+  suspend fun awaitSignOut(unsent: StateFlow<Int>, discard: Boolean, stands: () -> Boolean = { true }, flush: suspend () -> Unit) {
+    if (discard) return
+    do {
+      if (unsent.value != 0) {
+        flush()
+        // A later Sync now or timer can finish the request while the sign-out screen is still open.
+        unsent.first { it == 0 }
+      }
+      // A waiting request can wake inside an outbox callback. Finish applying its answer first.
+      yield()
+    } while (unsent.value != 0 && stands())
   }
 }

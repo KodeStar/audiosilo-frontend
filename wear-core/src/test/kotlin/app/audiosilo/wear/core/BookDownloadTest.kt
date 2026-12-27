@@ -6,6 +6,7 @@ package app.audiosilo.wear.core
 
 import java.io.ByteArrayInputStream
 import java.io.File
+import kotlin.concurrent.thread
 import java.io.IOException
 import java.time.Instant
 import kotlinx.coroutines.test.runTest
@@ -566,6 +567,26 @@ class DownloadIndexTest {
     } finally {
       stuck.setWritable(true)
     }
+  }
+
+  // fe#459: gigabytes going hold nobody up. The index answers another thread while a folder is
+  // deleted, and a book queued meanwhile keeps its own.
+  @Test
+  fun orphansAreDeletedOffTheIndexsLock() {
+    val books = File(dir, "books").apply { mkdirs() }
+    File(books, "folder-left").mkdirs()
+    val idx = DownloadIndex(File(dir, "downloads.json")) { "folder-new" }
+    idx.dropOrphans(books) { orphan ->
+      val other = thread {
+        idx.enqueue(REF, "Book", null, T0)
+        File(books, "folder-new").mkdirs()
+      }
+      other.join(5_000)
+      assertFalse("the index was held", other.isAlive)
+      orphan.deleteRecursively()
+    }
+    assertEquals(listOf("folder-new"), books.list()!!.toList())
+    assertEquals("folder-new", idx.record(REF)!!.folder)
   }
 
   // A full disk does not take the index a removal writes; the files' going makes room, so it is

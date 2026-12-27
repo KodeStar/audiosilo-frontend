@@ -106,6 +106,10 @@ class Outbox(
   val files: List<File>
     get() = listOfNotNull(eventsFile?.file, stateFile?.file, sentFile?.file)
 
+  /** Whether an outbox set aside is still there, beside its `files`. */
+  val hasAside: Boolean
+    get() = eventsFile?.asides(ASIDE_PREFIX)?.isNotEmpty() == true
+
   /**
    * Restore the account's cuts before its open span leaves disk or a worker can send listening.
    * Nothing is recovered (and nothing written) while `sent-places.json` does not read: the launch

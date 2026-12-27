@@ -9,6 +9,7 @@ import app.audiosilo.wear.core.Account
 import app.audiosilo.wear.core.JsonFile
 import app.audiosilo.wear.core.JsonLoad
 import java.io.File
+import java.io.FileDescriptor
 import java.nio.file.Files as NioFiles
 import java.io.FileOutputStream
 import java.io.IOException
@@ -77,8 +78,12 @@ class KeystoreCipher(private val alias: String = ALIAS) : TokenCipher {
   }
 }
 
-/** Thread-safe. */
-class TokenStore(private val file: File, private val cipher: TokenCipher) {
+/** Thread-safe. `sync`: a written file's bytes to the disk (the tests' seam). */
+class TokenStore(
+  private val file: File,
+  private val cipher: TokenCipher,
+  private val sync: (FileDescriptor) -> Unit = FileDescriptor::sync,
+) {
   /**
    * The token once opened, for this process: every request asks for it, and opening it is a trip
    * to the Keystore each time. Only this store writes the file, and Start over moves it only in
@@ -90,17 +95,21 @@ class TokenStore(private val file: File, private val cipher: TokenCipher) {
   val signOutPending: Boolean
     @Synchronized get() = file.isFile && file.length() == 0L
 
-  /** Revoke in place. Truncation needs no new data block, even if the directory refuses unlinks. */
+  /**
+   * Revoke in place. Truncation needs no new data block, even if the directory refuses unlinks.
+   * True once the file is empty, synced or not (fe#459): its token is gone, so a false here would
+   * have the watch say it is still signed in.
+   */
   @Synchronized
   fun beginSignOut(): Boolean {
     if (load() == JsonLoad.Unreadable) return false
     opened = null
     if (signOutPending) return true
     return try {
-      FileOutputStream(file).use { it.fd.sync() }
+      FileOutputStream(file).use { sync(it.fd) }
       true
     } catch (_: IOException) {
-      false
+      signOutPending
     }
   }
 

@@ -401,14 +401,18 @@ class DownloadIndex(file: File?, private val newFolder: () -> String = { java.ut
    * while a corrupt index set aside (at this launch or an earlier one) is still there: it is never
    * joined back, so the index written since reads cleanly without the books that one named, and
    * their folders would all go as orphans. Leaving the account removes it (`removeAll`), the only
-   * thing that does.
+   * thing that does. Told apart under the lock and deleted (`delete`) off it, so a screen or a run
+   * never waits on gigabytes going (fe#459): a folder's name is made once (`newFolder`), so no
+   * record takes one of these meanwhile.
    */
-  fun dropOrphans(books: File) {
-    synchronized(lock) {
-      if (!loaded || file?.asides(ASIDE_PREFIX)?.isNotEmpty() == true) return
-      val named = flow.value.map { it.folder }.toSet()
-      books.listFiles()?.filter { it.isDirectory && it.name !in named }?.forEach { it.deleteRecursively() }
-    }
+  fun dropOrphans(books: File, delete: (File) -> Unit = { it.deleteRecursively() }) {
+    val orphans =
+      synchronized(lock) {
+        if (!loaded || file?.asides(ASIDE_PREFIX)?.isNotEmpty() == true) return
+        val named = flow.value.map { it.folder }.toSet()
+        books.listFiles()?.filter { it.isDirectory && it.name !in named }
+      }
+    orphans?.forEach(delete)
   }
 
   private fun commit(next: List<DownloadRecord>) {

@@ -139,6 +139,44 @@ class TokenStoreTest {
     assertFalse("a missing token can still be repaired by its owner", TokenStore(File(dir, "missing"), cipher).signOutPending)
   }
 
+  // fe#459: the sync fails after the file was emptied. The token is gone, so the sign-out stands:
+  // reported as failed, the watch would say it is still signed in, with nothing to sign in by.
+  @Test
+  fun anEmptiedSessionIsSignedOutEvenWhenItsSyncFails() {
+    val session = File(dir, "session.bin")
+    val cipher = PlainCipher()
+    assertTrue(TokenStore(session, cipher).setToken("old token"))
+    val store = TokenStore(session, cipher) { throw java.io.SyncFailedException("sync failed") }
+    assertTrue(store.beginSignOut())
+    assertNull(store.token())
+    assertTrue(TokenStore(session, cipher).signOutPending)
+    // One that can't even be opened for writing keeps its token, and says so.
+    val held = File(dir, "held.bin")
+    val kept = TokenStore(held, cipher)
+    assertTrue(kept.setToken("token"))
+    held.setWritable(false)
+    assumeFalse(held.canWrite())
+    assertFalse(kept.beginSignOut())
+    assertEquals("token", kept.token())
+  }
+
+  // fe#459: a signed-out launch writes nothing unless a sign-out was cut short.
+  @Test
+  fun onlyListeningLeftBehindIsForgottenAtASignedOutLaunch() {
+    val files = Files(File(dir, "files").apply { mkdirs() }, File(dir, "nb").apply { mkdirs() })
+    fun outbox() = Outbox(files.root, AckStore(null), "watch", sentPlacesFile = files.sentPlaces)
+    fun left() = outbox().let { listeningLeft(listOf(files.acks, files.places) + files.spanFiles + it.files, it) }
+    assertFalse(left())
+    for (f in listOf(files.acks, files.places, files.openSpan, files.openSpanMove, files.syncState, files.sentPlaces,
+                     File(files.root, "outbox.json"), File(files.root, "outbox-unread-1.json"))) {
+      f.writeText("not json")
+      assertTrue(f.name, left())
+      files.root.listFiles()!!.forEach { it.delete() }
+      f.delete()
+      assertFalse(f.name, left())
+    }
+  }
+
   @Test
   fun anUnreadSessionWaitsInsteadOfPublishingSetupButAnUnreadServerCacheDoesNot() {
     val owner = JsonLoad.Value(Account("srv", "Home", 1, "reader", "https://away.invalid", signedInAt = Instant.EPOCH))

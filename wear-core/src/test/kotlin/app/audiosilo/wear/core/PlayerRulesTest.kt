@@ -609,6 +609,32 @@ class AccountRulesTest {
     assertEquals(0, waiting.value)
   }
 
+  // fe#459: an event that lands as the wait ends (the last send's answer still being applied) goes
+  // too, on the same tap: the sign-out never ends with listening still waiting.
+  @Test
+  fun anEventThatLandsAsTheWaitEndsIsSentBeforeLeaving() = runTest {
+    val waiting = MutableStateFlow(1)
+    var sends = 0
+    val signOut = launch(start = CoroutineStart.UNDISPATCHED) { AccountRules.awaitSignOut(waiting, discard = false) { sends += 1 } }
+    launch {
+      waiting.value = 0
+      launch { waiting.value = 1 }
+    }
+    testScheduler.advanceUntilIdle()
+    assertFalse("the late event waits for its own send", signOut.isCompleted)
+    assertEquals(2, sends)
+    waiting.value = 0
+    signOut.join()
+    // Another ask since (a play, a second sign-out) takes over: nothing more is sent for this one.
+    waiting.value = 1
+    launch {
+      waiting.value = 0
+      launch { waiting.value = 1 }
+    }
+    AccountRules.awaitSignOut(waiting, discard = false, stands = { false }) { sends += 1 }
+    assertEquals(3, sends)
+  }
+
   @Test
   fun aFinalSpanThatCouldNotBeSentKeepsTheNotSyncedCountForConfirmation() = runTest {
     val waiting = MutableStateFlow(1)

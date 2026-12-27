@@ -5475,9 +5475,13 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   removal of both span files, the outbox and its set-aside files, the sync state, the sent-places
   fallback, the saved places and the acks. An answer that lands after the discard writes nothing
   (`Outbox.apply`'s generation).
-  An emptied `session.bin` records an interrupted sign-out before cleanup begins. The writer
-  retries failed removals, and a launch that finds the marker resumes cleanup. A replacement
-  account waits for cleanup before it can sign in.
+  An emptied `session.bin` records an interrupted sign-out before cleanup begins; once it is empty
+  the sign-out stands, whether or not its sync answered (fe#459). The writer
+  retries failed removals, and a launch that finds the marker resumes cleanup, the book folders off
+  the main thread (`DownloadIndex.dropOrphans`, which deletes off the index's lock). A signed-out
+  launch forgets listening only where a file of it is left (`listeningLeft`). A replacement
+  account waits for cleanup before it can sign in. An event that lands as the sign-out's wait ends
+  is sent and waited for too (`AccountRules.awaitSignOut`).
 - **Downloads (decision 8)**: one WorkManager `BookWorker` per book (unique `book:<safe name>`,
   KEEP; `CONNECTED`; exponential backoff from 1 min) runs `BookDownload`: item + chapters (kept
   in `items/`), `POST .../renditions`, polls at `retry_after_seconds` (15 s at least) for up to
