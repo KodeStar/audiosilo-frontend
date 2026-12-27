@@ -107,31 +107,26 @@ export default function PlayerScreen() {
   // target still starts. The end of a book is not such a target: the credits start the
   // next book in place (`advanceTo`) and only then show it here, already playing.
   const startedKeyRef = useRef<string | null>(null);
-  const pressRef = useRef<{ key: string; askedAt: number } | null>(null);
-  useEffect(() => {
-    if (Platform.OS !== 'web' || !routeNamesBook || gated) {
-      pressRef.current = null;
-      return;
-    }
-    const key = contentKey(cid, libraryId, path);
-    if (pressRef.current?.key !== key)
-      pressRef.current = { key, askedAt: takePlayerPress(cid, key) };
-  }, [cid, libraryId, path, routeNamesBook, gated]);
   // When this route's book was asked for, among the listener's presses: a play of the loaded book,
   // or another start, while its item and chapters are read ends its start (`latest-press.ts`,
   // fe#716). A link is a press now, but not a route that only shows the book already loaded.
   // Behind the gate the press is dropped: the book starts once the listener switches.
-  const startRef = useRef<{ key: string; press: StartPress } | null>(null);
+  // `askedAt` is its date for the web's other tabs (`playing-claim.ts`).
+  const pressRef = useRef<{ key: string; press: StartPress; askedAt?: number } | null>(null);
   useEffect(() => {
     const key = contentKey(cid, libraryId, path);
     if (!routeNamesBook || gated) {
       takeStart(key);
-      startRef.current = null;
+      pressRef.current = null;
       return;
     }
-    if (startRef.current?.key === key) return;
+    if (pressRef.current?.key === key) return;
     const shown = selectIsLoaded({ connectionId: cid, libraryId, path })(usePlayer.getState());
-    startRef.current = { key, press: takeStart(key) ?? (shown ? noPress() : startPressed()) };
+    pressRef.current = {
+      key,
+      press: takeStart(key) ?? (shown ? noPress() : startPressed()),
+      askedAt: Platform.OS === 'web' ? takePlayerPress(cid, key) : undefined,
+    };
   }, [cid, libraryId, path, routeNamesBook, gated]);
   // Closing the player takes its "Bookmark added" toast along (fe#197 PLAYER-13).
   useEffect(() => dismissBookmarkToast, []);
@@ -210,7 +205,7 @@ export default function PlayerScreen() {
     // The start below lands on the jump itself, so the book showing up as `nowPlaying`
     // must not jump there a second time.
     jumpedKeyRef.current = jumpKey;
-    const press = startRef.current?.press;
+    const press = pressRef.current?.press;
     if (press !== undefined && overtaken(press)) return;
     const startAt = hasPos ? posParam : undefined;
     if (!onDevice && needsEpisodeFetch(book, podcastFetch)) {

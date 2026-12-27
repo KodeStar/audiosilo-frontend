@@ -4439,13 +4439,12 @@ function stoodWhenAsked(): PlaybackSnapshot | null {
  */
 function playAskedFromOutside() {
   if (wantsPlayback) return;
-  const held = usePlayer.getState();
+  const { snapshot, nowPlaying, loadingBook } = usePlayer.getState();
   // A press on the loaded book (one whose place could not be looked up has nothing to play).
-  if (held.nowPlaying && !held.loadingBook && !(leftBook?.lookupFailed ?? resumeLookupFailed)) {
+  if (nowPlaying && !loadingBook && !(leftBook?.lookupFailed ?? resumeLookupFailed)) {
     playPressed();
   }
   if (startsInFlight > 0 || resumeLookupFailed || loadedFaulted()) return;
-  const { snapshot, nowPlaying, loadingBook } = usePlayer.getState();
   if (!nowPlaying || loadingBook || snapshot.state !== 'error') return;
   beginPlaybackAttempt();
   outsidePlay = {
@@ -5364,8 +5363,6 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     startsInFlight++;
     // Listen from the press, even on a first start whose service and book are still loading.
     const askedAt = pressedAt ?? bookPlayPressed(connectionId);
-    // Until its play attempt, a play of the loaded book ends this start (`playedAfter`).
-    let lookingUp = true;
     // Whether this start put its book in the engine, at its place (`swapDue`).
     let placed = false;
     // Its load on its way, from its play attempt (`startOnItsWay`).
@@ -5628,7 +5625,6 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       const prev = get();
       const loadingBook = selectBookKey(prev) === key ? prev.loadingBook : key;
       const nowPlaying = loadedBook();
-      lookingUp = false;
       leftBook = null;
       set({ rate: speed, nowPlaying, loadingBook });
       // An explicit place is the listener's own: unguarded, like a resume checked against
@@ -5770,8 +5766,9 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       // or break starting the book): download the book we just started, if the user opted in.
       void maybeAutoDownloadCurrent(connectionId, libraryId, book, chapterData);
     } catch (err) {
-      // Nobody waits for a start the loaded book's play ended: its failure is not told.
-      if (!lookingUp || !playedAfter(press)) throw err;
+      // Nobody waits for a start the listener pressed over before its load was on its way: its
+      // failure is not told.
+      if (onItsWay || !overtaken(press)) throw err;
     } finally {
       startsInFlight--;
       if (startsInFlight === 0) leftBook = null;

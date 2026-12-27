@@ -9,7 +9,6 @@ import {
   playPressed,
   playReported,
   rememberStart,
-  startedAfter,
   startPressed,
   takeStart,
 } from './latest-press';
@@ -56,7 +55,7 @@ describe('the last press wins (fe#716)', () => {
     const own = noPress();
     expect([overtaken(first), overtaken(own)]).toEqual([false, false]);
     const second = startPressed();
-    expect([first, own, second].map(startedAfter)).toEqual([true, true, false]);
+    expect([first, own, second].map(overtaken)).toEqual([true, true, false]);
   });
 
   describe('an engine that only reports', () => {

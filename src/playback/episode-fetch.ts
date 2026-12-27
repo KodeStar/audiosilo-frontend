@@ -129,14 +129,9 @@ export function cancelEpisodeFetch() {
   if (useEpisodeFetch.getState().pending) useEpisodeFetch.setState({ pending: null });
 }
 
-/** The content key of the start asked for last (`cancelEpisodeFetchUnless`,
- * `requestEpisodeFetch`; see `isLatestStart`). */
-let lastStart: string | null = null;
-
 /** A start of `key` (`startBookInPlace`, the player route): stop the fetch in flight unless
- * it is for `key` (the last tap wins), and remember `key` as the start asked for last. */
+ * it is for `key` (the last tap wins). */
 export function cancelEpisodeFetchUnless(key: string) {
-  lastStart = key;
   const pending = useEpisodeFetch.getState().pending;
   if (pending && pending.key !== key) cancelEpisodeFetch();
 }
@@ -146,12 +141,6 @@ export function cancelEpisodeFetchUnless(key: string) {
  * ready. */
 export function cancelEpisodeFetchOf(key: string) {
   if (useEpisodeFetch.getState().pending?.key === key) cancelEpisodeFetch();
-}
-
-/** Whether `key` is still the start asked for last: a start that looked its episode up
- * first hands it to the fetch only then (a tap on another book meanwhile took over). */
-export function isLatestStart(key: string): boolean {
-  return lastStart === key;
 }
 
 /** Whether the fetch of `key` is ready and starting (`start`): its start checks it right
@@ -196,7 +185,6 @@ export function requestEpisodeFetch(
   }: { retry?: boolean; wanted?: () => boolean; askedAt?: number } = {},
 ) {
   const key = contentKeyOf(target);
-  lastStart = key;
   const pending = useEpisodeFetch.getState().pending;
   if (!retry && pending?.key === key && run && !isStopped(pending.phase)) {
     // The listener's own tap stands whatever the car gives up on; the car's joins as it is.

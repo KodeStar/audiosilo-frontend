@@ -1205,7 +1205,7 @@ library: `cachedPodcastLibrary`, `useIsPodcastLibrary`).
   `show_unreadable` (v2.7.0: it can't read the show's folder) ends it `unavailable` with the
   reason and no Try again, and `usePodcastFetchStatus` reads that 409 as an `unavailable` status,
   so the episode page says why instead of failing its read. A start overtaken while it
-  looked its episode up hands nothing on (`isLatestStart`), and the `fetched` start plays only
+  looked its episode up hands nothing on (`overtaken`), and the `fetched` start plays only
   while the fetch is still `starting` (`isEpisodeFetchStarting`: a Cancel or another start wins).
   While it is on its way the full player shows `EpisodeFetchPanel` and the dock / mini player an
   `EpisodeFetchStrip`; the book playing meanwhile plays on (decision 6.4).
@@ -3133,7 +3133,7 @@ media GETs only.
   and `playBook` ask it after each read. **A play of the loaded book since** (`playedAfter`)
   ends the start: it loads nothing, saves nothing, shows no error, and `startBookInPlace`
   resolves `false`, so a caller that says why a start failed asks `overtaken` first. **A start of
-  another book since** (`startedAfter`) ends it the same way, whichever reads faster; once both
+  another book since** ends it the same way, whichever reads faster; once both
   are in `playBook`, the later press that got there has the player (`playerTakenAfter`: one only
   asked for can still fail its own reads). A start the player makes by itself (the next book
   after an end, `followPlayingBook`, a fetched episode, a retry) takes no press (`noPress`): it

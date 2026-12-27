@@ -25,7 +25,6 @@ import {
   cancelEpisodeFetchOf,
   cancelEpisodeFetchUnless,
   isEpisodeFetchStarting,
-  isLatestStart,
   needsEpisodeFetch,
   requestEpisodeFetch,
   retryEpisodeFetch,
@@ -423,14 +422,12 @@ describe('requestEpisodeFetch', () => {
     expect(useEpisodeFetch.getState().pending).toBeNull();
   });
 
-  it('knows the start asked for last, and a start of the episode itself ends its fetch', async () => {
+  it('a start of anything else ends a fetch, and so does one of the episode itself', async () => {
     const key = `c1:5:${target.path}`;
     requestEpisodeFetch(target, book);
-    expect(isLatestStart(key)).toBe(true);
     cancelEpisodeFetchUnless(key);
     expect(useEpisodeFetch.getState().pending?.key).toBe(key);
     cancelEpisodeFetchUnless('c1:2:Weir/Artemis');
-    expect(isLatestStart(key)).toBe(false);
     expect(useEpisodeFetch.getState().pending).toBeNull();
     requestEpisodeFetch(target, book);
     cancelEpisodeFetchOf('c1:2:Weir/Artemis');

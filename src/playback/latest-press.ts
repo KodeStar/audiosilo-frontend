@@ -8,7 +8,7 @@
  * - a play of the loaded book after the start (`playedAfter`): the start does nothing more. It
  *   loads nothing, moves no place and shows no error.
  * - a pause after the start (`pausedAfter`): silence wins. The start's book loads, paused.
- * - a start of any book after the start (`startedAfter`): the later one has the player, however
+ * - a start of any book after the start (`overtaken`, both): the later one has the player, however
  *   slow the first one's reads were.
  *
  * Only what the listener asked for counts. A play the player makes by itself (the audio focus
@@ -95,12 +95,9 @@ export function playReported(): void {
 /** Whether the listener played the loaded book after `press`. */
 export const playedAfter = (press: StartPress): boolean => lastPlay > press;
 
-/** Whether the listener asked for another start after `press`. */
-export const startedAfter = (press: StartPress): boolean => lastStart > press;
-
 /** Whether a start pressed at `press` is over: the listener played the loaded book, or asked for
  * another start, after it. */
-export const overtaken = (press: StartPress): boolean => playedAfter(press) || startedAfter(press);
+export const overtaken = (press: StartPress): boolean => playedAfter(press) || lastStart > press;
 
 /** A start not overtaken reached the store (`playBook`): it takes the player from those pressed
  * before it that are still reading there (`playerTakenAfter`). */

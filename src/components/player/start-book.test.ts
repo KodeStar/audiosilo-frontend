@@ -54,18 +54,12 @@ jest.mock('./drop-started', () => ({ dropStartedBook: (...a: unknown[]) => mockD
 const mockRequestFetch = jest.fn();
 const mockCancelUnless = jest.fn();
 const mockCancelOf = jest.fn();
-let mockLatestStart: string | null = null;
 let mockFetchStarting = true;
 jest.mock('@/playback/episode-fetch', () => ({
   needsEpisodeFetch: jest.requireActual('@/playback/episode-fetch').needsEpisodeFetch,
   requestEpisodeFetch: (...a: unknown[]) => mockRequestFetch(...a),
-  // The real bookkeeping of the start asked for last, observed.
-  cancelEpisodeFetchUnless: (key: string) => {
-    mockLatestStart = key;
-    mockCancelUnless(key);
-  },
+  cancelEpisodeFetchUnless: (key: string) => mockCancelUnless(key),
   cancelEpisodeFetchOf: (key: string) => mockCancelOf(key),
-  isLatestStart: (key: string) => mockLatestStart === key,
   isEpisodeFetchStarting: () => mockFetchStarting,
 }));
 
@@ -120,7 +114,6 @@ beforeEach(() => {
   mockRequestFetch.mockReset();
   mockCancelUnless.mockReset();
   mockCancelOf.mockReset();
-  mockLatestStart = null;
   mockFetchStarting = true;
 });
 

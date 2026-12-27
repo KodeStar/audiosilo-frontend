@@ -14,7 +14,6 @@ import {
   cancelEpisodeFetchOf,
   cancelEpisodeFetchUnless,
   isEpisodeFetchStarting,
-  isLatestStart,
   needsEpisodeFetch,
   requestEpisodeFetch,
 } from '@/playback/episode-fetch';
@@ -248,8 +247,7 @@ async function startNow(
   let online = isDeviceOnline();
   if (download && online === undefined && reachableClient()) {
     online = await waitForDeviceOnline();
-    if (!mayActFor(target.connectionId) || !isLatestStart(key) || how.wanted?.() === false)
-      return false;
+    if (!mayActFor(target.connectionId) || how.wanted?.() === false) return false;
     if (overtaken(press)) return asLater();
   }
   const asked = download && online ? reachableClient() : null;
@@ -289,7 +287,6 @@ async function startNow(
     // on another book took over while this one was looked up: that one stands. Never one on
     // this device (fe#166): it plays from its download, whatever its server holds (a
     // downloaded book's source is its server's own when it answers, with no `local`).
-    if (!isLatestStart(key)) return false;
     if (overtaken(press)) return asLater();
     // Nor once the loaded book was paused since: an episode still to fetch has nothing to load
     // paused, and would sound once ready.
