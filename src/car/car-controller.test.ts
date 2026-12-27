@@ -1866,6 +1866,27 @@ describe('play requests', () => {
     warn.mockRestore();
   });
 
+  it('says nothing about a start the listener replaced on purpose (fe#659)', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockStartBookInPlace.mockImplementationOnce(async () => {
+      startPressed();
+      await Promise.resolve();
+      // Another book, or the loaded one, pressed while this one was looked up.
+      startPressed();
+      return false;
+    });
+    await handleCarPlayRequest(carItemId(ref));
+    expect(warn).not.toHaveBeenCalled();
+    // Its own press replaces nothing.
+    mockStartBookInPlace.mockImplementationOnce(async () => {
+      startPressed();
+      return false;
+    });
+    await handleCarPlayRequest(carItemId(ref));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("can't start here"));
+    warn.mockRestore();
+  });
+
   it('finding 9: casting, a play from the car ends the cast first and plays in the car', async () => {
     const order: string[] = [];
     mockEndCastForCar.mockImplementationOnce(async () => {
