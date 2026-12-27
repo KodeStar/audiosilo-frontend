@@ -207,6 +207,35 @@ final class OutboxTests: XCTestCase {
     XCTAssertEqual(try sentBooks(in: dir), [heard.ref.key])
   }
 
+  // fe#459: the outbox could be neither read nor moved at launch, and reads again as the open span
+  // is recovered. Its events join before the span's, and their own order still stands (the clock
+  // went back between the two cuts).
+  func testAQueueJoiningAsTheSpanIsRecoveredKeepsItsOrder() throws {
+    let dir = try tempDir(self)
+    let first = outbox(dir)
+    first.append([listen("set aside", path: "Another book")])
+    try FileManager.default.moveItem(at: dir.appendingPathComponent("outbox.json"),
+                                     to: dir.appendingPathComponent("outbox-unread-1.json"))
+    let heard = cut("heard", from: 600, to: 640, at: "2026-10-25T07:40:00Z")
+    let rewind = cut("rewind", from: 300, to: 300, at: "2026-10-25T07:35:00Z", start: .movedBack)
+    first.append([heard, rewind])
+    let main = dir.appendingPathComponent("outbox.json")
+    try JSONEncoder().encode([heard, rewind]).write(to: main)
+    try lock(main)
+    let reopen = try sealed(dir)
+    let next = outbox(dir)
+    XCTAssertEqual(next.unsentCount, 1)
+    reopen()
+    try unlock(main)
+    let places = PlaceStore(url: nil)
+    next.restorePlaces(for: "a", into: places) {
+      next.append([listen("span", path: "A third book")])
+      return nil
+    }
+    XCTAssertEqual(next.unsentCount, 4)
+    XCTAssertEqual(places.place(heard.ref)?.position, 300)
+  }
+
   func testRecoveryUsesOutboxOrderAcrossAClockChangeAndIgnoresAnEmptyResume() throws {
     let dir = try tempDir(self)
     let heard = cut("heard", from: 600, to: 640, at: "2026-10-25T07:40:00Z")

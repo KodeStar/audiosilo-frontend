@@ -266,16 +266,18 @@ final class Outbox {
       _ = recoverSpan()
       return
     }
-    let queued = events.count
+    let waited = events[...]
+    let known = Set(waited.map(\.id))
     let left = recoverSpan()
-    let waited = events.prefix(queued)
     placeAccount = accountId
     var kept = accountPlaces ?? SentPlaces(accountId: accountId)
     let records = kept.books
     kept.books.merge(SentPlace.lastHeard(in: waited)) { old, new in
       old.overtaken(by: new, in: waited) ? new : SentPlace.newer(old, new)
     }
-    kept.books.merge(SentPlace.lastHeard(in: events.dropFirst(queued)), uniquingKeysWith: SentPlace.newer)
+    // By id, not by count: the span's save can find a stuck outbox reads again and join its events first.
+    let fresh = events.filter { !known.contains($0.id) }
+    kept.books.merge(SentPlace.lastHeard(in: fresh[...]), uniquingKeysWith: SentPlace.newer)
     // A removal whose places.json write failed (a full disk) brings no old place back (fe#460); a
     // place heard since comes from the span below, as on Wear. Not an earlier version's marker (no
     // id): a span that version opened after it carries nothing to follow it by, so places.json
