@@ -58,10 +58,14 @@ export function bytesToGo(e: Pick<DownloadEntry, 'bytes' | 'totalBytes'>): numbe
   return e.totalBytes > 0 ? Math.max(0, e.totalBytes - e.bytes) : null;
 }
 
+const newestFirst = (a: DownloadEntry, b: DownloadEntry) =>
+  b.manifest.savedAt.localeCompare(a.manifest.savedAt);
+
 const ACTIVE_ORDER = { downloading: 0, queued: 1, error: 2 } as const;
 
-/** The two lists: in progress (running first, then waiting in the order they go, `turnOf`
- * then the order asked, then failed) and ready offline (newest first). */
+/** The two lists: in progress (running first, then waiting in the order they go: `turnOf`,
+ * then the order asked, but the book started last before those started earlier, as the store's
+ * queue has them; then failed) and ready offline (newest first). */
 export function splitDownloads(entries: Iterable<DownloadEntry>): {
   active: DownloadEntry[];
   ready: DownloadEntry[];
@@ -74,9 +78,9 @@ export function splitDownloads(entries: Iterable<DownloadEntry>): {
       ACTIVE_ORDER[a.status as keyof typeof ACTIVE_ORDER] -
         ACTIVE_ORDER[b.status as keyof typeof ACTIVE_ORDER] ||
       (a.status === 'queued' ? turnOf(a.origin) - turnOf(b.origin) : 0) ||
-      a.manifest.savedAt.localeCompare(b.manifest.savedAt),
+      (a.status === 'queued' && a.origin === 'auto' ? newestFirst(a, b) : newestFirst(b, a)),
   );
-  ready.sort((a, b) => b.manifest.savedAt.localeCompare(a.manifest.savedAt));
+  ready.sort(newestFirst);
   return { active, ready };
 }
 
@@ -114,7 +118,7 @@ export function orphanDownloads(
   const known = new Set(sessionIds);
   return Object.values(entries)
     .filter((e) => !known.has(e.connectionId))
-    .sort((a, b) => b.manifest.savedAt.localeCompare(a.manifest.savedAt));
+    .sort(newestFirst);
 }
 
 export type ServerRef = { id: string; name: string };

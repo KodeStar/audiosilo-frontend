@@ -71,7 +71,7 @@ describe('splitDownloads', () => {
   });
 });
 
-it('lists the waiting downloads in the order they go: whose they are, then age', () => {
+it('lists the waiting downloads in the order they go: whose they are, then age, the book started last first', () => {
   const waiting = (path: string, origin: DownloadEntry['origin'], day: number) =>
     entry(path, 'queued', { origin, savedAt: `2026-10-0${day}T00:00:00Z` });
   const { active } = splitDownloads([
@@ -80,8 +80,16 @@ it('lists the waiting downloads in the order they go: whose they are, then age',
     waiting('mine', undefined, 3),
     waiting('mine too', 'listener', 4),
     waiting('started', 'auto', 5),
+    waiting('started last', 'auto', 6),
   ]);
-  expect(active.map((e) => e.path)).toEqual(['started', 'mine', 'mine too', 'ahead', 'episode']);
+  expect(active.map((e) => e.path)).toEqual([
+    'started last',
+    'started',
+    'mine',
+    'mine too',
+    'ahead',
+    'episode',
+  ]);
 });
 
 describe('visibleDownloads', () => {

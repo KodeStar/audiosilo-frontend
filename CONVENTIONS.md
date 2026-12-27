@@ -6915,9 +6915,9 @@ are asked, at most 10,000 rows.
   - The starts can take long (each reads its item, asked once and never held for the network: the
     run holds every other tab's plan back), so what goes is decided on the listener's places read
     again after them (`withPlacesNow`); a server that can't give them keeps everything.
-  - **Tabs of the web player share the downloads**, so they must not undo each other: the number is
-    followed across tabs (`followKeepEpisodes`, the one setting that is), one tab plans at a time
-    (`inOneTab`), a kept episode newer than this tab's list has the list read again (`keepsLater`),
+  - **Tabs of the web player share the downloads**, so they must not undo each other: the number and
+    `autoDownloadNext` are followed across tabs (`followDownloadSettings`, the two settings that
+    are; fe#719: Never in one tab is Never in all), one tab plans at a time (`inOneTab`), a kept episode newer than this tab's list has the list read again (`keepsLater`),
     and listening still to be sent (`pending`, a span another tab has open) counts as a place.
   - Per connection: another server's episodes, one that could not be read, and another person's
     (only the active profile's connections are planned, none in kids mode) are left alone. A show
@@ -6936,8 +6936,9 @@ are asked, at most 10,000 rows.
   reserve (`roomLeft`). Callers just ask with their origin; the listener's own download is never
   held back. It resolves what it did (`DownloadOutcome`). **Whose goes first** is `turnOf`
   (`types.ts`), read as each turn comes (`takeNext`) and by the Downloads page's list: the book you
-  start (a next book still waiting becomes that when it is started), the listener's own, the next
-  books, the latest episodes. For lack of room, what was planned ahead (`isPlannedAhead`) and still
+  start, the one started last first (a next book still waiting becomes that when it is started,
+  `goesNext`), then the listener's own, the next books and the latest episodes, each in the order
+  asked. For lack of room, what was planned ahead (`isPlannedAhead`) and still
   waits makes way for an automatic download that goes before it (`makesWay`): it steps aside,
   unmarked. A plan therefore doesn't count those bytes
   (`pendingFor`), so waiting episodes never make the next book read `no-space`. A planner plans

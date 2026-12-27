@@ -223,6 +223,7 @@ jest.mock('@/api/hooks', () => ({
 // Imported after the mocks so the store binds to the fakes above.
 /* eslint-disable import/first */
 import { resolveClient } from '@/api/connection-clients';
+import { splitDownloads } from '@/downloads/downloads-view';
 import { engine } from '@/downloads/engine';
 import {
   downloadBookLength,
@@ -5049,20 +5050,27 @@ describe('whose download goes first', () => {
     await ask('T/Started', 'auto');
     // A kept episode the listener asks for is theirs, and goes with their own.
     await ask('T/Episode 2');
-    // A next book they start while it waits goes as the book they started.
+    // A next book they start while it waits goes as the book they started, the latest first.
     await ask('T/Next 2', 'keep-ahead');
+    await new Promise((r) => setTimeout(r, 2));
     await expect(ask('T/Next 2', 'auto')).resolves.toBe('exists');
+    // The Downloads page lists them in the order they go (fe#719).
+    const { active } = splitDownloads(
+      Object.values(useDownloads.getState().entries).filter((e) => e.path.startsWith('T/')),
+    );
+    const listed = active.filter((e) => e.status !== 'error').map((e) => e.path);
     letGo();
     for (let i = 0; i < 25; i++) await settle();
     expect(ran).toEqual([
       'T/First',
-      'T/Started',
       'T/Next 2',
+      'T/Started',
       'T/Episode 2',
       'T/Mine',
       'T/Next',
       'T/Episode 1',
     ]);
+    expect(listed).toEqual(ran);
   });
 });
 

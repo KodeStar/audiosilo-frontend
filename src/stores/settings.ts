@@ -311,13 +311,21 @@ export const useSettings = create<SettingsState>()((set, get) => {
   };
 });
 
+const AUTO_DOWNLOAD_MODES: readonly unknown[] = [
+  'never',
+  'wifi',
+  'always',
+] satisfies AutoDownloadMode[];
+
 /**
- * Web: take `keepEpisodes` as another tab stored it. The tabs share their downloads, so two
- * keeping different numbers would undo each other for as long as both are open: one downloads
- * what the other removes. A document that doesn't name it (a tab still on an older build)
- * changes nothing. Returns the unsubscribe; the other settings are each tab's until it loads.
+ * Web: take `autoDownloadNext` and `keepEpisodes` as another tab stored them. The tabs share
+ * their downloads: with Never chosen in one, another still downloaded on its own (fe#719), and
+ * two keeping different numbers of episodes would undo each other for as long as both are open,
+ * one downloading what the other removes. A document that doesn't name `keepEpisodes` (a tab
+ * still on an older build, whose other values may be as old) changes nothing. Returns the
+ * unsubscribe; the other settings are each tab's until it loads.
  */
-export function followKeepEpisodes(env?: TabChannelEnv): () => void {
+export function followDownloadSettings(env?: TabChannelEnv): () => void {
   return onStoredChange(
     SETTINGS_KEY,
     (raw) => {
@@ -329,8 +337,12 @@ export function followKeepEpisodes(env?: TabChannelEnv): () => void {
       }
       if (!isRecord(doc) || !('keepEpisodes' in doc)) return;
       const keepEpisodes = toKeepEpisodes(doc.keepEpisodes);
-      if (keepEpisodes !== useSettings.getState().keepEpisodes)
-        useSettings.setState({ keepEpisodes });
+      const now = useSettings.getState();
+      const autoDownloadNext = AUTO_DOWNLOAD_MODES.includes(doc.autoDownloadNext)
+        ? (doc.autoDownloadNext as AutoDownloadMode)
+        : now.autoDownloadNext;
+      if (keepEpisodes !== now.keepEpisodes || autoDownloadNext !== now.autoDownloadNext)
+        useSettings.setState({ keepEpisodes, autoDownloadNext });
     },
     env,
   );

@@ -613,12 +613,14 @@ function queueBook(
   if (existing && existing.status !== 'error') {
     // One planned ahead that the listener asks for is theirs from now on: never pruned, nor
     // turned away at its turn (`turnedAway`). (Another tab's running one is that tab's to save.)
-    // A next book still waiting that they start goes as the book they started (`turnOf`).
+    // A next book still waiting that they start goes as the book they started (`turnOf`), before
+    // those started earlier.
     const taken =
       origin === 'listener'
         ? isPlannedAhead(existing.origin)
         : origin === 'auto' && existing.origin === 'keep-ahead' && existing.status === 'queued';
     if (taken && !away[key]) {
+      if (origin === 'auto') goesNext(key);
       patchEntry(key, { origin });
       void persist();
     }
@@ -694,6 +696,17 @@ function begin(
     const retry = owed || (fetchFailed && origin === 'listener');
     awaitEpisode(key, connectionId, libraryId, book, chapterData, origin, retry);
   } else enqueue(key, connectionId, libraryId, book, chapterData, origin);
+}
+
+/** Move the waiting `key` to the front of the queue, as a book started now joins it
+ * (`enqueue`); its entry says since when, which the Downloads page orders by. */
+function goesNext(key: string) {
+  const idx = queue.indexOf(key);
+  const entry = useDownloads.getState().entries[key];
+  if (idx < 0 || !entry) return;
+  queue.splice(idx, 1);
+  queue.unshift(key);
+  patchEntry(key, { manifest: { ...entry.manifest, savedAt: new Date().toISOString() } });
 }
 
 /** Put a book's entry in the registry as `queued` (saved at once): its manifest from `book`

@@ -27,7 +27,7 @@ import { readLocalPlaces, resumeLookupOf } from '@/playback/progress-sync';
 import { selectBookKey, usePlayer } from '@/playback/store';
 import { activeProfile, profileConnectionIds, useProfiles } from '@/stores/profiles';
 import { useSession } from '@/stores/session';
-import { followKeepEpisodes, useSettings } from '@/stores/settings';
+import { followDownloadSettings, useSettings } from '@/stores/settings';
 
 import type { KeepAheadStatus } from './keep-ahead';
 import {
@@ -349,7 +349,7 @@ function runLatestEpisodesController(): () => void {
     }
   };
   let last = settingsSignature();
-  const unfollowTabs = followKeepEpisodes();
+  const unfollowTabs = followDownloadSettings();
   const unsubscribe = useSettings.subscribe(() => {
     if (settingsSignature() === last) return;
     last = settingsSignature();
