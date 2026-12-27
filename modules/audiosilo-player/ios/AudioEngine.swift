@@ -104,10 +104,13 @@ final class AudioEngine: NSObject {
   private(set) var nowPlayingClip: Int?
   /// Only the latest seek may publish a landing.
   private var seekGeneration = 0
-  /// Where a remote seek in the loaded item goes while it is out (`seek(to:remote:)`): the
-  /// player can still read the place before it (`currentPosition`). The progress timer and a
-  /// natural file change wait for its landing, which tells the move first. nil = none is out.
-  private var remoteSeekTarget: ClipTarget?
+  /// The seek in the loaded item still out (`seek(to:)`), and where it goes: the player can
+  /// still read the place before it, and a skip counts on from here (`remoteSeek(by:)`).
+  private var seekOut: (target: ClipTarget, remote: Bool)?
+  /// That target when the seek is a remote one: it is the engine's place already
+  /// (`currentPosition`). The progress timer and a natural file change wait for its landing,
+  /// which tells the move first. The app's own seek holds back nothing.
+  private var remoteSeekTarget: ClipTarget? { seekOut.flatMap { $0.remote ? $0.target : nil } }
   private var queueEndReported = false
   /// The file JS was last told the engine is in (`onProgress`, `onTrackChange`,
   /// `onRemoteMove`). A remote seek still held back can have left it (`seek(to:)`).
@@ -249,7 +252,7 @@ final class AudioEngine: NSObject {
     queueEndReported = false
     wantsPlay = false
     seekGeneration += 1
-    remoteSeekTarget = nil
+    seekOut = nil
     startObs?.invalidate()
     startObs = nil
     player.pause()
@@ -475,7 +478,7 @@ final class AudioEngine: NSObject {
     seekGeneration += 1
     let generation = seekGeneration
     let fromIndex = currentIndex
-    remoteSeekTarget = remote ? ClipTarget(fileIndex: playing, position: target) : nil
+    seekOut = (target: ClipTarget(fileIndex: playing, position: target), remote: remote)
     // Unclamped: a seek past the last file's end ends the book.
     player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 1000)) { [weak self] finished in
       onMain {
@@ -487,7 +490,7 @@ final class AudioEngine: NSObject {
           if self.player.currentItem == nil { self.reportQueueEnd() }
           return
         }
-        self.remoteSeekTarget = nil
+        self.seekOut = nil
         self.publishPlace(remote: remote && finished, fileChanged: self.currentIndex != fromIndex)
         self.updateNowPlayingInfo()
       }
@@ -499,8 +502,11 @@ final class AudioEngine: NSObject {
   private func remoteSeek(by delta: Double) {
     guard player.currentItem != nil else { return }
     let playing = playingIndex
+    // The app's own seek still out counts too: a skip never brings back the place before it.
+    let out = seekOut?.target
+    let position = out?.fileIndex == playing ? out?.position : nil
     let to = TransportReports.skipPlace(
-      index: playing, position: currentPosition(), by: delta, count: tracks.count,
+      index: playing, position: position ?? currentPosition(), by: delta, count: tracks.count,
       length: { i in self.duration(of: self.queued.first(where: { $0.index == i })?.item, index: i) })
     if to.fileIndex == playing {
       seek(to: to.position, remote: true)
@@ -558,7 +564,7 @@ final class AudioEngine: NSObject {
     startObs = nil
     pendingSeek = 0
     wantsPlay = false
-    remoteSeekTarget = nil
+    seekOut = nil
     player.pause()
     player.removeAllItems()
     queued.removeAll()
@@ -668,7 +674,7 @@ final class AudioEngine: NSObject {
       return
     }
     let remote = remoteSeekTarget != nil
-    remoteSeekTarget = nil
+    seekOut = nil
     currentIndex = last.index
     publishedIndex = last.index
     TransportReports.queueEnded(remoteSeek: remote, index: last.index,
