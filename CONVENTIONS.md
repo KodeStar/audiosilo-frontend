@@ -6828,7 +6828,9 @@ are asked, at most 10,000 rows.
   planner plans it again once Wi-Fi is back or the setting is on. The book you start and the listener's own are
   never asked, nor a waiting next book they start or ask for (it takes that origin). After held
   reads, the controller checks the loaded book and settings before publishing slots or downloading.
-  A book change schedules a plan for the new book.
+  A book change schedules a plan for the new book. A setting or the network that changes also says
+  at once what the books planned last mean now (`restateKeepAhead`, no reads, starts nothing): the
+  plan it asks for can be held for the network, and the page went on saying "downloading" (fe#468).
 - **Keep the latest episodes** (`keepEpisodes`: Off / 1 / 3 / 5 per show, per device, default Off,
   fe#279; the rules card and Settings, only under `useDownloadsOffered`). Each followed show's newest
   N episodes that are ON their server are kept here; the app never asks a server to fetch one for it
