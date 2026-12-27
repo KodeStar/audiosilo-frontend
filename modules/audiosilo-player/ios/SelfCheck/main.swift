@@ -403,6 +403,17 @@ do {
         "with no known length there is no end to move to: ended alone")
 }
 
+// MARK: - A seek still landing (fe#724)
+
+do {
+  func rewind(_ max: Double, _ pausedFor: Double, seekOut: Bool = false) -> Double? {
+    TransportReports.resumeRewind(max: max, pausedFor: pausedFor, seekOut: seekOut)
+  }
+  check(rewind(10, 4) == 4 && rewind(10, 60) == 10, "a play steps back as long as the pause, up to the most")
+  check(rewind(0, 60) == nil && rewind(10, 0.5) == nil, "not with it off, nor after a blink")
+  check(rewind(10, 60, seekOut: true) == nil, "never over a seek still on its way, whoever made it")
+}
+
 // MARK: - A remote skip on an item not ready yet (fe#510, fe#543)
 
 do {

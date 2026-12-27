@@ -2623,8 +2623,9 @@ media GETs only.
   `ChapterClips.swift` the pure chapter-clip maths; `VoiceBoostTap.swift` + `VoiceBoostDSP.swift`
   Voice boost; `AudioEngine+CarPlay.swift` what the CarPlay templates read (the loaded book from
   `load`'s `book`, the chapters, the rate); the scene and CarPlay files are under Car below. A
-  native change needs a full rebuild; only `ChapterClips` and `VoiceBoostDSP` have a host check
-  (Tests below). Known iOS gotchas handled in `AudioEngine.swift`:
+  native change needs a full rebuild; only the pure parts (`ChapterClips`, `TransportReports`,
+  `TrackKeys`, `VoiceBoostDSP` and the like) have a host check (Tests below). Known iOS gotchas
+  handled in `AudioEngine.swift`:
   - **Seek before ready.** Seeking a freshly-created `AVPlayerItem` before it reaches
     `.readyToPlay` is silently dropped (esp. streaming) - this made resume start from
     0. The resume/skip start position is **deferred** until `.readyToPlay`
@@ -2640,6 +2641,10 @@ media GETs only.
     on every `timeControlStatus` change, whole-info rewrite and `reset`) because the
     **Simulator** honours it: without it CarPlay's Simulator window reads the app as paused. It
     is not the earbud fix; don't lean on it on a device.
+  - **Auto-rewind never replaces a seek still landing** (fe#724): a play soon after a pause steps
+    back only with no seek out, the app's own or a remote one (`seekOut`, `pendingSeek`;
+    `TransportReports.resumeRewind`). The player can still read the place before the seek, and a
+    rewind from there would replace it.
   - **Interruption auto-resume.** Only resume on interruption `.ended` if we were
     actually playing when it began (`wasPlayingBeforeInterruption`) - otherwise the
     charging chime (a brief interruption) resumes a paused book.

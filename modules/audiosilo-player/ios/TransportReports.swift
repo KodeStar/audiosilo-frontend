@@ -1,11 +1,20 @@
-// What the engine sends when AVQueuePlayer runs out of items (fe#510), and where a remote skip
-// lands. Pure, so the host self-check covers it (SelfCheck/run.sh).
+// What the engine sends when AVQueuePlayer runs out of items (fe#510), where a remote skip lands,
+// and what a seek still landing allows (fe#724). Pure, so the host self-check covers it
+// (SelfCheck/run.sh).
 enum TransportReports {
   /// Where a remote seek inside a file lands: no further than the file's end (`length`, when
   /// known), whichever file it is (fe#510, fe#543), and never before its start.
   static func remoteSkipTarget(_ seconds: Double, length: Double) -> Double {
     let target = max(0, seconds)
     return length.isFinite && length > 0 ? min(length, target) : target
+  }
+
+  /// How far back `play` steps after a pause (auto-rewind), or nil for none. None while a seek is
+  /// still landing (`seekOut`, anyone's: fe#724): the player can still read the place before it,
+  /// and a second seek would replace it.
+  static func resumeRewind(max: Double, pausedFor: Double, seekOut: Bool) -> Double? {
+    let rewind = min(max, pausedFor)
+    return !seekOut && rewind > 0.5 ? rewind : nil
   }
 
   /// This near a file's start a press back leaves it even when the length before is unknown.

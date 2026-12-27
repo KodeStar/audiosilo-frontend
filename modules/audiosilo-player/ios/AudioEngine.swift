@@ -405,14 +405,12 @@ final class AudioEngine: NSObject {
     // Reclaim the audio session so we're the active Now Playing app when (re)starting
     // - another app may have taken it since we last played.
     try? AVAudioSession.sharedInstance().setActive(true)
-    if remoteSeekTarget == nil, pendingSeek == 0, autoRewindMax > 0, let p = pausedAt, let item = player.currentItem {
-      let elapsed = Date().timeIntervalSince(p)
-      let rewind = min(autoRewindMax, elapsed)
-      if rewind > 0.5 {
-        // Auto-rewind is the engine's own move, never a remote one: no onRemoteMove.
-        let target = max(0, item.currentTime().seconds - rewind)
-        item.seek(to: CMTime(seconds: target, preferredTimescale: 1000))
-      }
+    if let p = pausedAt, let item = player.currentItem,
+       let rewind = TransportReports.resumeRewind(max: autoRewindMax, pausedFor: Date().timeIntervalSince(p),
+                                                  seekOut: seekOut != nil || pendingSeek > 0) {
+      // Auto-rewind is the engine's own move, never a remote one: no onRemoteMove.
+      let target = max(0, item.currentTime().seconds - rewind)
+      item.seek(to: CMTime(seconds: target, preferredTimescale: 1000))
     }
     pausedAt = nil
     // A resume/skip seek hasn't landed yet - start the moment it does, so playback
