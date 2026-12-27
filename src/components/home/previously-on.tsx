@@ -94,20 +94,21 @@ export async function resumeWithOverlap(
 }
 
 /** `resumeWithOverlap`, then a phone opens the full player over the book's page, as
- * every Home start does. Rejects when the book could not start; nothing happens when the
- * listener pressed something else meanwhile (`overtaken`). */
+ * every Home start does. Rejects when the book could not start; resolves false, with nothing
+ * opened, when the listener pressed something else meanwhile (`overtaken`). */
 function useResumeWithOverlap() {
   const phone = useLayout() === 'phone';
   const { openBook, openPlayer } = useOpen();
   return async (at: BookAt, saved: SavedPlace) => {
     const press = startPressed();
     const started = await resumeWithOverlap(at, saved, press);
-    if (!started && overtaken(press)) return;
+    if (!started && overtaken(press)) return false;
     if (!started) throw new Error('connection gone');
     if (phone) {
       openBook(at.connectionId, at.libraryId, at.path);
       openPlayer(at.connectionId, at.libraryId, at.path);
     }
+    return true;
   };
 }
 
@@ -168,7 +169,10 @@ function PreviouslyOnBody({ at, saved }: { at: BookAt; saved?: SourcedProgress }
   const onResume = () => {
     setBusy(true);
     resume(at, saved)
-      .then(() => dismiss(key))
+      // Pressed over: the book never started, so the card stays.
+      .then((started) => {
+        if (started) dismiss(key);
+      })
       .catch((e: unknown) => {
         console.warn('[home] resume with overlap failed', e);
         playFailedToast(e, t('home.now.resumeFailed'));

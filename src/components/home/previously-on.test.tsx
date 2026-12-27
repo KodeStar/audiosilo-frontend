@@ -208,6 +208,17 @@ describe('PreviouslyOnCard', () => {
     expect(overtaken((mockStart.mock.calls[0][2] as { press: number }).press)).toBe(true);
     expect(mockPush).not.toHaveBeenCalled();
     expect(mockToast).not.toHaveBeenCalled();
+    // The book never started: its recap and Resume stay.
+    expect(screen.getByText('Resume, with 30 seconds of overlap')).toBeTruthy();
+  });
+
+  it('leaves Home once the book started', async () => {
+    mockLookup.mockResolvedValue({ kind: 'empty' });
+    mockStart.mockResolvedValue(true);
+    const other = { ...at, path: 'Sanderson/Started' };
+    await render(<PreviouslyOnCard at={other} saved={{ ...saved, path: other.path }} />);
+    await fireEvent.press(screen.getByText('Resume, with 30 seconds of overlap'));
+    await waitFor(() => expect(screen.queryByTestId('previously-on')).toBeNull());
   });
 
   // The card is always dark (a scoped theme), but the Resume spinner took the app theme's
