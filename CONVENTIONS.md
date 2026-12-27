@@ -4864,7 +4864,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   each book's last heard cut in `sent-places.json`, written atomically as it queues spans, before
   either uploader sends them (the ids, `after` and retirement: the Wear OS section, fe#460). Removing a download, finishing a book or taking a finished row drops
   its cut. While older listening still waits, a marker keeps it from restoring that cut. Signing
-  out removes the file.
+  out removes the file, once and not book by book; one that can't be removed is emptied in place
+  (`JSONFile.write(nil)`), and one still naming another account counts as none and is written over
+  (fe#459).
   On relaunch the outbox recovers the signed-in account's cuts and the last heard cut per book in
   queue order. A newer local place still wins. Another device's place is
   offered (Jump / Stay) under `offerOf` and the throttles, only from a live answer, also for a

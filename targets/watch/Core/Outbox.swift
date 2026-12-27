@@ -260,6 +260,7 @@ final class Outbox {
   /// queue order. The one open span recovered at launch (`recoverSpan` closes it into the outbox
   /// and returns it) can be an older span whose removal failed, so compare its end with the cut
   /// already in the queue, unless it opened after the book's newest record (`OpenSpan.after`).
+  /// Another account's record that could not go as it left counts as none, and is written over.
   func restorePlaces(for accountId: String?, into places: PlaceStore, recoverSpan: () -> OpenSpan? = { nil }) {
     guard let accountId, placeAccount != accountId else {
       _ = recoverSpan()
@@ -269,8 +270,7 @@ final class Outbox {
     let left = recoverSpan()
     let waited = events.prefix(queued)
     placeAccount = accountId
-    var kept = sentPlaces ?? SentPlaces(accountId: accountId)
-    guard kept.accountId == accountId else { return }
+    var kept = accountPlaces ?? SentPlaces(accountId: accountId)
     let records = kept.books
     kept.books.merge(SentPlace.lastHeard(in: waited)) { old, new in
       old.overtaken(by: new, in: waited) ? new : SentPlace.newer(old, new)
@@ -324,8 +324,7 @@ final class Outbox {
     guard let placeAccount else { return }
     let cuts = SentPlace.lastHeard(in: events[...])
     guard !cuts.isEmpty else { return }
-    var kept = sentPlaces ?? SentPlaces(accountId: placeAccount)
-    if kept.accountId != placeAccount { kept = SentPlaces(accountId: placeAccount) }
+    var kept = accountPlaces ?? SentPlaces(accountId: placeAccount)
     kept.books.merge(cuts) { _, cut in cut }
     savePlaces(kept)
   }

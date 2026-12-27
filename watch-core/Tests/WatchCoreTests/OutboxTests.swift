@@ -167,10 +167,6 @@ final class OutboxTests: XCTestCase {
 
     let restored = PlaceStore(url: url)
     XCTAssertEqual(restored.place(heard.ref), stale)
-    let wrongAccount = PlaceStore(url: nil)
-    outbox(dir).restorePlaces(for: "b", into: wrongAccount)
-    XCTAssertNil(wrongAccount.place(heard.ref))
-
     let next = outbox(dir)
     // An older open span can be recovered again before the launch restores places.
     next.restorePlaces(for: "a", into: restored) {
@@ -189,6 +185,26 @@ final class OutboxTests: XCTestCase {
     let rewind = Resume.plan(local: restored.place(heard.ref), row: own, deviceId: deviceId, ackVersion: 25, timeline: book1800)
     XCTAssertTrue(rewind.tookRow)
     XCTAssertEqual(rewind.position, 300)
+  }
+
+  // fe#459: a file left by another account (its removal failed) neither lends its places nor stops
+  // this account's queue from giving back its own, and is written over.
+  func testAnotherAccountsRecordsCountAsNone() throws {
+    let dir = try tempDir(self)
+    let first = outbox(dir)
+    first.restorePlaces(for: "a", into: PlaceStore(url: nil))
+    first.append([listen("theirs", path: "Their book")])
+    let theirs = try Data(contentsOf: dir.appendingPathComponent("sent-places.json"))
+    first.discardAll()
+    let heard = cut("heard", from: 625.48, to: 640.73, at: "2026-10-25T07:33:30Z")
+    outbox(dir).append([heard])
+    try theirs.write(to: dir.appendingPathComponent("sent-places.json"))
+
+    let places = PlaceStore(url: nil)
+    outbox(dir).restorePlaces(for: "b", into: places)
+    XCTAssertEqual(places.place(heard.ref)?.position, 640.73)
+    XCTAssertNil(places.place(listen("theirs", path: "Their book").ref))
+    XCTAssertEqual(try sentBooks(in: dir), [heard.ref.key])
   }
 
   func testRecoveryUsesOutboxOrderAcrossAClockChangeAndIgnoresAnEmptyResume() throws {
@@ -1447,16 +1463,7 @@ final class OutboxTests: XCTestCase {
     XCTAssertEqual(outbox(dir).events.map(\.id), ["kept"])
   }
 
-  /// A folder nothing can be moved in or out of, until the returned closure lets it be again
-  /// (skipped where permissions don't hold, as for root).
-  private func sealed(_ dir: URL) throws -> () -> Void {
-    let fm = FileManager.default
-    try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
-    let open = { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
-    addTeardownBlock { _ = open() }
-    try XCTSkipIf(fm.isWritableFile(atPath: dir.path), "permissions are not enforced here")
-    return { _ = open() }
-  }
+  private func sealed(_ dir: URL) throws -> () -> Void { try WatchCoreTests.sealed(dir, self) }
 
   // A damaged outbox that can't be moved aside either stays in the way: the next save must not
   // write over it, and moves it once it can.

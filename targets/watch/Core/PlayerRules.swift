@@ -468,14 +468,12 @@ final class PlaceStore {
     write(places)
   }
 
-  func remove(_ ref: BookRef) {
-    places[ref.key] = nil
-    write(places)
-  }
+  func remove(_ ref: BookRef) { remove(keys: [ref.key]) }
 
-  /// Drop the places of these books (`BookRef.key`): written only when one was kept.
+  /// Drop the places of these books (`BookRef.key`): written only when one was kept, or the file
+  /// can still hold one (`saved`).
   func remove(keys: some Collection<String>) {
-    guard keys.contains(where: { places[$0] != nil }) else { return }
+    guard !saved || keys.contains(where: { places[$0] != nil }) else { return }
     for key in keys { places[key] = nil }
     write(places)
   }

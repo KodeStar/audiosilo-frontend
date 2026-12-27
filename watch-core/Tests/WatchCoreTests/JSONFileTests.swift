@@ -28,6 +28,17 @@ func unlock(_ url: URL) throws {
   try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
 }
 
+/// A folder nothing can be moved in or out of, until the returned closure lets it be again
+/// (skipped where permissions don't hold, as for root).
+func sealed(_ dir: URL, _ test: XCTestCase) throws -> () -> Void {
+  let fm = FileManager.default
+  try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+  let open = { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+  test.addTeardownBlock { _ = open() }
+  try XCTSkipIf(fm.isWritableFile(atPath: dir.path), "permissions are not enforced here")
+  return { _ = open() }
+}
+
 final class JSONFileTests: XCTestCase {
   func testLoadTellsMissingValueUnreadableAndCorruptApart() throws {
     let dir = try tempDir(self)
@@ -43,6 +54,26 @@ final class JSONFileTests: XCTestCase {
     try Data("not json".utf8).write(to: file.url)
     guard case .corrupt = file.load() else { return XCTFail("it reads but does not decode") }
     XCTAssertNil(file.read())
+  }
+
+  // fe#459: a file that can't be removed is emptied, so what signing out dropped never comes back.
+  func testAFileThatCantBeRemovedIsEmptied() throws {
+    let dir = try tempDir(self)
+    let file = JSONFile<[String]>(url: dir.appendingPathComponent("doc.json"))
+    XCTAssertTrue(file.write(nil), "none there: nothing to remove")
+    XCTAssertTrue(file.write(["one"]))
+    let reopen = try sealed(dir, self)
+    XCTAssertTrue(file.write(nil))
+    XCTAssertNil(file.read())
+    reopen()
+    XCTAssertTrue(file.write(["two"]))
+    let shut = try sealed(dir, self)
+    try lock(file.url)
+    XCTAssertFalse(file.write(nil), "neither removed nor emptied")
+    try unlock(file.url)
+    shut()
+    XCTAssertTrue(file.write(nil))
+    guard case .missing = file.load() else { return XCTFail("removed once it can be") }
   }
 
   func testMoveAsideKeepsTheFileBesideIt() throws {
@@ -83,5 +114,23 @@ final class StoreReloadTests: XCTestCase {
     places.reload()
     XCTAssertEqual(acks.ackVersion(ref), 7)
     XCTAssertEqual(places.place(ref)?.position, 120)
+  }
+
+  // fe#459: a removal writes the file only when it changes it, or an earlier write failed.
+  func testRemovingAPlaceWritesOnlyWhatChanges() throws {
+    let dir = try tempDir(self)
+    let url = dir.appendingPathComponent("places.json")
+    let ref = BookRef(libraryId: 1, path: "A/Book")
+    let places = PlaceStore(url: url)
+    places.remove(ref)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "nothing kept, nothing written")
+    places.set(ref, LocalPlace(position: 120, at: Date(timeIntervalSince1970: 1_800_000_000)))
+    let reopen = try sealed(dir, self)
+    places.remove(ref)
+    XCTAssertFalse(places.saved)
+    reopen()
+    places.remove(ref)
+    XCTAssertTrue(places.saved)
+    XCTAssertNil(PlaceStore(url: url).place(ref), "the refused write is asked again")
   }
 }

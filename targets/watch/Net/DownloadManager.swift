@@ -82,7 +82,8 @@ final class DownloadManager: ObservableObject {
   var account: () -> Account? = { nil }
   /// Told whenever the list changes (watch-state).
   var onChange: (() -> Void)?
-  /// Removing the book that is playing stops it first and closes its span.
+  /// Removing the book that is playing stops it first and closes its span, and its place goes. Not
+  /// asked as the account leaves (`removeAll`), where every place and record goes at once.
   var willRemove: ((BookRef) -> Void)?
 
   /// Whether the app is in the foreground: the rendition polling runs only then. False until it
@@ -260,6 +261,11 @@ final class DownloadManager: ObservableObject {
   func remove(_ ref: BookRef) {
     guard let r = record(ref) else { return }
     willRemove?(ref)
+    drop(r)
+  }
+
+  /// A book's record goes with everything of it.
+  private func drop(_ r: DownloadRecord) {
     discard(r)
     records.removeAll { $0.id == r.id }
     save()
@@ -310,7 +316,7 @@ final class DownloadManager: ObservableObject {
     requeue = DownloadRequeue()
     pendingChecks.removeAll()
     resumes.removeAll()
-    for r in records { remove(r.ref) }
+    for r in records { drop(r) }
     BackgroundDownloads.shared.cancelAll()
     if !loaded {
       _ = deferred.take(ownedBy: [])
