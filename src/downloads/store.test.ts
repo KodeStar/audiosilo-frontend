@@ -4995,12 +4995,12 @@ describe('the offline companion (community metadata kept with a download)', () =
 describe('whose download goes first', () => {
   const settle = () => new Promise((r) => setTimeout(r, 0));
   afterEach(() => {
-    useSettings.setState({ keepEpisodes: 0 });
+    useSettings.setState({ keepAhead: 0, keepEpisodes: 0 });
     mockFetchQuery.mockReset().mockRejectedValue(new Error('not mocked'));
   });
 
   it("the listener's own, then the next books, then the latest episodes", async () => {
-    useSettings.setState({ keepEpisodes: 1, autoDownloadNext: 'wifi' });
+    useSettings.setState({ keepAhead: 2, keepEpisodes: 1, autoDownloadNext: 'wifi' });
     mockFetchQuery.mockResolvedValue({ episode: { downloaded: true } });
     mockResolveClient.mockReturnValue({
       coverUrl: () => 'cover',
@@ -5048,8 +5048,9 @@ describe('whose download goes first', () => {
   });
 });
 
-// fe#718: the network rule is asked as a next book is planned, and again as its turn comes.
-describe('a next book whose turn comes on another network', () => {
+// fe#718: the network rule and the setting are asked as a next book is planned, and again as
+// its turn comes.
+describe('a next book whose turn comes on another network, or with the setting Off', () => {
   const settle = async () => {
     for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
   };
@@ -5092,7 +5093,7 @@ describe('a next book whose turn comes on another network', () => {
   beforeEach(() => {
     streamed = [];
     mockFetchServerProgress.mockClear();
-    useSettings.setState({ autoDownloadNext: 'wifi' });
+    useSettings.setState({ autoDownloadNext: 'wifi', keepAhead: 2 });
     mockCanAutoDownload.mockReset().mockResolvedValue(true);
     mockResolveClient.mockReturnValue({
       coverUrl: () => 'cover',
@@ -5100,7 +5101,10 @@ describe('a next book whose turn comes on another network', () => {
       streamUrl: (_lib: number, file: string) => file,
     } as unknown as ApiClient);
   });
-  afterEach(() => mockCanAutoDownload.mockReset().mockResolvedValue(true));
+  afterEach(() => {
+    useSettings.setState({ keepAhead: 0 });
+    mockCanAutoDownload.mockReset().mockResolvedValue(true);
+  });
 
   it('downloads on Wi-Fi still', async () => {
     await queueBehind('First 1', 'Ahead 1', 'keep-ahead');
@@ -5128,6 +5132,22 @@ describe('a next book whose turn comes on another network', () => {
     expect(at('Ahead 2')?.status).toBe('downloaded');
   });
 
+  it('is dropped unmarked once the setting is Off, not at a lower number', async () => {
+    await queueBehind('First 5', 'Ahead 5', 'keep-ahead');
+    useSettings.setState({ keepAhead: 1 });
+    letGo();
+    await settle();
+    expect(at('Ahead 5')?.status).toBe('downloaded');
+    await queueBehind('First 6', 'Ahead 6', 'keep-ahead');
+    useSettings.setState({ keepAhead: 0 });
+    letGo();
+    await settle();
+    expect(at('First 6')?.status).toBe('downloaded');
+    expect(at('Ahead 6')).toBeUndefined();
+    expect(streamed.filter((url) => url.startsWith(path('Ahead 6')))).toEqual([]);
+    expect(isDeclined('c1', 2, path('Ahead 6'))).toBe(false);
+  });
+
   it.each<[string, DownloadOrigin | undefined]>([
     ['started', 'auto'],
     ['asked for', undefined],
@@ -5136,6 +5156,7 @@ describe('a next book whose turn comes on another network', () => {
     await queueBehind(`First ${what}`, next, 'keep-ahead');
     await expect(ask(next, origin)).resolves.toBe('exists');
     mockCanAutoDownload.mockResolvedValue(false);
+    useSettings.setState({ keepAhead: 0 });
     letGo();
     await settle();
     expect(at(next)).toMatchObject({ status: 'downloaded', origin: origin ?? 'listener' });

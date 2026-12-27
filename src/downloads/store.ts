@@ -2478,17 +2478,20 @@ async function runOne(key: string, waited: boolean) {
   let plan: ReturnType<typeof retryPlan> | null = null;
   const handled = new Set<string>();
   const originNow = () => useDownloads.getState().entries[key]?.origin;
-  // Whether the run ends here, as one planned ahead that may not be fetched now (the network
-  // rule, which was asked when it was planned, perhaps long ago; a latest episode also
-  // `latestMayRun`) or one stopped while that was asked. Dropped unmarked: its planner plans it
-  // again once it may. Only while it is a planner's (a listener who asks for it meanwhile gets
-  // their download).
+  // Whether the run ends here, as one planned ahead that may not be fetched now or one stopped
+  // while that was asked. The network rule and its own setting were asked when it was planned,
+  // perhaps long ago; a latest episode's item is asked too (`latestMayRun`). A next book goes
+  // only once its setting is Off: a lower number plans fewer, and leaves what is queued.
+  // Dropped unmarked: its planner plans it again once it may. Only while it is a planner's (a
+  // listener who asks for it meanwhile gets their download).
   const turnedAway = async (itemAge: number) => {
     const origin = originNow();
     if (!isPlannedAhead(origin)) return false;
     const mayRun =
       (await networkAllows()) &&
-      (origin !== 'episodes' || (await latestMayRun(api, entry, itemAge)));
+      (origin === 'episodes'
+        ? await latestMayRun(api, entry, itemAge)
+        : useSettings.getState().keepAhead > 0);
     if (!live()) return true;
     if (mayRun || !isPlannedAhead(originNow())) return false;
     void removeEntry(key);

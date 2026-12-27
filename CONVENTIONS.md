@@ -6809,8 +6809,9 @@ are asked, at most 10,000 rows.
   never changes the playback store. Its reads can wait for the network (a held query), so it asks
   the network rule again right before each book starts (`startOne`): a plan made on Wi-Fi never
   starts on the mobile data that came back. A queued one can wait for long, so the store asks it
-  once more as its turn comes (`turnedAway` in `runOne`, fe#718): a no drops it unmarked, and
-  its planner plans it again once Wi-Fi is back. The book you start and the listener's own are
+  once more as its turn comes (`turnedAway` in `runOne`, fe#718), and whether this setting is
+  still on (Off only: a lower number leaves what is queued): a no drops it unmarked, and its
+  planner plans it again once Wi-Fi is back or the setting is on. The book you start and the listener's own are
   never asked, nor a waiting next book they start or ask for (it takes that origin). After held
   reads, the controller checks the loaded book and settings before publishing slots or downloading.
   A book change schedules a plan for the new book.
