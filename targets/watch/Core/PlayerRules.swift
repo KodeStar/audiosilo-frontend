@@ -259,8 +259,11 @@ extension LocalPlace {
     self.init(position: end.pos, file: end.file, filePos: end.filePos, at: at, speed: speed)
   }
 
+  /// The later of a place kept and a cut's. The same moment is the kept one's: a cut's time is
+  /// rounded to the millisecond on the wire, so it can read as later than the place set right after
+  /// it, which has the speed just chosen (fe#459). Wear's writer cuts the fraction off instead.
   static func newer(_ kept: LocalPlace, _ cut: LocalPlace) -> LocalPlace {
-    cut.at > kept.at ? cut : kept
+    Resume.micros(from: kept.at, to: cut.at) > Resume.SAME_MOMENT * 1_000_000 ? cut : kept
   }
 
   /// A cut this watch sent, dated on the watch's clock so a later local seek still wins: its own
@@ -396,7 +399,7 @@ enum Resume {
   /// Whole microseconds between two times, as Wear's Core compares: a Date's seconds are a Double
   /// that carries about 0.1 µs of rounding, so a cut exactly SAME_MOMENT later could otherwise read
   /// as later.
-  private static func micros(from: Date, to: Date) -> Double {
+  fileprivate static func micros(from: Date, to: Date) -> Double {
     (to.timeIntervalSince(from) * 1_000_000).rounded()
   }
 

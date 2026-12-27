@@ -412,6 +412,32 @@ final class OutboxTests: XCTestCase {
     }
   }
 
+  // fe#459: the speed changed, playing or paused, stands through a kill right behind it, whichever
+  // way the cut's own time was rounded to the millisecond (`WatchAudioEngine.setRate`).
+  func testASpeedChangeStandsThroughAKillRightBehindIt() throws {
+    for playing in [true, false] {
+      for fraction in [0.0, 0.0002, 0.0005, 0.0008] {
+        let dir = try tempDir(self)
+        let store = MemorySpanStore()
+        let first = launch(dir, store)
+        recover(first)
+        first.spans.open(book, at: at(0), speed: 1)
+        play(first, to: 5)
+        clock.advance(2 + fraction)
+        if playing {
+          first.spans.cut(book, at: at(7), playing: true, speed: 2)
+        } else {
+          first.spans.close(at: at(7))
+        }
+        first.places.set(folder, LocalPlace(at(7), at: clock.now, speed: 2))
+        let next = launch(dir, store)
+        recover(next)
+        XCTAssertEqual(next.places.place(folder)?.position, 7, "playing \(playing), +\(fraction)")
+        XCTAssertEqual(next.places.place(folder)?.speed, 2, "playing \(playing), +\(fraction)")
+      }
+    }
+  }
+
   // A finished server row taken at play forgets the old place (a marker) and the book starts
   // again; a kill before the restart's first cut resumes where the restart was heard.
   func testARestartAfterAFinishedRowKeepsItsPlaceThroughAKillBeforeItsFirstCut() throws {

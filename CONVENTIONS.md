@@ -4868,7 +4868,9 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   (`JSONFile.write(nil)`), and one still naming another account counts as none and is written over
   (fe#459).
   On relaunch the outbox recovers the signed-in account's cuts and the last heard cut per book in
-  queue order. A newer local place still wins. Another device's place is
+  queue order. A newer local place still wins, and one of the same moment does too
+  (`LocalPlace.newer`, `SAME_MOMENT`: a cut's time is rounded to the millisecond, and a kill right
+  after a speed change gave the old speed back, fe#459). Another device's place is
   offered (Jump / Stay) under `offerOf` and the throttles, only from a live answer, also for a
   loaded book when the app comes to the foreground with it not playing and when it plays again
   after a minute's pause; an offer
