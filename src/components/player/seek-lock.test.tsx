@@ -1,5 +1,5 @@
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import { type StyleProp, StyleSheet, type ViewStyle } from 'react-native';
+import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
+import { Platform, type StyleProp, StyleSheet, type ViewStyle } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import {
   createGestureController,
@@ -231,6 +231,33 @@ describe('while locked', () => {
     const row = screen.getByRole('button', { name: /^Part 3.*, locked$/ });
     expect(row).toBeDisabled();
     expect(dimmed(row)).toBe(false);
+  });
+
+  // Android switches a view announced as disabled off: a touch lands only on a child of it.
+  it('takes a press anywhere on the button on Android, its slop included', async () => {
+    const prevOS = Platform.OS;
+    Platform.OS = 'android';
+    try {
+      useSettings.setState({ seekLocked: true });
+      await render(<TransportControls />);
+      const next = screen.getByRole('button', { name: 'Next chapter, locked' });
+      const surface = within(next).getByTestId('seek-lock-surface');
+      expect(StyleSheet.flatten(surface.props.style)).toEqual({
+        position: 'absolute',
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
+      });
+      expect(surface).toHaveProp('hitSlop', next.props.hitSlop);
+      await fireEvent.press(surface);
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(moved()).toBe(0);
+      await act(async () => useSettings.setState({ seekLocked: false }));
+      expect(screen.queryByTestId('seek-lock-surface')).toBeNull();
+    } finally {
+      Platform.OS = prevOS;
+    }
   });
 
   it('shows one hint for a drag, no scrub, and none for a scroll that starts on the bar', async () => {

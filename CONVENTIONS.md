@@ -7063,7 +7063,8 @@ Route-driven side effects (search reset on leaving the Search tab, browse scroll
   use one of the three.** Locked, a control is announced as disabled with ", locked" in its name,
   but is never really `disabled`, which would swallow the press and its hint; on the web the
   attribute is set on the element (react-native-web turns `aria-disabled` on a button into
-  `disabled`). Live meanwhile: play, speed, sleep,
+  `disabled`), and on Android, where that state switches the native view off and only its children
+  take a touch, a locked button holds one child its own size. Live meanwhile: play, speed, sleep,
   volume, the Undo chip, a jump to a bookmark or note, the book page's own chapter list, the
   full-screen reader, the web's keys (`ownsArrows` gives them back the arrows over a locked slider),
   the lock screen, headphones and the car. Kids mode's player has no padlock and ignores the lock.

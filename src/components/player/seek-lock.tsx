@@ -1,7 +1,14 @@
 import type { TFunction } from 'i18next';
 import { type ReactNode, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Platform, type StyleProp, View, type ViewInstance, type ViewStyle } from 'react-native';
+import {
+  Platform,
+  type StyleProp,
+  StyleSheet,
+  View,
+  type ViewInstance,
+  type ViewStyle,
+} from 'react-native';
 
 import { AnimatedPressable, type AnimatedPressableProps } from '@/components/ui/animated-pressable';
 import { Icon } from '@/components/ui/icon';
@@ -75,7 +82,9 @@ const LOCKED_OPACITY = 0.45;
  * press shows the hint, and it is dimmed and announced as disabled, with why. It is never
  * really `disabled`: that would swallow the press and its hint. On the web the attribute is
  * set on the element, since react-native-web turns `aria-disabled` on a button into a real
- * `disabled`, which takes no click.
+ * `disabled`, which takes no click. On Android the state switches the native view off
+ * (`setEnabled(false)`), and a touch then lands only on a child of it: a locked button holds
+ * one its own size, slop and all, or a press beside its icon would show nothing.
  */
 export function SeekPressable({
   onPress,
@@ -110,6 +119,14 @@ export function SeekPressable({
       accessibilityState={locked ? { ...accessibilityState, disabled: true } : accessibilityState}
       className={cn(className, locked && Platform.select({ web: 'cursor-not-allowed' }))}
     >
+      {locked && Platform.OS === 'android' ? (
+        <View
+          testID="seek-lock-surface"
+          collapsable={false}
+          hitSlop={props.hitSlop}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : null}
       {/* The content is dimmed, not the button: a press on the web animates its opacity, and
           leaves it at 1. */}
       {locked && dim ? <View style={{ opacity: LOCKED_OPACITY }}>{children}</View> : children}
