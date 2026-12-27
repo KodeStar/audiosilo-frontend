@@ -7,6 +7,7 @@ import type { BookRef } from '@/api/types';
 import { finishedHref } from '@/lib/paths';
 import { sharedStart } from '@/lib/shared-start';
 import { whenActive } from '@/lib/when-active';
+import { useEpisodeFetch } from '@/playback/episode-fetch';
 import { noPress } from '@/playback/latest-press';
 import { useSleepTimer } from '@/playback/sleep-timer';
 import {
@@ -23,7 +24,7 @@ import { useSettings } from '@/stores/settings';
 
 import { advanceTo, useAutoPlayHold } from './end-of-book';
 import { dropFromQueue } from './queue-drop';
-import { startUnderWay } from './start-book';
+import { startsSettled, startUnderWay } from './start-book';
 
 /** The route on screen, as `BookEndedRoute` last saw it; null while no root layout is
  * mounted (a car-only session: Android's headless task, a CarPlay-first launch). */
@@ -165,12 +166,13 @@ function handleBookEnded(info: FinishedBook, held: boolean): void {
       if (!held && useSettings.getState().autoPlayNext && (await playNextInPlace(info))) return;
       whenActive(() =>
         whenRouted(() => {
-          if (waitingCredits !== info) return;
-          waitingCredits = null;
           // Something else started meanwhile (the lock screen, a widget, the car), or is on
           // its way: the credits would talk over it.
-          if (usePlayer.getState().nowPlaying || startUnderWay()) return;
-          goToFinished(info, route);
+          unlessStarted(() => {
+            if (waitingCredits !== info) return;
+            waitingCredits = null;
+            goToFinished(info, route);
+          });
         }),
       );
     })();
@@ -190,13 +192,34 @@ function endEpisode(info: FinishedBook, finished: BookRef, held: boolean): void 
   void dropFromQueue(info.connectionId, [finished]);
   void (async () => {
     if (!held && useSettings.getState().autoPlayNext && (await playNextInPlace(info, true))) return;
-    whenActive(() => {
+    whenActive(() =>
       // Left open for a start on its way (Up next's Play over the full player), which it shows.
-      if (usePlayer.getState().nowPlaying || startUnderWay() || route !== '/player') return;
-      const nav = rootRouter ?? router;
-      if (nav.canGoBack()) nav.back();
-    });
+      unlessStarted(() => {
+        if (route !== '/player') return;
+        const nav = rootRouter ?? router;
+        if (nav.canGoBack()) nav.back();
+      }),
+    );
   })();
+}
+
+/**
+ * Run `then` unless something else is loaded, or a start the listener asked for is on its way:
+ * that one is what shows. Once it came to nothing (its server gone), `then` runs after all: with
+ * nothing loaded, the full player left open is a spinner with no way out. Not over an episode it
+ * handed to its fetch, which the player shows, nor over what was pressed since.
+ */
+function unlessStarted(then: () => void): void {
+  if (usePlayer.getState().nowPlaying) return;
+  if (!startUnderWay()) {
+    then();
+    return;
+  }
+  void startsSettled().then((stands) => {
+    if (!stands || useEpisodeFetch.getState().pending) return;
+    // The app can have left meanwhile, and on Android its activity too.
+    whenActive(() => whenRouted(() => unlessStarted(then)));
+  });
 }
 
 /** Resolve the next book and start it without opening the player (`advanceTo`). True

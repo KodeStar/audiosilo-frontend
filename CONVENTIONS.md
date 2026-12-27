@@ -3142,8 +3142,10 @@ media GETs only.
   after an end, `followPlayingBook`, a fetched episode, a retry) takes no press (`noPress`): it
   ends no start, a press after it ends it, and the next book and the address move stand back
   while a start is on its way (`startUnderWay`; the credits don't open over one, nor does an
-  episode's end close the full player on it). An address move ended by a press is made at a
-  later report. **A pause
+  episode's end close the full player on it, until that start came to nothing: `unlessStarted`,
+  as a player left open with nothing loaded is a spinner). An address move ended by a press is
+  made at a later report. The play-on past a partial download (`playOnNow`) ends only for a start
+  of another book: a play of its own book asks for the same, and it starts again. **A pause
   since** (`pausedAfter`) wins too: the book loads paused, as one pressed off while it loads
   (`pressDuringStart`), and an episode still to fetch is not fetched. Counted: the store's
   `toggle` and `retry`, a play of the loaded book while it plays already (a chapter row, the

@@ -237,9 +237,12 @@ export function startUnderWay(): boolean {
 }
 
 /** Resolves once no start made here is on its way (`startUnderWay`), however the last one ended:
- * a book that one won over knows then whether anything is loaded in its place. */
-export async function startsSettled(): Promise<void> {
+ * a book that one won over knows then whether anything is loaded in its place. False when the
+ * listener pressed something since the last of them (the loaded book, a book the player route is
+ * still reading). */
+export async function startsSettled(): Promise<boolean> {
   while (startUnderWay()) await latest?.start?.catch(() => false);
+  return !latest || !overtaken(latest.press);
 }
 
 async function startNow(
