@@ -1057,7 +1057,7 @@ class DurableRateTest {
       ProgressRow(ref.libraryId, ref.path, 15.0, 3600.0, false, version = 6, deviceId = DEVICE_ID,
         updatedAt = cut.endedAt, lastSpan = LastSpan(cut.endedAt, 15.0))
     val timeline = Timeline.of(makeBook(duration = 3600.0))
-    val plan = Resume.plan(place, row, DEVICE_ID, 6, timeline, waiting = true)
+    val plan = Resume.plan(place, row, DEVICE_ID, 6, timeline, waiting = next.outbox.events)
     assertEquals(75.0, plan.position, 0.0)
     assertFalse(plan.tookRow)
   }

@@ -270,6 +270,16 @@ extension LocalPlace {
       ?? ISOTime.parse(row.updatedAt).map { Resume.onWatchClock($0, clockSkewMs) }
     return at.map { LocalPlace(position: row.position, at: $0, speed: row.playbackSpeed) }
   }
+
+  /// This watch's own row as the place a play takes from it: `fromRow`, dated `now` at the latest.
+  /// A server ahead of the watch before any skew was measured (or a clock set back since) would date
+  /// it in the future, where it reads as newer than what is heard next. Shared cases:
+  /// own-row-date.json.
+  static func taken(_ row: ProgressRow, clockSkewMs: Double, now: Date) -> LocalPlace? {
+    guard var place = fromRow(row, clockSkewMs: clockSkewMs) else { return nil }
+    place.at = min(place.at, now)
+    return place
+  }
 }
 
 extension SpanEvent {
@@ -302,15 +312,16 @@ enum Resume {
   /// end when the row names it, `lastSpan`, and never a cut the server remapped). Take the server's
   /// place when the watch has none. A place at the end (or a finished row taken) starts again
   /// from 0 with an `unfinish` and a `restart` span. A place the watch keeps over the row may still be offered
-  /// (`Offers.offerOf`). `waiting`: the book has events still to send (this watch's own unfinish
-  /// may be among them, so the server's finished row is not news). The end is read where the place
+  /// (`Offers.offerOf`). `waiting`: the book's events still to send, in queue order (this watch's
+  /// own unfinish may be among them, so the server's finished row is not news; and they say when the
+  /// place here follows the cut its own row holds, `followsCut`). The end is read where the place
   /// resumes in `timeline` (`Timeline.atEnd`): never from a file of unknown length (fe#660).
   static func plan(local: LocalPlace?, row: ProgressRow?, deviceId: String, ackVersion: Int?, timeline: Timeline,
-                   waiting: Bool = false, clockSkewMs: Double = 0) -> ResumePlan
+                   waiting: [ListeningEvent] = [], clockSkewMs: Double = 0) -> ResumePlan
   {
     var take: ResumePlan
-    if let row, shouldTake(row, local: local, deviceId: deviceId, ackVersion: ackVersion, clockSkewMs: clockSkewMs)
-      || finishWins(row, local: local, ackVersion: ackVersion, waiting: waiting, clockSkewMs: clockSkewMs)
+    if let row, shouldTake(row, local: local, deviceId: deviceId, ackVersion: ackVersion, waiting: waiting, clockSkewMs: clockSkewMs)
+      || finishWins(row, local: local, ackVersion: ackVersion, waiting: !waiting.isEmpty, clockSkewMs: clockSkewMs)
     {
       take = ResumePlan(position: row.position, file: nil, filePos: nil, start: .resume, unfinish: false, tookRow: true)
       if row.finished { return restart(tookRow: true) }
@@ -320,7 +331,7 @@ enum Resume {
       // Finished on the server, this place newer and nothing of this watch's on its way (moved
       // back into the book after its end, not played then). A listen never unfinishes, so the
       // first span goes after an `unfinish`, as a deliberate move.
-      if row?.finished == true, !waiting {
+      if row?.finished == true, waiting.isEmpty {
         take.unfinish = true
         take.start = .jump
       }
@@ -339,25 +350,54 @@ enum Resume {
   }
 
   private static func shouldTake(_ row: ProgressRow, local: LocalPlace?, deviceId: String, ackVersion: Int?,
-                                 clockSkewMs: Double) -> Bool {
+                                 waiting: [ListeningEvent], clockSkewMs: Double) -> Bool {
     guard let local else { return true }
     guard let device = row.deviceId, !device.isEmpty else { return false }
     if device == deviceId {
       // A finished row follows finishWins. The ack can survive a failed place write, so the ack
-      // alone says nothing about which place survived: the cut is taken when it is newer here.
-      guard !row.finished, row.position != local.position, row.version >= (ackVersion ?? 0) else { return false }
+      // alone says nothing about which place survived: the cut is taken when it is newer here. Never
+      // at the place here already (a server's remap can move it a hair), which has the file too.
+      guard !row.finished, !(abs(row.position - local.position) <= REMAP_SLACK), row.version >= (ackVersion ?? 0),
+        !followsCut(local, row: row, waiting: waiting)
+      else { return false }
       // fe#421: a row the server moved onto its file order carries no file, so it never replaces
       // the place here. The cut is dated by its own end when the row names it (`fromRow`).
       let span = row.lastSpan
       if let span, abs(span.toPos - row.position) > REMAP_SLACK { return false }
       guard let sent = LocalPlace.fromRow(row, clockSkewMs: clockSkewMs) else { return false }
       guard span != nil else { return sent.at > local.at }
-      // In whole microseconds, as Wear's Core compares: a Date's seconds are a Double that carries
-      // about 0.1 µs of rounding, so a cut exactly SAME_MOMENT later could otherwise read as later.
-      return (sent.at.timeIntervalSince(local.at) * 1_000_000).rounded() > SAME_MOMENT * 1_000_000
+      return micros(from: local.at, to: sent.at) > SAME_MOMENT * 1_000_000
     }
     guard let updated = ISOTime.parse(row.updatedAt) else { return false }
     return row.version > (ackVersion ?? 0) && onWatchClock(updated, clockSkewMs) > local.at
+  }
+
+  /// Whether the place here came after the cut this watch's own row holds, by the watch's own order
+  /// and not by a clock: it is no older than the book's last heard event still waiting, and that
+  /// event followed the cut (made on the row's version or a later one, so once the watch had its
+  /// answer; or the cut itself still waits, its answer lost). An event from before the row says
+  /// nothing (a queue a full disk stopped writing holds old ones): the clocks decide then.
+  private static func followsCut(_ local: LocalPlace, row: ProgressRow, waiting: [ListeningEvent]) -> Bool {
+    let heard = waiting.compactMap { event -> SpanEvent? in
+      if case .listen(let span) = event, span.heardPlace { return span }
+      return nil
+    }
+    let sameMoment = SAME_MOMENT * 1_000_000
+    guard let last = heard.last, let ended = ISOTime.parse(last.endedAt), micros(from: ended, to: local.at) >= -sameMoment
+    else { return false }
+    if row.version > 0, last.baseVersion ?? 0 >= row.version { return true }
+    guard let cut = row.lastSpan, let cutEnded = ISOTime.parse(cut.endedAt) else { return false }
+    return heard.contains { span in
+      guard let end = ISOTime.parse(span.endedAt) else { return false }
+      return abs(micros(from: cutEnded, to: end)) < sameMoment && abs(span.toPos - cut.toPos) <= REMAP_SLACK
+    }
+  }
+
+  /// Whole microseconds between two times, as Wear's Core compares: a Date's seconds are a Double
+  /// that carries about 0.1 µs of rounding, so a cut exactly SAME_MOMENT later could otherwise read
+  /// as later.
+  private static func micros(from: Date, to: Date) -> Double {
+    (to.timeIntervalSince(from) * 1_000_000).rounded()
   }
 
   /// The phone's `serverFinishWins`: the server's finished row beats a newer place here when the

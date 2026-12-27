@@ -264,6 +264,7 @@ class ResumeTest {
     val local: VectorPlace? = null,
     val row: JsonObject,
     val ackVersion: Int? = null,
+    val waiting: List<JsonObject> = emptyList(),
     val clockSkewMs: Double? = null,
     val expect: VectorExpect,
   )
@@ -274,17 +275,49 @@ class ResumeTest {
   fun sharedOwnRowVectors() {
     val json = requireNotNull(javaClass.getResource("/resume-own-row.json")).readText()
     val vectors = Json.decodeFromString<List<OwnRowVector>>(json)
-    assertEquals(15, vectors.size)
+    assertEquals(21, vectors.size)
     for (v in vectors) {
       // The row as the server sends it, through the watch's own wire decoder.
       val row = Wire.json.decodeFromJsonElement(ProgressRow.serializer(), v.row)
       val local = v.local?.let { LocalPlace(it.position, it.file, it.filePos, iso(it.at)) }
+      val waiting = v.waiting.map { Wire.json.decodeFromJsonElement(ListeningEvent.serializer(), it) }
       val e = v.expect
       assertEquals(
         v.name,
         plan(e.position, e.file, e.filePos, e.start, e.unfinish, e.tookRow),
-        Resume.plan(local, row, "watch", v.ackVersion, book1800, clockSkewMs = v.clockSkewMs ?: 0.0),
+        Resume.plan(local, row, "watch", v.ackVersion, book1800, waiting, v.clockSkewMs ?: 0.0),
       )
+    }
+  }
+
+  @Serializable
+  private data class OwnRowDateVector(
+    val name: String,
+    val updatedAt: String,
+    val spanEndedAt: String? = null,
+    val clockSkewMs: Double = 0.0,
+    val now: String,
+    val expect: String,
+  )
+
+  // Shared with watch-core's PlayerRulesTests: a taken own row is never dated after now, so what
+  // is heard next is the newer.
+  @Test
+  fun aTakenOwnRowIsNeverDatedInTheFuture() {
+    val json = requireNotNull(javaClass.getResource("/own-row-date.json")).readText()
+    val vectors = Json.decodeFromString<List<OwnRowDateVector>>(json)
+    assertEquals(4, vectors.size)
+    for (v in vectors) {
+      val r =
+        row(position = 640.73, version = 29, device = "watch", updatedAt = v.updatedAt)
+          .copy(lastSpan = v.spanEndedAt?.let { LastSpan(it, 640.73) })
+      val place = LocalPlace.taken(r, v.clockSkewMs, iso(v.now))!!
+      assertEquals(v.name, iso(v.expect), place.at)
+      val places = PlaceStore(null)
+      places.set(r.ref, place)
+      val next = LocalPlace(645.73, at = iso(v.now).addingSeconds(5.0))
+      places.recoverCuts(mapOf(r.ref.key to next))
+      assertEquals(v.name, next, places.place(r.ref))
     }
   }
 
@@ -433,7 +466,7 @@ class ResumeTest {
   fun aFinishedRowWithThisWatchsEventsWaitingLeavesThePlaceHere() {
     val local = LocalPlace(300.0, "a.mp3", 300.0, at)
     val r = row(position = 1800.0, finished = true, version = 6, device = "watch", finishedAt = "2026-10-25T08:30:00Z")
-    assertEquals(plan(300.0, "a.mp3", 300.0), Resume.plan(local, r, "watch", 5, book1800, waiting = true))
+    assertEquals(plan(300.0, "a.mp3", 300.0), Resume.plan(local, r, "watch", 5, book1800, waiting = listOf(listen("mine"))))
   }
 
   // Moved back into a book after its end and never played then: a listen never unfinishes, so the

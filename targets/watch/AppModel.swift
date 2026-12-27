@@ -629,12 +629,12 @@ final class AppModel: ObservableObject {
     let me = Files.deviceId
     let skew = outbox.state.clockSkewMs ?? 0
     let plan = Resume.plan(local: local, row: row, deviceId: me, ackVersion: acks.ackVersion(record.ref),
-                           timeline: timeline, waiting: outbox.events.contains { $0.ref == record.ref },
+                           timeline: timeline, waiting: outbox.events.filter { $0.ref == record.ref },
                            clockSkewMs: skew)
     if plan.tookRow, let row {
       if row.finished {
         outbox.forgetPlace(record.ref)
-      } else if row.deviceId == me, let sent = LocalPlace.fromRow(row, clockSkewMs: skew) {
+      } else if row.deviceId == me, let sent = LocalPlace.taken(row, clockSkewMs: skew, now: Date()) {
         // A play that never saves another place still leaves this watch's own cut for an offline relaunch.
         places.set(record.ref, sent)
       }

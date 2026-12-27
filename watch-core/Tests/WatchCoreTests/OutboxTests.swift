@@ -491,7 +491,8 @@ final class OutboxTests: XCTestCase {
                           version: 6, deviceId: deviceId, updatedAt: cut.endedAt,
                           lastSpan: LastSpan(endedAt: cut.endedAt, toPos: 15))
     let timeline = Timeline(book: makeBook(duration: 3600))
-    let plan = Resume.plan(local: place, row: row, deviceId: deviceId, ackVersion: 6, timeline: timeline, waiting: true)
+    let plan = Resume.plan(local: place, row: row, deviceId: deviceId, ackVersion: 6, timeline: timeline,
+                           waiting: next.outbox.events)
     XCTAssertEqual(plan.position, 75)
     XCTAssertFalse(plan.tookRow)
   }

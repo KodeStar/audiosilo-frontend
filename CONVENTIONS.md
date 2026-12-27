@@ -4841,8 +4841,13 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `keepServerPlace`), so an in-progress book never opens at 0 offline. The server's finished row
   beats a newer place here under the phone's `serverFinishWins` (the finish is newer, or at a
   version not seen here, and none of this watch's events wait). An unfinished row from this watch
-  is taken when its position differs, its version is at least the acknowledged version, and it is
-  newer than the local place. Newer is read from the row's `last_span` when the server sends one
+  is taken when its position differs by more than `REMAP_SLACK` (a server's remap can move it a
+  hair, and the place here knows its file), its version is at least the acknowledged version, and
+  it is newer than the local place. It is never newer than a place that follows the cut it holds by
+  the watch's own order (fe#459, `followsCut`): the place is no older than the book's last heard
+  event still waiting, and that event was made on the row's version or later, or the row's own cut
+  still waits (its answer was lost). An event from before the row proves nothing (a queue a full
+  disk stopped writing holds old ones). Else newer is read from the row's `last_span` when the server sends one
   (fe#421): the cut's own `ended_at`, on the watch's clock, more than a millisecond after the local
   place (`Resume.SAME_MOMENT`), so a seek made just before a reload, or a skip back made offline
   before a background upload landed, is not undone by the cut before it, which the server dates on
@@ -4851,9 +4856,11 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   0.01 s) was moved onto the server's file order and carries no file, so it never replaces a place
   kept here (with none kept, it is the place to start from, as any row is). A server without
   `last_span` keeps the old rule: the update time, corrected for server clock skew, is later than
-  the local place. Taken, the row becomes the watch's place (`LocalPlace.fromRow`, dated by the
-  span's end when it has one), so a play that saves none still leaves it. The shared vectors are
-  `watch-core/Tests/WatchCoreTests/Fixtures/resume-own-row.json`. The outbox keeps
+  the local place. Taken, the row becomes the watch's place (`LocalPlace.taken`: dated by the
+  span's end when it has one, and never after now, or a server ahead of a watch that has measured no
+  skew yet would leave a place that beats what is heard next), so a play that saves none still
+  leaves it. The shared vectors are `resume-own-row.json` and `own-row-date.json` in
+  `watch-core/Tests/WatchCoreTests/Fixtures/`. The outbox keeps
   each book's last heard cut in `sent-places.json`, written atomically as it queues spans, before
   either uploader sends them (the ids, `after` and retirement: the Wear OS section, fe#460). Removing a download, finishing a book or taking a finished row drops
   its cut. While older listening still waits, a marker keeps it from restoring that cut. Signing

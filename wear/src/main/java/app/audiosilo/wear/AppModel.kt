@@ -869,14 +869,14 @@ class AppModel private constructor(private val context: Context) {
         deviceId,
         acks.ackVersion(record.ref),
         timeline,
-        waiting = outbox.events.any { it.ref == record.ref },
+        waiting = outbox.events.filter { it.ref == record.ref },
         clockSkewMs = skew,
       )
     if (plan.tookRow && row != null) {
       if (row.finished) {
         outbox.forgetPlace(record.ref)
       } else if (row.deviceId == deviceId) {
-        LocalPlace.fromRow(row, skew)?.let { places.set(record.ref, it) }
+        LocalPlace.taken(row, skew, Instant.now())?.let { places.set(record.ref, it) }
       }
       acks.ackResume(row)
     }

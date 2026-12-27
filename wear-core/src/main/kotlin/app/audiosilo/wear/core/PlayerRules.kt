@@ -295,6 +295,15 @@ data class LocalPlace(
       val at = row.lastSpan?.let { ISOTime.parse(it.endedAt) } ?: ISOTime.parse(row.updatedAt)?.let { Resume.onWatchClock(it, clockSkewMs) }
       return at?.let { LocalPlace(row.position, at = it, speed = row.playbackSpeed) }
     }
+
+    /**
+     * This watch's own row as the place a play takes from it: `fromRow`, dated `now` at the latest.
+     * A server ahead of the watch before any skew was measured (or a clock set back since) would
+     * date it in the future, where it reads as newer than what is heard next. Shared cases:
+     * own-row-date.json.
+     */
+    fun taken(row: ProgressRow, clockSkewMs: Double, now: Instant): LocalPlace? =
+      fromRow(row, clockSkewMs)?.let { it.copy(at = minOf(it.at, now)) }
   }
 }
 
@@ -328,8 +337,9 @@ object Resume {
    * names it, `lastSpan`, and never a cut the server remapped). Another device's newer place is taken at
    * an unseen version. A place at the end (or a finished row taken) starts again with an `unfinish` and a
    * `restart` span. A place the watch keeps over the row may still be offered (`Offers.offerOf`).
-   * `waiting`: the book has events still to send (this watch's own unfinish may be among them, so
-   * the server's finished row is not news). The end is read where the place resumes in `timeline`
+   * `waiting`: the book's events still to send, in queue order (this watch's own unfinish may be
+   * among them, so the server's finished row is not news; and they say when the place here follows
+   * the cut its own row holds, `followsCut`). The end is read where the place resumes in `timeline`
    * (`Timeline.atEnd`): never from a file of unknown length (fe#660).
    */
   fun plan(
@@ -338,13 +348,14 @@ object Resume {
     deviceId: String,
     ackVersion: Int?,
     timeline: Timeline,
-    waiting: Boolean = false,
+    waiting: List<ListeningEvent> = emptyList(),
     clockSkewMs: Double = 0.0,
   ): ResumePlan {
     var take: ResumePlan
     if (
       row != null &&
-        (shouldTake(row, local, deviceId, ackVersion, clockSkewMs) || finishWins(row, local, ackVersion, waiting, clockSkewMs))
+        (shouldTake(row, local, deviceId, ackVersion, waiting, clockSkewMs) ||
+          finishWins(row, local, ackVersion, waiting.isNotEmpty(), clockSkewMs))
     ) {
       take = ResumePlan(row.position, null, null, ListeningStart.RESUME, unfinish = false, tookRow = true)
       if (row.finished) return restart(tookRow = true)
@@ -354,7 +365,7 @@ object Resume {
       // Finished on the server, this place newer and nothing of this watch's on its way (moved back
       // into the book after its end, not played then). A listen never unfinishes, so the first span
       // goes after an `unfinish`, as a deliberate move.
-      if (row?.finished == true && !waiting) {
+      if (row?.finished == true && waiting.isEmpty()) {
         take = take.copy(unfinish = true, start = ListeningStart.JUMP)
       }
     } else {
@@ -367,28 +378,64 @@ object Resume {
     return take
   }
 
-  private fun shouldTake(row: ProgressRow, local: LocalPlace?, deviceId: String, ackVersion: Int?, clockSkewMs: Double): Boolean {
+  private fun shouldTake(
+    row: ProgressRow,
+    local: LocalPlace?,
+    deviceId: String,
+    ackVersion: Int?,
+    waiting: List<ListeningEvent>,
+    clockSkewMs: Double,
+  ): Boolean {
     if (local == null) return true
     val device = row.deviceId
     if (device.isNullOrEmpty()) return false
     if (device == deviceId) {
       // A finished row follows finishWins, including its pending unfinish check. Keep this
-      // watch's file at an equal place. An ack alone says nothing about which place survived.
-      if (row.finished || row.position == local.position || row.version < (ackVersion ?: 0)) return false
+      // watch's file at an equal place (a server's remap can move it a hair). An ack alone says
+      // nothing about which place survived.
+      if (row.finished || abs(row.position - local.position) <= REMAP_SLACK || row.version < (ackVersion ?: 0)) return false
+      if (followsCut(local, row, waiting)) return false
       // fe#421: a row the server moved onto its file order carries no file, so it never replaces
       // the place here. The cut is dated by its own end when the row names it (`fromRow`).
       val span = row.lastSpan
       if (span != null && abs(span.toPos - row.position) > REMAP_SLACK) return false
       val sent = LocalPlace.fromRow(row, clockSkewMs) ?: return false
       if (span == null) return sent.at > local.at
-      // In whole microseconds, as the Swift Core compares (its Date's Double carries about 0.1 µs
-      // of rounding): an exact Instant would call a cut a fraction of a microsecond past
-      // SAME_MOMENT newer where the Apple Watch calls it the same moment.
-      return (sent.at.secondsSince(local.at) * 1e6).roundToLong() > (SAME_MOMENT * 1e6).roundToLong()
+      return micros(local.at, sent.at) > micros(SAME_MOMENT)
     }
     val updated = ISOTime.parse(row.updatedAt) ?: return false
     return row.version > (ackVersion ?: 0) && onWatchClock(updated, clockSkewMs) > local.at
   }
+
+  /**
+   * Whether the place here came after the cut this watch's own row holds, by the watch's own order
+   * and not by a clock: it is no older than the book's last heard event still waiting, and that
+   * event followed the cut (made on the row's version or a later one, so once the watch had its
+   * answer; or the cut itself still waits, its answer lost). An event from before the row says
+   * nothing (a queue a full disk stopped writing holds old ones): the clocks decide then.
+   */
+  private fun followsCut(local: LocalPlace, row: ProgressRow, waiting: List<ListeningEvent>): Boolean {
+    val heard = waiting.filterIsInstance<SpanEvent>().filter { it.heardPlace }
+    val last = heard.lastOrNull() ?: return false
+    val ended = last.time ?: return false
+    if (micros(ended, local.at) < -micros(SAME_MOMENT)) return false
+    if (row.version > 0 && (last.baseVersion ?: 0) >= row.version) return true
+    val cut = row.lastSpan ?: return false
+    val cutEnded = ISOTime.parse(cut.endedAt) ?: return false
+    return heard.any { span ->
+      val end = span.time
+      end != null && abs(micros(cutEnded, end)) < micros(SAME_MOMENT) && abs(span.toPos - cut.toPos) <= REMAP_SLACK
+    }
+  }
+
+  /**
+   * Whole microseconds between two times, as the Swift Core compares (its Date's Double carries
+   * about 0.1 µs of rounding): an exact Instant would call a cut a fraction of a microsecond past
+   * SAME_MOMENT newer where the Apple Watch calls it the same moment.
+   */
+  private fun micros(from: Instant, to: Instant): Long = micros(to.secondsSince(from))
+
+  private fun micros(seconds: Double): Long = (seconds * 1e6).roundToLong()
 
   /**
    * The phone's `serverFinishWins`: the server's finished row beats a newer place here when the
