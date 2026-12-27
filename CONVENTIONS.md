@@ -1793,6 +1793,17 @@ reader follows the narration in the book with it.
   again, lets the last go), and its reader form is kept per map object (`readerMapOfOnce`), so
   the phone's Text chip, mounted with each full-player open, neither reads up to 16 MiB again
   nor walks it again.
+  **The map's times are put on the book's own files** (`mapOnAudio`, `readalong-map.ts`,
+  fe#725): they are whole-book seconds on the file lengths in its `audio.files`, and another
+  ffprobe measures an MP3 a few hundredths of a second shorter, which adds up to seconds over a
+  book of many files. Each sentence moves with the file it starts in, by the difference between
+  that file's two starts, and never leaves it; files are matched by path. The book's side is
+  `useBookAudio`: the player's queue while the book is loaded (the place followed is on its
+  starts), else the item's `files`. The map as it is when every start is within 0.05 s, it has
+  no lengths, or its files are not the book's. Shifted once per map and audio (a `WeakMap`),
+  before the map leaves `useBookReadalong`, so the Text tab, Follow narration and a tapped
+  sentence agree, and the reader document knows nothing of it. Whatever else reads a map's times
+  goes through it too ("Listen from where you read").
   Withholding a map during identification preserves the reader's last Follow narration choice
   and sends the document nothing (a null map would be answered `readalong: none`).
   A local map read uses `meta: { local: true }`, so a disk success neither clears
@@ -2407,7 +2418,8 @@ again too: a token made on a device ends with the sign-ins made there (the serve
   press plays there (`play({ at: { position } })`, a `jump` span); listening is then the
   newer, so no answered key is stored; `PlaceOfferLine` holds the pressed keys of both lines
   for the page's life (a line unmounts while the book plays). A place this device saved itself
-  reads "You read further here", never its own name. `timeAtCfi` (`readalong-map.ts`)
+  reads "You read further here", never its own name. `timeAtCfi` (`readalong-map.ts`), over the
+  map on the book's own files (`mapOnAudio`; the note names those files too, `BookAudio.key`),
   is the start of the last sentence at or before the CFI in `cfi-order.ts`'s order (spine
   step, path steps, offset, a text step with none at `:0`; a range is its parent and start;
   assertions and side bias read past; an element's start is at its first sentence), the map's

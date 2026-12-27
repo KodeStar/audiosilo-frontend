@@ -32,8 +32,15 @@ jest.mock('@/lib/device-online', () => ({
   useDeviceOnline: () => mockDeviceOnline,
 }));
 
+jest.mock('@/playback/store', () =>
+  // `require` because a jest.mock factory is hoisted above every import.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  require('@/testing/player-store-mock').createPlayerStoreMock(),
+);
+
 /* eslint-disable import/first */
 import { ApiError } from '@/api/client';
+import { mockQueue, playerStoreMock } from '@/testing/player-store-mock';
 
 import {
   readalongFailure,
@@ -47,6 +54,7 @@ const SPAN = { cfi: 'epubcfi(/6/4!/4/2,/1:0,/1:9)', start: 1, end: 2 };
 const map = (spans = [SPAN], sha = 'sha-1') => ({
   format: 'audiosilo-readalong/v1',
   ebook: { file: 'a.epub', sha256: sha },
+  audio: { duration: 20, files: ['1.mp3', '2.mp3'].map((path) => ({ path, duration: 10 })) },
   sections: [{ href: 'c1.xhtml', spans }],
   dropped: 0,
 });
@@ -150,6 +158,77 @@ describe('useBookReadalong', () => {
       failure: null,
     });
     expect(mockReadKept).not.toHaveBeenCalled();
+  });
+
+  describe("the book's own file lengths (fe#725)", () => {
+    // The second file starts at 10 in the map.
+    const IN_SECOND = { cfi: 'epubcfi(/6/4!/4/4,/1:0,/1:9)', start: 12, end: 14 };
+    const SHIFTED = map([SPAN, IN_SECOND]);
+    const bookWith = (first: number) => ({
+      ...ready(),
+      files: [first, 10].map((duration, i) => ({
+        rel_path: `A/Book/${i + 1}.mp3`,
+        seq: i,
+        duration,
+        format: 'mp3',
+        size: 1,
+      })),
+    });
+    const spans = (r: { current: { map: { sections: { spans: unknown[] }[] } | null } }) =>
+      r.current.map?.sections[0].spans;
+    beforeEach(() => {
+      mockServerMap.mockImplementation(({ enabled }: { enabled: boolean }) => ({
+        data: enabled ? SHIFTED : undefined,
+        isError: false,
+      }));
+    });
+    afterEach(() => act(() => playerStoreMock().reset()));
+
+    it("puts the server's map, and the download's copy offline, on them", async () => {
+      const book = bookWith(9.5);
+      const server = await renderHook(() => useBookReadalong(REF, book, true), { wrapper });
+      expect(spans(server.result)).toEqual([SPAN, { ...IN_SECOND, start: 11.5, end: 13.5 }]);
+      mockServes = undefined;
+      mockKept = 'g1';
+      mockReadKept.mockResolvedValue(map([SPAN, IN_SECOND]));
+      const local = await renderHook(() => useBookReadalong(REF, book, true), { wrapper });
+      await waitFor(() =>
+        expect(spans(local.result)).toEqual([SPAN, { ...IN_SECOND, start: 11.5, end: 13.5 }]),
+      );
+    });
+
+    it("goes by the player's queue while the book is loaded, and keeps one map per audio", async () => {
+      const book = bookWith(9.5);
+      const { result } = await renderHook(() => useBookReadalong(REF, book, true), { wrapper });
+      const unloaded = result.current.map;
+      const load = (path: string, first: number) =>
+        act(() =>
+          playerStoreMock().usePlayer.setState({
+            nowPlaying: {
+              ...REF,
+              path,
+              queue: mockQueue({
+                chapters: [],
+                total: first + 10,
+                offsets: [0, first],
+                tracks: [first, 10].map((duration, i) => ({
+                  id: `1:${path}/${i + 1}.mp3`,
+                  duration,
+                })),
+              }),
+            },
+          }),
+        );
+      // Another book's queue says nothing of this one, nor does the same audio: no new map to
+      // send the reader.
+      await load('A/Other', 5);
+      expect(result.current.map).toBe(unloaded);
+      await load(REF.path, 9.5);
+      expect(result.current.map).toBe(unloaded);
+      // Loaded before its files were measured again: the lengths it plays on.
+      await load(REF.path, 10);
+      expect(spans(result)).toEqual([SPAN, IN_SECOND]);
+    });
   });
 
   it('says whether a map could apply: ready, stale or kept on the device (fe#234)', async () => {

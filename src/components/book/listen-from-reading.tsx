@@ -12,9 +12,10 @@ import { useDownloadedReadalong } from '@/downloads/store';
 import { contentKey, isKeyOf } from '@/lib/content-key';
 import { describePlace, MOVE_THRESHOLD_S, timeOf } from '@/playback/place-reconcile';
 import { type PlacedProgress, placeKey, serverTimeOf } from '@/playback/progress-sync';
+import { useBookAudio } from '@/reader/book-audio';
 import { canRead } from '@/reader/can-read';
 import { readalongReady } from '@/reader/readalong-gating';
-import { timeAtCfi } from '@/reader/readalong-map';
+import { mapOnAudio, timeAtCfi } from '@/reader/readalong-map';
 import {
   type DeviceClock,
   deviceClockFor,
@@ -128,10 +129,10 @@ export function listeningSideOf(
 
 /** What a book's read-along map said, kept after the map itself is let go: the narration
  * time of the reading place last put on it (`timeAtCfi`'s answer; undefined: before the
- * first sentence), or that it could not be read, and until when it is not asked for again
- * (ms). `generatedAt` names the map. */
+ * first sentence) and the audio files that time is on (`BookAudio.key`), or that it could not
+ * be read, and until when it is not asked for again (ms). `generatedAt` names the map. */
 type MapNote = { generatedAt: string } & (
-  { cfi: string; time: number | undefined } | { retryAt: number }
+  { cfi: string; audio: string | undefined; time: number | undefined } | { retryAt: number }
 );
 
 /** The last `MapNote` of each book, by `contentKey`: the book page visited again asks for no
@@ -173,11 +174,11 @@ function noteMap(bookKey: string, note: MapNote): void {
 
 /**
  * The narration's time at the reading place `cfi` (undefined: not known, or before the first
- * sentence), off the book's read-along map, asked only while `wanted` and only for a place
- * no `MapNote` answers. The map is the download's copy while it is that same map, else the
- * server's (the reader's rule, `readalongSource`; a copy that can't be read gives way to the
- * server's). Once the place is read the query cache lets the map go (`subscribed`,
- * `MAP_CACHE_MS`).
+ * sentence), off the book's read-along map put on the book's own files (`mapOnAudio`), asked
+ * only while `wanted` and only for a place no `MapNote` answers. The map is the download's
+ * copy while it is that same map, else the server's (the reader's rule, `readalongSource`; a
+ * copy that can't be read gives way to the server's). Once the place is read the query cache
+ * lets the map go (`subscribed`, `MAP_CACHE_MS`).
  */
 function useTimeAtReading({
   target: { connectionId, libraryId, path },
@@ -188,7 +189,7 @@ function useTimeAtReading({
   wanted,
 }: {
   target: Target;
-  book: Pick<Book, 'ebook' | 'readalong'> | undefined;
+  book: Pick<Book, 'ebook' | 'readalong' | 'files'> | undefined;
   readable: boolean;
   serves: boolean | undefined;
   cfi: string | undefined;
@@ -199,7 +200,9 @@ function useTimeAtReading({
   const [openedAt] = useState(() => Date.now());
   const latest = useMapNotes((s) => s.notes.get(bookKey));
   const note = latest?.generatedAt === generatedAt ? latest : undefined;
-  const placed = note && 'cfi' in note && note.cfi === cfi ? note : undefined;
+  const audio = useBookAudio({ connectionId, libraryId, path }, book, cfi !== undefined);
+  const placed =
+    note && 'cfi' in note && note.cfi === cfi && note.audio === audio?.key ? note : undefined;
   const failed = !!note && 'retryAt' in note && openedAt < note.retryAt;
   const asking = wanted && cfi !== undefined && !placed && !failed;
 
@@ -225,11 +228,12 @@ function useTimeAtReading({
   useEffect(() => {
     if (!asking) return;
     if (map) {
-      noteMap(bookKey, { generatedAt, cfi, time: timeAtCfi(map, cfi) });
+      const time = timeAtCfi(mapOnAudio(map, audio), cfi);
+      noteMap(bookKey, { generatedAt, cfi, audio: audio?.key, time });
     } else if (failedAt !== null) {
       noteMap(bookKey, { generatedAt, retryAt: Math.max(failedAt, openedAt) + MAP_RETRY_MS });
     }
-  }, [asking, map, failedAt, bookKey, generatedAt, cfi, openedAt]);
+  }, [asking, map, audio, failedAt, bookKey, generatedAt, cfi, openedAt]);
   return placed?.time;
 }
 
@@ -273,7 +277,7 @@ export function useListenFromReading({
   otherOffer,
 }: {
   target: Target;
-  book: Pick<Book, 'ebook' | 'readalong'> | undefined;
+  book: Pick<Book, 'ebook' | 'readalong' | 'files'> | undefined;
   progress: PlacedProgress | null | undefined;
   here: number | undefined;
   playing: boolean;

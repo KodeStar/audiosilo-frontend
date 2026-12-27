@@ -75,7 +75,7 @@ jest.mock('@/reader/reading-progress', () => ({
 /* eslint-disable import/first */
 import { qk } from '@/api/query-keys';
 import { noteSuccess, useReachability } from '@/api/reachability';
-import type { Progress, ReadingProgress } from '@/api/types';
+import type { BookFile, Progress, ReadingProgress } from '@/api/types';
 import { type DeviceClock, readingSavedAt } from '@/reader/reading-progress';
 import { useSession } from '@/stores/session';
 
@@ -370,6 +370,7 @@ describe('ListenFromReadingLine', () => {
 describe('useListenFromReading', () => {
   beforeEach(() => {
     target = TARGET;
+    files = undefined;
     mockRow = undefined;
     mockKept = undefined;
     mockSkew = 0;
@@ -387,6 +388,8 @@ describe('useListenFromReading', () => {
   const TARGET = { connectionId: 'c1', libraryId: 1, path: 'Author/Book' };
   const G1 = '2026-12-01T00:00:00Z';
   let target = TARGET;
+  /** The audio files the book's item lists. */
+  let files: BookFile[] | undefined;
   /** The book's page opened, with a client of its own unless given one. */
   const open = async ({
     client = new QueryClient(),
@@ -401,6 +404,7 @@ describe('useListenFromReading', () => {
           book: {
             ebook: { path: 'Author/Book/book.epub', size: 1000 },
             readalong: { state: 'ready', generated_at: p.generated_at },
+            files,
           },
           progress,
           here: undefined,
@@ -473,6 +477,7 @@ describe('useListenFromReading', () => {
 
   describe('the map', () => {
     const MAP = {
+      audio: { duration: 0, files: [] as { path: string; duration: number }[] },
       sections: [
         {
           href: 'c.xhtml',
@@ -480,6 +485,7 @@ describe('useListenFromReading', () => {
         },
       ],
     };
+    const MAP_FILE = (path: string) => ({ path, duration: 1000 });
     let book = 0;
     // A book of its own per test: what a map said is kept for the launch.
     beforeEach(() => {
@@ -496,6 +502,33 @@ describe('useListenFromReading', () => {
       const again = await open();
       await waitFor(() => expect(again.result.current?.position).toBe(1250));
       expect(mockFetchMap).toHaveBeenCalledTimes(1);
+    });
+
+    // fe#725: the sentence is in the second file, which the book has 4 s earlier than the map.
+    it("offers the sentence's place in the book's own files, asked again once they change", async () => {
+      mockFetchMap.mockResolvedValue({
+        ...MAP,
+        audio: { duration: 2000, files: ['1.mp3', '2.mp3'].map(MAP_FILE) },
+      });
+      const lasting = (first: number) =>
+        ['1.mp3', '2.mp3'].map((name, i) => ({
+          rel_path: `${target.path}/${name}`,
+          seq: i,
+          duration: i === 0 ? first : 1000,
+          format: 'mp3',
+          size: 1,
+        }));
+      files = lasting(996);
+      const first = await open();
+      await waitFor(() => expect(first.result.current?.position).toBe(1246));
+      await first.unmount();
+      const again = await open();
+      await waitFor(() => expect(again.result.current?.position).toBe(1246));
+      expect(mockFetchMap).toHaveBeenCalledTimes(1);
+      await again.unmount();
+      files = lasting(1010);
+      const later = await open();
+      await waitFor(() => expect(later.result.current?.position).toBe(1260));
     });
 
     // The page stays mounted under the reader, which saves a place per page read: the map,
