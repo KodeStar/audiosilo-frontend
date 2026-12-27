@@ -23,6 +23,9 @@ type ShellMetrics = {
    * height is not, so comparing a page's measured bottom with the window height put the
    * bar a status bar too tall. The frame spans the window, so its bottom is the window's. */
   frameBottom?: number;
+  /** The full player's header's bottom edge, from the window's top, while the player is
+   * mounted: under large text a phone's toasts sit below it (`toastTopOffset`). */
+  playerHeader?: number;
 };
 
 export const useShellMetrics = create<ShellMetrics>(() => ({ edges: {} }));
@@ -31,6 +34,13 @@ export const useShellMetrics = create<ShellMetrics>(() => ({ edges: {} }));
 export function setFrameBottom(bottom: number) {
   if (useShellMetrics.getState().frameBottom !== bottom) {
     useShellMetrics.setState({ frameBottom: bottom });
+  }
+}
+
+/** Records the full player's header's bottom edge, or withdraws it (`undefined`). */
+export function setPlayerHeader(bottom: number | undefined) {
+  if (useShellMetrics.getState().playerHeader !== bottom) {
+    useShellMetrics.setState({ playerHeader: bottom });
   }
 }
 

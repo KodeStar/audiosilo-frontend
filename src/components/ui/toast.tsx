@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AccessibilityInfo, Platform, Pressable, View } from 'react-native';
-import Animated, { FadeInDown, FadeOut, ReduceMotion } from 'react-native-reanimated';
+import Animated, { FadeInDown, FadeInUp, FadeOut, ReduceMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { create } from 'zustand';
 
@@ -19,7 +19,8 @@ import { slopTo44 } from './touch-target';
  * Stacks toasts (STYLEGUIDE.md section 8): ink cards with one line, an optional
  * description and at most one action: full width at the bottom of a phone, bottom-right
  * on tablet and desktop (`useLayout()`). The shell tells the host how far up to sit, clear
- * of its tab bar, mini player or docked player (`ShellToastHost`).
+ * of its tab bar, mini player or docked player, or how far down over a phone's full player
+ * under large text (`ShellToastHost`).
  *
  *   toast({ title: 'Bookmark added', action: { label: 'Add note', onPress: openNote } });
  *
@@ -158,21 +159,22 @@ export function toast(options: ToastOptions): number {
  * Renders the live toasts. Mount ONE, last in the root layout (next to the PortalHost).
  * `bottomInset` is the distance from the window's bottom edge; the app passes the
  * shell's (`ShellToastHost`), and without one the toasts sit just above the home
- * indicator.
+ * indicator. `topInset`, from the window's top edge, puts them at the top instead.
  */
-export function ToastHost({ bottomInset }: { bottomInset?: number }) {
+export function ToastHost({ bottomInset, topInset }: { bottomInset?: number; topInset?: number }) {
   const { t } = useTranslation();
   const items = useToasts((s) => s.items);
   const phone = useLayout() === 'phone';
   const insets = useSafeAreaInsets();
   if (items.length === 0) return null;
-  const bottom = bottomInset ?? insets.bottom + 16;
+  const atTop = topInset !== undefined;
+  const place = atTop ? { top: topInset } : { bottom: bottomInset ?? insets.bottom + 16 };
   return (
     <FullWindowOverlay>
       <View
         pointerEvents="box-none"
         className={cn('absolute gap-2.5', phone ? 'left-4 right-4' : 'right-5 w-[380px]')}
-        style={{ bottom }}
+        style={place}
         // Web/Android announce additions to a polite live region; iOS has none, so each
         // toast announces itself there (ToastCard).
         accessibilityLiveRegion="polite"
@@ -180,14 +182,14 @@ export function ToastHost({ bottomInset }: { bottomInset?: number }) {
         accessibilityLabel={t('ui.toast.region')}
       >
         {items.map((item) => (
-          <ToastCard key={item.id} item={item} />
+          <ToastCard key={item.id} item={item} atTop={atTop} />
         ))}
       </View>
     </FullWindowOverlay>
   );
 }
 
-function ToastCard({ item }: { item: ToastItem }) {
+function ToastCard({ item, atTop }: { item: ToastItem; atTop: boolean }) {
   const { t } = useTranslation();
   const themed = useThemeColors();
   const { id, title, description, action, onClose, closeLabel } = item;
@@ -200,7 +202,7 @@ function ToastCard({ item }: { item: ToastItem }) {
 
   return (
     <Animated.View
-      entering={FadeInDown.duration(320).reduceMotion(ReduceMotion.System)}
+      entering={(atTop ? FadeInUp : FadeInDown).duration(320).reduceMotion(ReduceMotion.System)}
       exiting={FadeOut.duration(200).reduceMotion(ReduceMotion.System)}
     >
       <View

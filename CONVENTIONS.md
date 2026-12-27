@@ -7394,7 +7394,10 @@ under their empty state).
   `mini` (the floating card: bar + its height), `accessory` (the iOS 26 pill, measured in the window),
   `dock`, `grace` (the sleep timer's floating card, above the rest while it shows) - and the root `ShellToastHost` passes `<ToastHost bottomInset>` from the pure
   `toastBottomOffset` over `bottomChromeTop` (the highest piece; one fallback before the first layout;
-  tablet/desktop with nothing loaded and over a root modal: just above the home indicator). The web mini
+  tablet/desktop with nothing loaded and over a root modal: just above the home indicator). Over a
+  phone's full player under large text they sit below its header instead (`toastTopOffset`, the
+  header's bottom edge published by `PlayerView`, `setPlayerHeader`): there the toast and the
+  controls both grow, and one at the bottom covered the play button (fe#724). The web mini
   player sits on its tab bar through a `100%` bottom offset, no measured height. The accessory renders
   nothing on tablet/desktop (iOS mounts both placements behind the hidden bar).
 - **The device's online signal** (`src/lib/device-online.ts`): `useDeviceOnline()` / `watchDeviceOnline()`

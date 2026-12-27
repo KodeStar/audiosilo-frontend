@@ -18,6 +18,22 @@ export type ToastChrome = {
 };
 
 /**
+ * How far below the window's TOP edge a toast sits instead, or undefined for the bottom: over
+ * the full player on a phone under large text (fe#724). The player's controls and the toast both
+ * grow with the text there, so one at the bottom covered the play button; below the player's
+ * header (`playerHeader`, its bottom edge while the player is on top) it covers only the cover
+ * and the titles.
+ */
+export function toastTopOffset(c: {
+  phone: boolean;
+  largeText: boolean;
+  playerHeader?: number;
+}): number | undefined {
+  if (!c.phone || !c.largeText || c.playerHeader === undefined) return undefined;
+  return c.playerHeader + GAP;
+}
+
+/**
  * How far above the window's bottom edge toasts sit (STYLEGUIDE section 8: above the tab
  * bar and mini player on a phone, above the docked player bar on tablet and desktop).
  * Pure, so every combination is tested without a shell.

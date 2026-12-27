@@ -14,6 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useBook } from '@/api/hooks';
 import { BookCover } from '@/components/library/book-cover';
 import { CoverWash } from '@/components/library/cover-wash';
+import { setPlayerHeader } from '@/components/shell/shell-metrics';
 import { AnimatedPressable } from '@/components/ui/animated-pressable';
 import { Icon } from '@/components/ui/icon';
 import { Spinner } from '@/components/ui/spinner';
@@ -212,6 +213,9 @@ export function PlayerView({ onClose }: { onClose: () => void }) {
     transform: [{ translateY: (1 - restV.value) * 12 }],
   }));
 
+  // Where the header ends, for the toasts over the player (`toastTopOffset`).
+  useEffect(() => () => setPlayerHeader(undefined), []);
+
   if (!np) return <Spinner center />;
 
   // The chapters: the sheet host shows them where this layout keeps them.
@@ -289,7 +293,13 @@ export function PlayerView({ onClose }: { onClose: () => void }) {
       onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
     >
       <CoverWash color={wash} variant="hero" />
-      <View style={{ paddingTop: insets.top }} {...behind}>
+      <View
+        testID="player-header-band"
+        style={{ paddingTop: insets.top }}
+        // The player fills the window, so this band's height is the header's bottom edge.
+        onLayout={(e) => setPlayerHeader(e.nativeEvent.layout.height)}
+        {...behind}
+      >
         <PlayerHeader book={book} onClose={onClose} onChapters={onChapters} />
       </View>
       {desktop ? (
