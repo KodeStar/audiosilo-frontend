@@ -26,6 +26,7 @@ import { useOpen } from '@/lib/open';
 import { bookTitle } from '@/lib/paths';
 import { useNow } from '@/lib/use-now';
 import { cn } from '@/lib/utils';
+import { overtaken, startPressed, type StartPress } from '@/playback/latest-press';
 import { loadInitialProgress } from '@/playback/progress-sync';
 import { spanRecovered } from '@/playback/span-recovery';
 import { usePlayer } from '@/playback/store';
@@ -66,7 +67,11 @@ function savedAt(place: { updated_at: string }): number {
  * older than the row Home already has; a lookup that fails, finds nothing or finds the
  * book finished falls back to it. Resolves false when the book's connection is gone.
  */
-export async function resumeWithOverlap(at: BookAt, saved: SavedPlace): Promise<boolean> {
+export async function resumeWithOverlap(
+  at: BookAt,
+  saved: SavedPlace,
+  press: StartPress = startPressed(),
+): Promise<boolean> {
   const { connectionId, libraryId, path } = at;
   await spanRecovered();
   const lookup = await loadInitialProgress(
@@ -81,24 +86,29 @@ export async function resumeWithOverlap(at: BookAt, saved: SavedPlace): Promise<
     savedAt(lookup.progress) >= savedAt(saved)
       ? lookup.progress
       : saved;
-  return startBookInPlace(at, {
-    position: overlapStart(place.position),
-    speed: place.playback_speed,
-  });
+  return startBookInPlace(
+    at,
+    { position: overlapStart(place.position), speed: place.playback_speed },
+    { press },
+  );
 }
 
 /** `resumeWithOverlap`, then a phone opens the full player over the book's page, as
- * every Home start does. Rejects when the book could not start. */
+ * every Home start does. Rejects when the book could not start; resolves false, with nothing
+ * opened, when the listener pressed something else meanwhile (`overtaken`). */
 function useResumeWithOverlap() {
   const phone = useLayout() === 'phone';
   const { openBook, openPlayer } = useOpen();
   return async (at: BookAt, saved: SavedPlace) => {
-    const started = await resumeWithOverlap(at, saved);
+    const press = startPressed();
+    const started = await resumeWithOverlap(at, saved, press);
+    if (!started && overtaken(press)) return false;
     if (!started) throw new Error('connection gone');
     if (phone) {
       openBook(at.connectionId, at.libraryId, at.path);
       openPlayer(at.connectionId, at.libraryId, at.path);
     }
+    return true;
   };
 }
 
@@ -159,7 +169,10 @@ function PreviouslyOnBody({ at, saved }: { at: BookAt; saved?: SourcedProgress }
   const onResume = () => {
     setBusy(true);
     resume(at, saved)
-      .then(() => dismiss(key))
+      // Pressed over: the book never started, so the card stays.
+      .then((started) => {
+        if (started) dismiss(key);
+      })
       .catch((e: unknown) => {
         console.warn('[home] resume with overlap failed', e);
         playFailedToast(e, t('home.now.resumeFailed'));

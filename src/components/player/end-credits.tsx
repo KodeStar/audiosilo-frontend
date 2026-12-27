@@ -34,6 +34,7 @@ import { useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { navigateWhenActive } from '@/lib/when-active';
 import { queueEndsBook } from '@/playback/book-queue';
+import { noPress, overtaken, startPressed, type StartPress } from '@/playback/latest-press';
 import { wallClockSeconds } from '@/playback/rate';
 import { selectBookPosition, usePlayer } from '@/playback/store';
 import { resolveUpNext, type UpNextAnswer, type UpNextBook } from '@/playback/up-next-resolver';
@@ -63,6 +64,7 @@ import { advanceTo, useAutoPlayHold } from './end-of-book';
 import { playFailedToast } from './play-failed';
 import { dropFromQueue } from './queue-drop';
 import { selectIsLoaded } from './playing-target';
+import { startUnderWay } from './start-book';
 
 /** Spines on the year shelf at most (the oldest go first when the row is narrower). */
 const SHELF_MAX = { phone: 9, wide: 14 };
@@ -182,56 +184,67 @@ function EndCreditsBody({
     },
     [],
   );
-  const playNext = useCallback(() => {
-    if (fired.current || !next) return;
-    fired.current = true;
-    setStarting(true);
-    // The book these credits are for may still be loaded. Only a book that has actually
-    // ended (opened by its end, in the `ended` state, or within the finished tolerance of
-    // its end) is finished here: finishBook persists finished, tears down the engine,
-    // clears nowPlaying and (when enabled) deletes the downloaded copy, and it leaves Up
-    // next now, whether or not the next one starts (a natural end already took it off).
-    // A book still mid-way (the full player's "View credits") is NOT finished by Play now:
-    // the listener only wanted what's next. It stops with its place saved (`stop`), stays
-    // unfinished, keeps its download and stays on Up next.
-    const player = usePlayer.getState();
-    const np = player.nowPlaying;
-    const loaded = selectIsLoaded(target)(player);
-    // Never by its place when its queue ends short of the book (a partial download, D3,
-    // fe#185): that end is the downloaded part's, and Play now must not finish the book. Nor
-    // where a file from its place on has no known length (`queueEndsBook`, fe#663).
-    const over =
-      ended ||
-      player.snapshot.state === 'ended' ||
-      (!!np &&
-        queueEndsBook(np.queue, {
-          position: selectBookPosition(player),
-          trackIndex: player.snapshot.trackIndex,
-        }));
-    let stopped: Promise<unknown> = Promise.resolve();
-    if (loaded && over) {
-      player.finishBook();
-      void dropFromQueue(cid, [{ library_id: libraryId, path }]);
-    } else if (loaded) {
-      stopped = player.stop().catch(() => {});
-    }
-    let failure: unknown;
-    void stopped
-      .then(() => advanceTo(next, (err) => (failure = err)))
-      .then((ok) => {
-        if (ok) {
-          if (!closed.current)
-            navigateWhenActive(playerHref(next.connectionId, next.libraryId, next.path), {
-              replace: true,
-            });
-          return;
-        }
-        fired.current = false;
-        setStarting(false);
-        setCancelled(true);
-        playFailedToast(failure, t('upnext.playFailed', { title: next.title }));
-      });
-  }, [next, cid, libraryId, path, target, ended, t]);
+  const start = useCallback(
+    (press: () => StartPress) => {
+      if (fired.current || !next) return;
+      fired.current = true;
+      setStarting(true);
+      // The book these credits are for may still be loaded. Only a book that has actually
+      // ended (opened by its end, in the `ended` state, or within the finished tolerance of
+      // its end) is finished here: finishBook persists finished, tears down the engine,
+      // clears nowPlaying and (when enabled) deletes the downloaded copy, and it leaves Up
+      // next now, whether or not the next one starts (a natural end already took it off).
+      // A book still mid-way (the full player's "View credits") is NOT finished by Play now:
+      // the listener only wanted what's next. It stops with its place saved (`stop`), stays
+      // unfinished, keeps its download and stays on Up next.
+      const player = usePlayer.getState();
+      const np = player.nowPlaying;
+      const loaded = selectIsLoaded(target)(player);
+      // Never by its place when its queue ends short of the book (a partial download, D3,
+      // fe#185): that end is the downloaded part's, and Play now must not finish the book. Nor
+      // where a file from its place on has no known length (`queueEndsBook`, fe#663).
+      const over =
+        ended ||
+        player.snapshot.state === 'ended' ||
+        (!!np &&
+          queueEndsBook(np.queue, {
+            position: selectBookPosition(player),
+            trackIndex: player.snapshot.trackIndex,
+          }));
+      let stopped: Promise<unknown> = Promise.resolve();
+      if (loaded && over) {
+        player.finishBook();
+        void dropFromQueue(cid, [{ library_id: libraryId, path }]);
+      } else if (loaded) {
+        stopped = player.stop().catch(() => {});
+      }
+      let failure: unknown;
+      const at = press();
+      void stopped
+        .then(() => advanceTo(next, at, (err) => (failure = err)))
+        .then((ok) => {
+          if (ok) {
+            if (!closed.current)
+              navigateWhenActive(playerHref(next.connectionId, next.libraryId, next.path), {
+                replace: true,
+              });
+            return;
+          }
+          fired.current = false;
+          setStarting(false);
+          setCancelled(true);
+          if (!overtaken(at))
+            playFailedToast(failure, t('upnext.playFailed', { title: next.title }));
+        });
+    },
+    [next, cid, libraryId, path, target, ended, t],
+  );
+  const playNow = useCallback(() => start(startPressed), [start]);
+  // The countdown is no press: a book the listener asked for meanwhile (the car) is what plays.
+  const playOn = useCallback(() => {
+    if (startUnderWay()) setCancelled(true);
+    else start(noPress);
+  }, [start]);
 
   // Opened by the book's end (or "Mark as finished"): it is no longer up next. Once.
   const dropped = useRef(false);
@@ -451,7 +464,8 @@ function EndCreditsBody({
             held={cancelled || starting || endHeld}
             phone={phone}
             starting={starting}
-            onPlay={playNext}
+            onPlay={playNow}
+            onCountedDown={playOn}
             onNotNow={() => setCancelled(true)}
           />
         ) : answer ? (
@@ -492,8 +506,8 @@ function EndCreditsBody({
 /**
  * The Up next card with its countdown, the one part of the credits that follows the
  * clock: the finished book's remaining audio while it still plays (whole seconds), else
- * the grace countdown once it is over (`endCreditsDecision`), firing `onPlay` when that
- * runs out. `held` (Not now, the next book already starting, or a book that ended under
+ * the grace countdown once it is over (`endCreditsDecision`), firing `onCountedDown` when
+ * that runs out. `held` (Not now, the next book already starting, or a book that ended under
  * the sleep timer) stops it.
  */
 function NextUp({
@@ -505,6 +519,7 @@ function NextUp({
   phone,
   starting,
   onPlay,
+  onCountedDown,
   onNotNow,
 }: {
   next: UpNextBook;
@@ -515,6 +530,7 @@ function NextUp({
   phone: boolean;
   starting: boolean;
   onPlay: () => void;
+  onCountedDown: () => void;
   onNotNow: () => void;
 }) {
   // Wall-clock time at the playing speed (frontend#50's one speed rule): the book ends
@@ -560,8 +576,8 @@ function NextUp({
     elapsedGrace,
   });
   useEffect(() => {
-    if (decision.fireNext) onPlay();
-  }, [decision.fireNext, onPlay]);
+    if (decision.fireNext) onCountedDown();
+  }, [decision.fireNext, onCountedDown]);
 
   return (
     <UpNextCard

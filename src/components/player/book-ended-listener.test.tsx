@@ -44,7 +44,14 @@ jest.mock('@/playback/up-next-sources', () => ({
   }),
 }));
 const mockStart = jest.fn();
-jest.mock('./start-book', () => ({ startBookInPlace: (t: unknown) => mockStart(t) }));
+let mockUnderWay = false;
+/** Resolves once the start on its way ended (`endStart`). */
+let mockSettled: Promise<boolean> = Promise.resolve(true);
+jest.mock('./start-book', () => ({
+  startBookInPlace: (t: unknown) => mockStart(t),
+  startUnderWay: () => mockUnderWay,
+  startsSettled: () => mockSettled,
+}));
 const mockFinishBook = jest.fn();
 let mockPaused = false;
 jest.mock('@/playback/store', () => {
@@ -70,6 +77,7 @@ import { qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
 import { contentKey } from '@/lib/content-key';
 import { finishedHref } from '@/lib/paths';
+import { useEpisodeFetch } from '@/playback/episode-fetch';
 import { useSleepTimer } from '@/playback/sleep-timer';
 import { usePlayer } from '@/playback/store';
 import { useSettings } from '@/stores/settings';
@@ -241,6 +249,30 @@ describe('the end-of-book flow', () => {
     await becomeActive();
     expect(mockPush).not.toHaveBeenCalled();
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  // fe#716: the listener asked for another book just before this one ended.
+  it('starts nothing in the background while a start of the listener is on its way', async () => {
+    appState = 'background';
+    mockUnderWay = true;
+    let settle!: (stands: boolean) => void;
+    mockSettled = new Promise((resolve) => (settle = resolve));
+    try {
+      await playThenEnd();
+      await waitFor(() => expect(mockResolve).toHaveBeenCalled());
+      await act(async () => {});
+      expect(mockStart).not.toHaveBeenCalled();
+      // The credits stand back for it too, and show once it came to nothing.
+      setPlayer({ nowPlaying: null });
+      await becomeActive();
+      expect(mockPush).not.toHaveBeenCalled();
+      mockUnderWay = false;
+      await act(async () => settle(true));
+      expect(mockPush.mock.calls).toEqual([[finishedHref('c1', 1, FINISHED.path, true)]]);
+    } finally {
+      mockUnderWay = false;
+      mockSettled = Promise.resolve(true);
+    }
   });
 
   it('finishes a book already ended when the watch starts (the activity came back)', async () => {
@@ -456,6 +488,56 @@ describe('the end-of-book flow, a podcast episode', () => {
     expect(mockStart).not.toHaveBeenCalled();
     expect(mockPush).not.toHaveBeenCalled();
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  // fe#716: Up next's Play over the full player, just before the episode ended.
+  describe('a start of the listener on its way over the full player', () => {
+    let endStart: (stands: boolean) => Promise<void>;
+    beforeEach(async () => {
+      mockFinishBook.mockImplementation(() => {
+        setPlayer({ nowPlaying: null });
+        return { ...FINISHED, episode: true };
+      });
+      mockPathname = '/player';
+      mockUnderWay = true;
+      let settle!: (stands: boolean) => void;
+      mockSettled = new Promise((resolve) => (settle = resolve));
+      endStart = async (stands) => {
+        mockUnderWay = false;
+        await act(async () => settle(stands));
+      };
+      await playThenEnd();
+      await waitFor(() => expect(mockResolve).toHaveBeenCalled());
+      await act(async () => {});
+    });
+    afterEach(() => {
+      mockUnderWay = false;
+      mockSettled = Promise.resolve(true);
+      useEpisodeFetch.setState({ pending: null });
+    });
+
+    it('leaves it open for that start, also once its book is loaded', async () => {
+      expect(mockStart).not.toHaveBeenCalled();
+      expect(mockBack).not.toHaveBeenCalled();
+      setPlayer({ nowPlaying: { connectionId: 'c1', libraryId: 1, path: 'Asked' } });
+      await endStart(true);
+      expect(mockBack).not.toHaveBeenCalled();
+    });
+
+    // With nothing loaded the player is a spinner with no way out.
+    it('closes it once that start came to nothing', async () => {
+      await endStart(true);
+      expect(mockBack).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves it open for an episode it handed to its fetch, and for a press since', async () => {
+      useEpisodeFetch.setState({ pending: { key: 'c1:1:Show/E' } as never });
+      await endStart(true);
+      expect(mockBack).not.toHaveBeenCalled();
+      useEpisodeFetch.setState({ pending: null });
+      await endStart(false);
+      expect(mockBack).not.toHaveBeenCalled();
+    });
   });
 
   it('plays nothing on with auto-play off, or under the sleep timer', async () => {

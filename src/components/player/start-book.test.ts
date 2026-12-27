@@ -54,18 +54,12 @@ jest.mock('./drop-started', () => ({ dropStartedBook: (...a: unknown[]) => mockD
 const mockRequestFetch = jest.fn();
 const mockCancelUnless = jest.fn();
 const mockCancelOf = jest.fn();
-let mockLatestStart: string | null = null;
 let mockFetchStarting = true;
 jest.mock('@/playback/episode-fetch', () => ({
   needsEpisodeFetch: jest.requireActual('@/playback/episode-fetch').needsEpisodeFetch,
   requestEpisodeFetch: (...a: unknown[]) => mockRequestFetch(...a),
-  // The real bookkeeping of the start asked for last, observed.
-  cancelEpisodeFetchUnless: (key: string) => {
-    mockLatestStart = key;
-    mockCancelUnless(key);
-  },
+  cancelEpisodeFetchUnless: (key: string) => mockCancelUnless(key),
   cancelEpisodeFetchOf: (key: string) => mockCancelOf(key),
-  isLatestStart: (key: string) => mockLatestStart === key,
   isEpisodeFetchStarting: () => mockFetchStarting,
 }));
 
@@ -75,6 +69,7 @@ import { useDownloads } from '@/downloads/store';
 import type { DownloadEntry } from '@/downloads/types';
 import { resetProfilesForTests, useProfiles } from '@/stores/profiles';
 
+import { pausePressed, playPressed } from '@/playback/latest-press';
 import { FRESH_SOURCE_WAIT_MS, startBookInPlace } from './start-book';
 /* eslint-enable import/first */
 
@@ -119,7 +114,6 @@ beforeEach(() => {
   mockRequestFetch.mockReset();
   mockCancelUnless.mockReset();
   mockCancelOf.mockReset();
-  mockLatestStart = null;
   mockFetchStarting = true;
 });
 
@@ -160,6 +154,7 @@ describe('startBookInPlace', () => {
       undefined,
       undefined,
       undefined,
+      expect.any(Number),
       expect.any(Number),
     );
     // The resume lookup restores the saved speed itself.
@@ -208,6 +203,18 @@ describe('startBookInPlace', () => {
       expect(mockPlayBook).toHaveBeenCalledTimes(1);
     });
 
+    it('leaves it paused when it was paused since', async () => {
+      let answer: (v: unknown) => void = () => undefined;
+      mockItem.mockReturnValueOnce(new Promise((r) => (answer = r)));
+      const start = startBookInPlace(part);
+      await asked(mockItem);
+      pausePressed();
+      mockEngineState = 'paused';
+      answer({ rel_path: 'Folder' });
+      await expect(start).resolves.toBe(true);
+      expect(mockToggle).not.toHaveBeenCalled();
+    });
+
     it('starts as asked when the start names a place', async () => {
       await expect(startBookInPlace(part, { position: 30 })).resolves.toBe(true);
       expect(mockPlayBook).toHaveBeenCalledTimes(1);
@@ -241,6 +248,7 @@ describe('startBookInPlace', () => {
       undefined,
       undefined,
       expect.any(Number),
+      expect.any(Number),
     );
     // Not a second speed change once the book is already playing (an audible flip).
     expect(mockSetRate).not.toHaveBeenCalled();
@@ -258,6 +266,7 @@ describe('startBookInPlace', () => {
       undefined,
       undefined,
       undefined,
+      expect.any(Number),
       expect.any(Number),
     );
   });
@@ -287,6 +296,7 @@ describe('startBookInPlace', () => {
       undefined,
       undefined,
       expect.any(Number),
+      expect.any(Number),
     );
   });
 
@@ -305,6 +315,7 @@ describe('startBookInPlace', () => {
       undefined,
       undefined,
       expect.any(Number),
+      expect.any(Number),
     );
   });
 
@@ -322,6 +333,7 @@ describe('startBookInPlace', () => {
       undefined,
       undefined,
       undefined,
+      expect.any(Number),
       expect.any(Number),
     );
 
@@ -342,6 +354,7 @@ describe('startBookInPlace', () => {
         undefined,
         undefined,
         undefined,
+        expect.any(Number),
         expect.any(Number),
       );
     } finally {
@@ -497,11 +510,19 @@ describe('startBookInPlace', () => {
     try {
       mockDeviceOnline = false;
       await expect(startBookInPlace(target)).resolves.toBe(true);
-      expect(mockPlayBook).toHaveBeenLastCalledWith(...fromDownload, expect.any(Number));
+      expect(mockPlayBook).toHaveBeenLastCalledWith(
+        ...fromDownload,
+        expect.any(Number),
+        expect.any(Number),
+      );
       mockDeviceOnline = true;
       mockReachable = false;
       await expect(startBookInPlace(target)).resolves.toBe(true);
-      expect(mockPlayBook).toHaveBeenLastCalledWith(...fromDownload, expect.any(Number));
+      expect(mockPlayBook).toHaveBeenLastCalledWith(
+        ...fromDownload,
+        expect.any(Number),
+        expect.any(Number),
+      );
       expect(mockItem).not.toHaveBeenCalled();
       expect(mockChapters).not.toHaveBeenCalled();
     } finally {
@@ -523,29 +544,45 @@ describe('startBookInPlace', () => {
     answer({ rel_path: target.path });
     await expect(first).resolves.toBe(true);
     await elsewhere;
-    expect(mockPlayBook).toHaveBeenCalledTimes(2);
+    // The last tap's place is the one it starts from.
+    expect(mockPlayBook.mock.calls.map((c) => c[4])).toEqual([60]);
     // Settled: a tap afterwards starts it again.
     await startBookInPlace(target);
-    expect(mockPlayBook).toHaveBeenCalledTimes(3);
+    expect(mockPlayBook).toHaveBeenCalledTimes(2);
   });
 
   it('starts a book again when another book was started after it: the last tap wins', async () => {
     let answer: (v: unknown) => void = () => undefined;
     mockItem.mockImplementationOnce(() => new Promise((r) => (answer = r)));
     const first = startBookInPlace(target);
-    // Story B, then A again while A's first start is still on its way: B's start would
-    // take the player over A's, so joining that one would drop the last tap.
+    // Story B, then A again while A's first start is still on its way: B's tap ended that one,
+    // so joining it would drop the last tap.
     const other = startBookInPlace({ ...target, path: 'Other/Story' });
     const again = startBookInPlace(target);
     expect(again).not.toBe(first);
     await asked(mockItem);
     answer({ rel_path: target.path });
     await Promise.all([first, other, again]);
-    // A, B, then A again: three starts (A's twice), never two.
-    expect(mockPlayBook).toHaveBeenCalledTimes(3);
+    // Only the last of the three loads anything, and the first ends as that one does.
+    expect(mockPlayBook).toHaveBeenCalledTimes(1);
+    await expect(Promise.all([first, other, again])).resolves.toEqual([true, false, true]);
     // Settled: the replaced start left no entry behind; a tap now is a fresh start.
     await startBookInPlace(target);
-    expect(mockPlayBook).toHaveBeenCalledTimes(4);
+    expect(mockPlayBook).toHaveBeenCalledTimes(2);
+  });
+
+  // fe#716: the paused start would load over the book started after the pause.
+  it('a start paused since loads nothing over one asked for after it', async () => {
+    let answer: (v: unknown) => void = () => undefined;
+    mockItem.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    const first = startBookInPlace(target);
+    await asked(mockItem);
+    pausePressed();
+    mockItem.mockResolvedValue({ rel_path: 'Other' });
+    await startBookInPlace({ ...target, path: 'Other' });
+    answer({ rel_path: target.path });
+    await expect(first).resolves.toBe(false);
+    expect(mockPlayBook.mock.calls.map((c) => c[2])).toEqual([{ rel_path: 'Other' }]);
   });
 
   it('joins a start that fails, then lets the next one try again', async () => {
@@ -707,6 +744,23 @@ describe('startBookInPlace, a podcast episode', () => {
     expect(mockRequestFetch).not.toHaveBeenCalled();
     expect(mockPlayBook).toHaveBeenCalledTimes(1);
     expect(mockPlayBook.mock.calls[0][2]).toEqual({ rel_path: other.path });
+  });
+
+  // fe#716: nothing of it can load paused, and it would sound once its fetch is ready.
+  it.each([
+    ['played', playPressed],
+    ['paused', pausePressed],
+  ])('hands nothing to the fetch once the loaded book was %s', async (_, press) => {
+    serverFetches(true);
+    let release: (b: unknown) => void = () => {};
+    mockItem.mockReturnValueOnce(new Promise((r) => (release = r)));
+    const start = startBookInPlace(target);
+    await asked(mockItem);
+    press();
+    release(episode(false));
+    await expect(start).resolves.toBe(false);
+    expect(mockRequestFetch).not.toHaveBeenCalled();
+    expect(mockPlayBook).not.toHaveBeenCalled();
   });
 
   it("plays the fetch's own start only while it stands (no Cancel or other start since)", async () => {

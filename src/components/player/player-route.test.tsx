@@ -65,6 +65,11 @@ const mockDrop = jest.fn();
 jest.mock('@/components/player/drop-started', () => ({
   dropStartedBook: (...a: unknown[]) => mockDrop(...a),
 }));
+// A start made outside the route (the car's): where it reads its book.
+const mockSource = jest.fn();
+jest.mock('@/playback/book-source', () => ({
+  bookSourceOf: (...a: unknown[]) => mockSource(...a),
+}));
 const mockSeekBook = jest.fn();
 const mockGoToTrack = jest.fn();
 const mockPlayBook = jest.fn();
@@ -84,7 +89,16 @@ jest.mock('@/playback/store', () => {
 import { ApiError } from '@/api/client';
 import { useReachability } from '@/api/reachability';
 import PlayerScreen from '@/app/player';
+import { startBookInPlace } from '@/components/player/start-book';
 import { setConnectionAliases } from '@/lib/connection-id';
+import {
+  overtaken,
+  pausedAfter,
+  pausePressed,
+  playPressed,
+  rememberStart,
+  startPressed,
+} from '@/playback/latest-press';
 import { rememberPlayerPress, resetTabClaimsForTests } from '@/playback/playing-claim';
 import { useEpisodeFetch } from '@/playback/episode-fetch';
 import { usePlayer } from '@/playback/store';
@@ -231,6 +245,141 @@ describe('the player route', () => {
     }
   });
 
+  // fe#716: the loaded book is played (from the car) while this one is still read from its server.
+  describe('a press on the loaded book while the route reads its own', () => {
+    const OTHER = { connectionId: 'c', libraryId: 1, path: 'Author/Loaded' };
+    async function pressWhileReading(press: () => void) {
+      setNowPlaying(OTHER);
+      routeTo({});
+      mockBookQuery = { isLoading: true };
+      const r = await render(<PlayerScreen />);
+      press();
+      mockBookQuery = null;
+      await r.rerender(<PlayerScreen />);
+      return r;
+    }
+
+    it('a play: the route starts nothing, also once the store changes', async () => {
+      const r = await pressWhileReading(playPressed);
+      expect(mockPlayBook).not.toHaveBeenCalled();
+      await act(async () => setNowPlaying(OTHER));
+      await r.rerender(<PlayerScreen />);
+      expect(mockPlayBook).not.toHaveBeenCalled();
+    });
+
+    it('a start of another book (the car): the route starts nothing', async () => {
+      await pressWhileReading(startPressed);
+      expect(mockPlayBook).not.toHaveBeenCalled();
+    });
+
+    it('a pause: the start goes on with its press, which the store loads paused', async () => {
+      await pressWhileReading(pausePressed);
+      expect(mockPlayBook).toHaveBeenCalledTimes(1);
+      expect(pausedAfter(mockPlayBook.mock.calls[0][10] as number)).toBe(true);
+    });
+
+    it('a pause: an episode still to fetch is not fetched', async () => {
+      mockPodcastFetch = true;
+      mockBook = { ...plainBook, episode: { show_path: 'Show', downloaded: false } };
+      await pressWhileReading(pausePressed);
+      expect(mockRequestFetch).not.toHaveBeenCalled();
+      expect(mockPlayBook).not.toHaveBeenCalled();
+    });
+  });
+
+  // Nothing is loaded, this book is tapped on the phone, then another in the car: this one is
+  // over, and the other's reads can still fail.
+  describe('a start of another book that wins with nothing loaded', () => {
+    const LATER = { connectionId: 'c', libraryId: 1, path: 'Author/Later' };
+    const COULD_NOT = "Couldn't start this book. Try again.";
+    async function laterStart() {
+      routeTo({ position: '600' });
+      rememberStart('c:1:Author/Book');
+      mockBookQuery = { isLoading: true };
+      const r = await render(<PlayerScreen />);
+      let settle!: { answer: (source: object) => void; fail: (err: Error) => void };
+      mockSource
+        .mockReset()
+        .mockReturnValue(new Promise((answer, fail) => (settle = { answer, fail })));
+      const later = startBookInPlace(LATER).catch(() => false);
+      mockBookQuery = null;
+      await r.rerender(<PlayerScreen />);
+      return { r, later, ...settle };
+    }
+
+    it('waits for it, then says this one could not start, and Retry starts it', async () => {
+      const { r, later, fail } = await laterStart();
+      expect(r.queryByText(COULD_NOT)).toBeNull();
+      await act(async () => {
+        fail(new Error('offline'));
+        await later;
+      });
+      // Not started by itself.
+      expect(await r.findByText(COULD_NOT)).toBeTruthy();
+      expect(mockPlayBook).not.toHaveBeenCalled();
+      mockPlayBook.mockImplementation(async () => setNowPlaying(THIS_BOOK));
+      await fireEvent.press(r.getByText('Retry'));
+      expect(r.queryByText(COULD_NOT)).toBeNull();
+      expect(mockPlayBook.mock.calls.map((call) => [call[2], call[4]])).toEqual([[mockBook, 600]]);
+      expect(overtaken(mockPlayBook.mock.calls[0][10] as number)).toBe(false);
+    });
+
+    // A full-screen modal: on an iPhone nothing else leaves it.
+    it('can be closed from there', async () => {
+      const { r, later, fail } = await laterStart();
+      await act(async () => {
+        fail(new Error('offline'));
+        await later;
+      });
+      await r.findByText(COULD_NOT);
+      mockRouter.canGoBack.mockReturnValueOnce(true);
+      mockRouter.back.mockClear();
+      await fireEvent.press(r.getByText('Close'));
+      expect(mockRouter.back).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows the other book once it plays, with no word of this one', async () => {
+      const { r, later, answer } = await laterStart();
+      mockPlayBook.mockImplementation(async () => setNowPlaying(LATER));
+      await act(async () => {
+        answer({ book: { rel_path: LATER.path }, local: true });
+        await later;
+      });
+      expect(mockPlayBook).toHaveBeenCalledTimes(1);
+      expect(r.queryByText(COULD_NOT)).toBeNull();
+    });
+
+    it("shows the other's fetch while its server fetches it", async () => {
+      const { r, later, fail } = await laterStart();
+      await act(async () => {
+        useEpisodeFetch.setState({ pending: { key: 'c:1:Show/E', phase: 'waiting' } as never });
+        fail(new Error('handed on'));
+        await later;
+      });
+      expect(await r.findByTestId('episode-fetch-panel')).toBeTruthy();
+    });
+
+    it('says so too when it was overtaken while the store looked its place up', async () => {
+      let end!: () => void;
+      mockPlayBook.mockReturnValueOnce(new Promise<void>((done) => (end = done)));
+      routeTo({});
+      const r = await render(<PlayerScreen />);
+      expect(mockPlayBook).toHaveBeenCalledTimes(1);
+      expect(r.queryByText(COULD_NOT)).toBeNull();
+      await act(async () => end());
+      expect(await r.findByText(COULD_NOT)).toBeTruthy();
+    });
+  });
+
+  // The dock opens the loaded book's player while a start of another one is on its way.
+  it('a route that shows the loaded book ends no start', async () => {
+    const other = startPressed();
+    setNowPlaying(THIS_BOOK);
+    routeTo({});
+    await render(<PlayerScreen />);
+    expect(overtaken(other)).toBe(false);
+  });
+
   it('starts a book that is not playing at its position, then never jumps there again', async () => {
     routeTo({ position: '600' });
     await render(<PlayerScreen />);
@@ -259,12 +408,16 @@ describe('the player route', () => {
         activeProfileId: 'me',
       });
       routeTo({});
+      // Its tap is dropped at the gate: a play since (of the other person's book) ends nothing.
+      rememberStart('c:1:Author/Book');
       const r = await render(<PlayerScreen />);
       expect(r.getByTestId('other-person-gate', { includeHiddenElements: true })).toBeTruthy();
       expect(mockPlayBook).not.toHaveBeenCalled();
+      playPressed();
       // The switch: the start the gate held back happens now (no latch recorded it).
       await act(async () => useProfiles.setState({ activeProfileId: 'sam' }));
       expect(mockPlayBook).toHaveBeenCalledTimes(1);
+      expect(overtaken(mockPlayBook.mock.calls[0][10] as number)).toBe(false);
     } finally {
       resetProfilesForTests();
     }
@@ -342,6 +495,8 @@ describe('the player route', () => {
 
     it("never shows another episode's fetch before its own book starts", async () => {
       useEpisodeFetch.setState({ pending: { key: 'c:1:Show/Other', phase: 'waiting' } as never });
+      // Still looking its place up.
+      mockPlayBook.mockReturnValue(new Promise(() => {}));
       routeTo({});
       const r = await render(<PlayerScreen />);
       expect(r.queryByTestId('episode-fetch-panel')).toBeNull();

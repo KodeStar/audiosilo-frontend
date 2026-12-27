@@ -148,6 +148,7 @@ import { setConnectionAliases } from '@/lib/connection-id';
 import { resetProfilesForTests, switchProfile, useProfiles } from '@/stores/profiles';
 import { useSettings } from '@/stores/settings';
 
+import { overtaken, pausedAfter, playPressed, startPressed } from './latest-press';
 import {
   engineOtherBook,
   engineOtherBookPlays,
@@ -1390,6 +1391,56 @@ describe('adoptLoaded', () => {
         expect(usePlayer.getState().snapshot.state).toBe('paused');
         expect(told).toHaveBeenCalledTimes(1);
         stopTelling();
+      });
+
+      // fe#716: that start's own reads can still fail, which left a spinner nothing ended.
+      it('a start of another book while it asks stands, and leaves no spinner', async () => {
+        const stopTelling = onPartialDownloadEnd(jest.fn());
+        await atPartialEnd();
+        let answer: (c: ChaptersResponse) => void = () => undefined;
+        mockFetchQuery.mockImplementation(
+          () => new Promise<ChaptersResponse>((resolve) => (answer = resolve)),
+        );
+        const pressed = usePlayer.getState().toggle();
+        await flushMicrotasks();
+        expect(usePlayer.getState().snapshot.state).toBe('loading');
+        startPressed();
+        answer(withB3);
+        await pressed;
+        await flushMicrotasks();
+        expect(mockSvc.load).not.toHaveBeenCalled();
+        expect(usePlayer.getState().snapshot.state).toBe('paused');
+        stopTelling();
+      });
+
+      // The car's or a story's tap on the book, or Play again once the engine said it ended.
+      it.each([
+        ['told from outside the app', async () => playPressed()],
+        [
+          'on the button, the engine at its end again',
+          async () => {
+            pushSnapshot({ ...snap('ended', 1, 60), duration: 60 });
+            await flushMicrotasks();
+            await usePlayer.getState().toggle();
+          },
+        ],
+      ])('goes on past a play of the same book while it asks (%s)', async (_how, press) => {
+        const stopTelling = onPartialDownloadEnd(jest.fn());
+        await atPartialEnd();
+        const answers: ((c: ChaptersResponse) => void)[] = [];
+        mockFetchQuery.mockImplementation(
+          () => new Promise<ChaptersResponse>((resolve) => answers.push(resolve)),
+        );
+        const pressed = usePlayer.getState().toggle();
+        await flushMicrotasks();
+        const again = press();
+        await flushMicrotasks();
+        for (const answer of answers) answer(withB3);
+        await Promise.all([pressed, again]);
+        await flushMicrotasks();
+        expect((mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3))).toEqual([[2, 0]]);
+        stopTelling();
+        await usePlayer.getState().pause();
       });
 
       it('plays on by itself when the engine reaches that end online', async () => {
@@ -3259,6 +3310,24 @@ describe("a report of another book than the store's", () => {
     pushSnapshot(snap('paused', 1, 30));
     expect(await resumeOtherBook()).toBe(false);
     expect(mockSvc.play).toHaveBeenCalledTimes(1);
+  });
+
+  // fe#716: a book the listener asked for meanwhile is still the one that plays.
+  it('tells of no press on `resumeOtherBook`, also as Android says it was asked to play', async () => {
+    await carPlaysSOverB();
+    jest.advanceTimersByTime(6_000);
+    const press = startPressed();
+    await usePlayer.getState().pause();
+    pushSnapshot(snap('paused', 0, 9));
+    expect(pausedAfter(press)).toBe(true);
+    expect(await resumeOtherBook()).toBe(true);
+    playAsked?.();
+    expect(overtaken(press)).toBe(false);
+    expect(pausedAfter(press)).toBe(false);
+    // The next one is the car's own.
+    pushSnapshot(snap('paused', 0, 9));
+    playAsked?.();
+    expect(overtaken(press)).toBe(true);
   });
 
   // A start of the store's that gave up before its load (its place lookup called off) left S

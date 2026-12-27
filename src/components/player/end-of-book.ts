@@ -2,6 +2,7 @@ import { create } from 'zustand';
 
 import { contentKeyOf } from '@/lib/content-key';
 import { useEpisodeFetch } from '@/playback/episode-fetch';
+import type { StartPress } from '@/playback/latest-press';
 import type { UpNextBook } from '@/playback/up-next-resolver';
 
 import { dropFromQueue } from './queue-drop';
@@ -29,6 +30,10 @@ export const useAutoPlayHold = create<{ key: string | null }>(() => ({ key: null
  * finished, whether or not the next one starts (`startBookEndWatch`, the credits). Showing the player is the caller's
  * choice (`navigateWhenActive`).
  *
+ * `press`: the listener's press (Play now), or `noPress` for a next book that plays by itself. A
+ * caller that tells of a start that failed asks `overtaken` with it first: one the listener
+ * pressed over is no failure.
+ *
  * An episode its server still has to fetch is handed to the fetch (`startBookInPlace`):
  * it is on its way but not playing yet, so it stays next on Up next. The fetch's own start
  * takes it off once it plays (`dropStartedBook`); a fetch that fails or is cancelled
@@ -36,10 +41,11 @@ export const useAutoPlayHold = create<{ key: string | null }>(() => ({ key: null
  */
 export async function advanceTo(
   next: UpNextBook,
+  press: StartPress,
   onError?: (err: unknown) => void,
 ): Promise<boolean> {
   try {
-    if (!(await startBookInPlace(next))) return false;
+    if (!(await startBookInPlace(next, {}, { press }))) return false;
   } catch (err) {
     console.warn('[end-of-book] could not start the next book', err);
     onError?.(err);

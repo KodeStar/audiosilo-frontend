@@ -21,6 +21,7 @@ import {
   pollDelay,
   REFUSAL_CODES,
 } from './episode-fetch-rules';
+import { noPress, overtaken, startPressed } from './latest-press';
 import { bookPlayPressed, newerTabPlay } from './playing-claim';
 
 /**
@@ -128,14 +129,9 @@ export function cancelEpisodeFetch() {
   if (useEpisodeFetch.getState().pending) useEpisodeFetch.setState({ pending: null });
 }
 
-/** The content key of the start asked for last (`cancelEpisodeFetchUnless`,
- * `requestEpisodeFetch`; see `isLatestStart`). */
-let lastStart: string | null = null;
-
 /** A start of `key` (`startBookInPlace`, the player route): stop the fetch in flight unless
- * it is for `key` (the last tap wins), and remember `key` as the start asked for last. */
+ * it is for `key` (the last tap wins). */
 export function cancelEpisodeFetchUnless(key: string) {
-  lastStart = key;
   const pending = useEpisodeFetch.getState().pending;
   if (pending && pending.key !== key) cancelEpisodeFetch();
 }
@@ -145,12 +141,6 @@ export function cancelEpisodeFetchUnless(key: string) {
  * ready. */
 export function cancelEpisodeFetchOf(key: string) {
   if (useEpisodeFetch.getState().pending?.key === key) cancelEpisodeFetch();
-}
-
-/** Whether `key` is still the start asked for last: a start that looked its episode up
- * first hands it to the fetch only then (a tap on another book meanwhile took over). */
-export function isLatestStart(key: string): boolean {
-  return lastStart === key;
 }
 
 /** Whether the fetch of `key` is ready and starting (`start`): its start checks it right
@@ -179,10 +169,11 @@ function showTitleOf(target: PlayTarget, book: Book): string {
  * Wait for `book` (an episode, `needsEpisodeFetch`) to be on its server, then start it in
  * place. The same episode asked for again while it is on its way joins it (a second tap),
  * starting where the last tap asked; another one replaces it. `retry` asks the server to
- * fetch again (Try again), else the stream is asked once, which starts a fetch when none is
- * on its way. `wanted` is the asking start's own check (`StartHow.wanted`, the car's): once
- * it says no, the fetch ends and nothing starts. A fetch joined by a start with no such check
- * (the listener's own tap) can no longer be called off.
+ * fetch again (Try again on a row or the page: a press of its own, which ends a start pressed
+ * before it), else the stream is asked once, which starts a fetch when none is on its way.
+ * `wanted` is the asking start's own check (`StartHow.wanted`, the car's): once it says no, the
+ * fetch ends and nothing starts. A fetch joined by a start with no such check (the listener's own
+ * tap) can no longer be called off.
  */
 export function requestEpisodeFetch(
   target: PlayTarget,
@@ -195,7 +186,8 @@ export function requestEpisodeFetch(
   }: { retry?: boolean; wanted?: () => boolean; askedAt?: number } = {},
 ) {
   const key = contentKeyOf(target);
-  lastStart = key;
+  // Else the start that asks took its press (`startBookInPlace`, the player route).
+  if (retry) startPressed();
   const pending = useEpisodeFetch.getState().pending;
   if (!retry && pending?.key === key && run && !isStopped(pending.phase)) {
     // The listener's own tap stands whatever the car gives up on; the car's joins as it is.
@@ -449,11 +441,13 @@ async function start(r: Run, client: NonNullable<ReturnType<typeof resolveClient
     markEpisodeOnServer(queryClient, cid, libraryId, book.episode.show_path, path, book);
   }
   // The asking start's check goes on with it (the store asks it again before it plays).
-  const how = { fetched: true, wanted: r.wanted, askedAt: r.askedAt };
+  const press = noPress();
+  const how = { fetched: true, wanted: r.wanted, askedAt: r.askedAt, press };
   const started = await startBookInPlace(target, opts, how).catch(() => false);
   if (run !== r) return;
-  // Called off since (the start refused it): over, quietly, as nothing failed.
-  if (started || calledOff(r)) {
+  // Called off since (the start refused it), or the listener pressed something else as it
+  // started: over, quietly, as nothing failed.
+  if (started || calledOff(r) || overtaken(press)) {
     cancelEpisodeFetch();
   } else {
     patch(r, { phase: 'failed', code: null });

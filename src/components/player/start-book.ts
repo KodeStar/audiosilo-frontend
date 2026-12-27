@@ -7,13 +7,19 @@ import { contentKeyOf } from '@/lib/content-key';
 import type { BookPlace } from '@/lib/paths';
 import { isDeviceOnline, waitForDeviceOnline } from '@/lib/device-online';
 import { type BookSource, bookSourceOf, fetchBookSource } from '@/playback/book-source';
+import {
+  overtaken,
+  pausedAfter,
+  playPressed,
+  startPressed,
+  type StartPress,
+} from '@/playback/latest-press';
 import { bookPlayPressed, newerTabPlay } from '@/playback/playing-claim';
 import { readPlaceEarly } from '@/playback/progress-sync';
 import {
   cancelEpisodeFetchOf,
   cancelEpisodeFetchUnless,
   isEpisodeFetchStarting,
-  isLatestStart,
   needsEpisodeFetch,
   requestEpisodeFetch,
 } from '@/playback/episode-fetch';
@@ -91,7 +97,14 @@ async function startSourceOf(
  * place: a second tap while its item, chapters and place are looked up, before the player
  * shows it; 8b-1, D2) joins it, never a second start. Only while it is the latest start: a
  * start of another book after it (a tap on story B between two on A) takes over the
- * player, so asking for A again starts A again, as the last tap must win.
+ * player, so asking for A again starts A again, as the last tap must win. Nor once the loaded
+ * book was played or paused since: that start ends, or loads paused.
+ *
+ * A play of the loaded book after the press, from anywhere, or a start of another book ends a
+ * start still on its way, and a pause leaves its book loaded, paused (`latest-press.ts`, fe#716).
+ * A start ended so resolves `false`, also when its reads fail (or as the later start of the same
+ * book does): a caller that says why a start failed asks `overtaken` with the press it took
+ * (`how.press`) first.
  *
  * An episode its server has not fetched yet (Bridge Phase 2d-1) goes to the episode fetch
  * (`requestEpisodeFetch`), which starts it here again once it is ready, unless a start of
@@ -103,6 +116,9 @@ export function startBookInPlace(
   opts: StartOptions = {},
   how: StartHow = {},
 ): Promise<boolean> {
+  // Its caller read something first, and the listener pressed something else meanwhile: that
+  // stands, its episode's fetch included.
+  if (how.press !== undefined && overtaken(how.press)) return Promise.resolve(false);
   // A start of anything else ends an episode's fetch on its way (the last tap wins).
   cancelEpisodeFetchUnless(contentKeyOf(target));
   const key = JSON.stringify([
@@ -115,8 +131,12 @@ export function startBookInPlace(
     !!how.wanted,
   ]);
   const running = starting.get(key);
-  if (running && latest?.key === key) return running;
-  const self: LatestStart = { key, book: contentKeyOf(target) };
+  if (running && latest?.key === key && !overtaken(latest.press) && !pausedAfter(latest.press)) {
+    return running;
+  }
+  // Taken only here: a tap that joins is the press of the start it joins.
+  const press = how.press ?? startPressed();
+  const self: LatestStart = { key, book: contentKeyOf(target), press };
   latest = self;
   const askedAt = how.askedAt ?? bookPlayPressed(target.connectionId);
   const start: Promise<boolean> = startNow(target, opts, how, askedAt, self).finally(() => {
@@ -132,6 +152,9 @@ export function startBookInPlace(
 export type StartHow = {
   /** The original press when a fetched episode is ready to play. */
   askedAt?: number;
+  /** The press among the listener's (`startPressed`), from a caller that took it before a read
+   * of its own; else the start is pressed now. */
+  press?: StartPress;
   /** The episode's fetch has just finished (`episode-fetch.ts`): start it, never hand it
    * back to the fetch. */
   fetched?: boolean;
@@ -158,8 +181,14 @@ async function needsFetch(target: PlayTarget, book: Book): Promise<boolean> {
 
 /** The starts on their way, by book and options (`startBookInPlace`). */
 const starting = new Map<string, Promise<boolean>>();
-/** A start asked for (`startBookInPlace`): its key, its book (`contentKeyOf`) and the start. */
-type LatestStart = { key: string; book: string; start?: Promise<boolean> };
+/** A start asked for (`startBookInPlace`): its key, its book (`contentKeyOf`), its press and the
+ * start. */
+type LatestStart = {
+  key: string;
+  book: string;
+  press: StartPress;
+  start?: Promise<boolean>;
+};
 /** The start asked for last (`startBookInPlace`), by the start itself, not its key: the
  * same book asked again after another book is a new start (fe#468). */
 let latest: LatestStart | null = null;
@@ -176,6 +205,7 @@ async function playsOnLoaded(
   book: Book,
   opts: StartOptions,
   askedAt: number,
+  press: StartPress,
 ): Promise<boolean> {
   if (book.rel_path === target.path) return false;
   if (
@@ -190,9 +220,29 @@ async function playsOnLoaded(
   if (!selectIsLoaded({ ...target, path: book.rel_path })(player)) return false;
   const state = player.snapshot.state;
   if (state === 'ended' || state === 'error') return false;
-  if (!selectIsTransportLive(player)) await player.toggle(askedAt);
+  // Paused since it was asked for: it stays so.
+  const plays = !selectIsTransportLive(player) && !pausedAfter(press);
+  // The loaded book is what was asked for last: an earlier start already looking its place up in
+  // the store ends (told here, as `toggle` with a date tells of none).
+  playPressed();
+  if (plays) await player.toggle(askedAt);
   dropStartedBook(target.connectionId, target.libraryId, book.rel_path, target.path);
   return true;
+}
+
+/** Whether a start made here is on its way and stands: one the player would make by itself (the
+ * next book after an end, a move to another address) waits for the listener's. */
+export function startUnderWay(): boolean {
+  return latest !== null && starting.get(latest.key) === latest.start && !overtaken(latest.press);
+}
+
+/** Resolves once no start made here is on its way (`startUnderWay`), however the last one ended:
+ * a book that one won over knows then whether anything is loaded in its place. False when the
+ * listener pressed something since the last of them (the loaded book, a book the player route is
+ * still reading). */
+export async function startsSettled(): Promise<boolean> {
+  while (startUnderWay()) await latest?.start?.catch(() => false);
+  return !latest || !overtaken(latest.press);
 }
 
 async function startNow(
@@ -202,23 +252,22 @@ async function startNow(
   askedAt: number,
   self: LatestStart,
 ): Promise<boolean> {
+  const { press } = self;
   if (!mayActFor(target.connectionId)) return false;
   // A downloaded book from its saved place: its place is read beside its item and chapters
   // (`readPlaceEarly`), so a frozen server holds the start for one wait, not two.
   const key = contentKeyOf(target);
+  // What a start pressed over resolves: as the later start of the same book does (its caller
+  // asked for that book, fe#468), else false.
+  const asLater = () => (latest?.book === key && latest !== self && latest.start) || false;
   const download = downloadedEntryOf(target);
   const reachableClient = () =>
     isReachable(target.connectionId) ? resolveClient(target.connectionId) : null;
   let online = isDeviceOnline();
   if (download && online === undefined && reachableClient()) {
     online = await waitForDeviceOnline();
-    if (!mayActFor(target.connectionId) || !isLatestStart(key) || how.wanted?.() === false)
-      return false;
-    // The last tap wins by its whole start, not the book alone (fe#468): the same book asked
-    // again during the wait (from another place, or again after another book) is the start
-    // that plays, and this one ends as that one does (its caller asked for this book).
-    const later = latest;
-    if (later !== self) return later?.book === key && later.start ? later.start : false;
+    if (!mayActFor(target.connectionId) || how.wanted?.() === false) return false;
+    if (overtaken(press)) return asLater();
   }
   const asked = download && online ? reachableClient() : null;
   // A network still unknown starts from the download, but `playBook` still asks the place
@@ -234,10 +283,15 @@ async function startNow(
   ) {
     readPlaceEarly(placeClient, target.connectionId, target.libraryId, saved.rel_path);
   }
-  const source = await startSourceOf(target, asked);
-  if (!source) return false;
+  const source = await startSourceOf(target, asked).catch((err: unknown) => {
+    // Pressed over meanwhile: nobody waits for it.
+    if (overtaken(press)) return null;
+    throw err;
+  });
   if (how.wanted && !how.wanted()) return false;
-  if (!how.fetched && (await playsOnLoaded(target, source.book, opts, askedAt))) return true;
+  if (overtaken(press)) return asLater();
+  if (!source) return false;
+  if (!how.fetched && (await playsOnLoaded(target, source.book, opts, askedAt, press))) return true;
   if (how.fetched) {
     // The fetch's own start, only while it stands: a Cancel, or a start of something else,
     // since the episode was ready wins.
@@ -252,7 +306,10 @@ async function startNow(
     // on another book took over while this one was looked up: that one stands. Never one on
     // this device (fe#166): it plays from its download, whatever its server holds (a
     // downloaded book's source is its server's own when it answers, with no `local`).
-    if (!isLatestStart(key)) return false;
+    if (overtaken(press)) return asLater();
+    // Nor once the loaded book was paused since: an episode still to fetch has nothing to load
+    // paused, and would sound once ready.
+    if (pausedAfter(press)) return false;
     // With its check, when it has one: the fetch ends, and nothing starts, once it says no.
     if (newerTabPlay(target.connectionId, askedAt)) return false;
     requestEpisodeFetch(target, source.book, opts, { wanted: how.wanted, askedAt });
@@ -276,7 +333,12 @@ async function startNow(
       how.wanted,
       how.superseded,
       askedAt,
+      press,
     );
+  // Ended while its place was looked up. A press since on this book itself, loading by then, ends
+  // nothing.
+  const own = { ...target, path: source.book.rel_path };
+  if (overtaken(press) && !selectIsLoaded(own)(usePlayer.getState())) return asLater();
   // The book you're on is not up next any more (Up next's own Play now does the same):
   // a queued book started from its page, a browse row or the car leaves the queue, once it
   // is the book loaded (a start another one took over keeps its place). Quiet

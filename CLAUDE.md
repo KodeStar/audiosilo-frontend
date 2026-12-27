@@ -209,6 +209,7 @@ keep this index in step (one line per topic).
   - Whole-book timeline
   - An engine's file length is not the book's
   - Start playback only after chapters/files have loaded
+  - The listener's last press wins over a start still being looked up
   - Never navigate while the app is in the background
   - The periodic save's pace
   - Off screen, a tick is not redrawn

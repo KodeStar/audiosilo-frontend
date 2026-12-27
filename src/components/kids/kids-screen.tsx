@@ -21,6 +21,7 @@ import { useLayout } from '@/lib/layout';
 import { contentKey } from '@/lib/content-key';
 import { useLatest } from '@/lib/use-latest';
 import { cn } from '@/lib/utils';
+import { playPressed } from '@/playback/latest-press';
 import { selectBookKey, selectIsTransportLive, usePlayer } from '@/playback/store';
 import { DEFAULT_BEDTIME } from '@/stores/profiles';
 import { useThemeColors } from '@/theme/use-theme-colors';
@@ -47,7 +48,8 @@ const MAX_WIDTH = 1200;
 async function playStory(target: PlayTarget): Promise<void> {
   const store = usePlayer.getState();
   if (selectBookKey(store) === contentKey(target.connectionId, target.libraryId, target.path)) {
-    if (!selectIsTransportLive(store)) await store.toggle();
+    if (selectIsTransportLive(store)) playPressed();
+    else await store.toggle();
     return;
   }
   await startBookInPlace(target);

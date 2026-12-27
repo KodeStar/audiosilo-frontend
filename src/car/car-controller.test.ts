@@ -213,6 +213,7 @@ import type { DownloadEntry } from '@/downloads/types';
 import { bootstrapPlayback } from '@/lib/bootstrap';
 import { switchLanguage } from '@/i18n';
 import { setConnectionAliases } from '@/lib/connection-id';
+import { playedAfter, startPressed } from '@/playback/latest-press';
 import * as store from '@/playback/store';
 import { useLibrarySelection } from '@/stores/library-selection';
 import { resetProfilesForTests, useProfiles } from '@/stores/profiles';
@@ -1813,9 +1814,12 @@ describe('play requests', () => {
     usePlayer.setState({
       snapshot: { state: 'playing', trackIndex: 0, position: 40, duration: 100, rate: 1 },
     });
+    // Playing already, its tap is still the last press: a start on its way gives way (fe#716).
+    const start = startPressed();
     await handleCarPlayRequest(carItemId(ref));
     expect(usePlayer.getState().toggle).not.toHaveBeenCalled();
     expect(mockStartBookInPlace).not.toHaveBeenCalled();
+    expect(playedAfter(start)).toBe(true);
   });
 
   it('starts an ended loaded book again through the resume lookup', async () => {
