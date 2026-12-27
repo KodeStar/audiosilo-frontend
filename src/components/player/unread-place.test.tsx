@@ -1,13 +1,22 @@
-import { render, renderHook } from '@testing-library/react-native';
+import { render, renderHook, screen } from '@testing-library/react-native';
+
+import { mountWithPortal } from '@/testing/render-overlay';
 
 // The player's screens on the real store: a book whose start failed as its place could not be
 // looked up shows the place this device last knew of it, not 0:00 and 0% (fe#729).
 jest.mock('@/playback/service', () => ({ createPlaybackService: () => ({}) }));
+// As in the speed sheet's own suite.
+jest.mock('react-native-gesture-handler', () => ({
+  ...jest.requireActual('react-native-gesture-handler'),
+  GestureDetector: ({ children }: { children: React.ReactNode }) => children,
+}));
 
 /* eslint-disable import/first */
 import { usePlayer } from '@/playback/store';
 
 import { BookProgressLine } from './book-progress';
+import { SleepSheet } from './sleep-timer-button';
+import { SpeedSheet } from './speed-button';
 import { usePlayingSegment } from './use-playing-segment';
 import { usePlayingTimeLeft } from './use-time-left';
 /* eslint-enable import/first */
@@ -54,4 +63,14 @@ it('places the scrubber, the progress line and the time left there', async () =>
   expect(result.current.left).toContain('31m');
   const line = await render(<BookProgressLine total={4000} className="h-0.5" />);
   expect(JSON.stringify(line.toJSON())).toContain('52.5%');
+});
+
+it("counts the speed sheet's time left from there", async () => {
+  await mountWithPortal(<SpeedSheet visible onClose={jest.fn()} />);
+  expect(screen.getByText(/^31m left in the book/)).toBeTruthy();
+});
+
+it('offers the sleep timer the chapters from there on', async () => {
+  await mountWithPortal(<SleepSheet visible onClose={jest.fn()} />);
+  expect(screen.getByRole('button', { name: /^This chapter, Chapter 3,/ })).toBeTruthy();
 });

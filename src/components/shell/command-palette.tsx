@@ -44,8 +44,8 @@ import { quietly } from '@/lib/quietly';
 import { useDebouncedValue } from '@/lib/use-debounced-value';
 import { cn } from '@/lib/utils';
 import { useSleepTimer } from '@/playback/sleep-timer';
-import { atShownPlace } from '@/playback/shown-place';
 import { selectCurrentChapter, selectIsTransportLive, usePlayer } from '@/playback/store';
+import { useShownPlayer } from '@/playback/use-shown-player';
 import { useRecentSearches } from '@/stores/search';
 import { useProfileConnections } from '@/stores/profiles';
 import { useTheme } from '@/theme/theme-provider';
@@ -93,7 +93,7 @@ function useActionItems(): PaletteItem[] {
   const { t } = useTranslation();
   const nowPlaying = usePlayer((s) => s.nowPlaying);
   const isPlaying = usePlayer(selectIsTransportLive);
-  const chapter = usePlayer((s) => selectCurrentChapter(atShownPlace(s)));
+  const chapter = useShownPlayer(selectCurrentChapter);
   const upNext = useUpNextBadge();
   const { scheme, toggleScheme } = useTheme();
 

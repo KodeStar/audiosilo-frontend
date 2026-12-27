@@ -13,7 +13,6 @@ import { chapterLabel } from '@/lib/chapter-label';
 import { quietly } from '@/lib/quietly';
 import { cn } from '@/lib/utils';
 import { wallClockSeconds } from '@/playback/rate';
-import { atShownPlace } from '@/playback/shown-place';
 import {
   selectBookKey,
   selectBookPosition,
@@ -21,6 +20,7 @@ import {
   selectIsTransportLive,
   usePlayer,
 } from '@/playback/store';
+import { useShownPlayer } from '@/playback/use-shown-player';
 import { tabularNums } from '@/theme/tabular-nums';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
@@ -127,9 +127,9 @@ export function KidsPlayer({ width }: { width: number }) {
   const busy = state === 'loading' || loadingIn;
   // On its way to playing counts: a press then calls it off.
   const live = usePlayer(selectIsTransportLive);
-  const chapter = usePlayer((s) => selectCurrentChapter(atShownPlace(s)));
-  const bookPosition = usePlayer((s) => selectBookPosition(atShownPlace(s)));
-  const trackPosition = usePlayer((s) => atShownPlace(s).snapshot.position);
+  const chapter = useShownPlayer(selectCurrentChapter);
+  const bookPosition = useShownPlayer(selectBookPosition);
+  const trackPosition = useShownPlayer((s) => s.snapshot.position);
   const trackDuration = usePlayer((s) => s.snapshot.duration);
   const rate = usePlayer((s) => s.rate);
   if (!nowPlaying) return null;

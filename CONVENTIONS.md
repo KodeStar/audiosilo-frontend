@@ -3143,7 +3143,7 @@ media GETs only.
   whose place could not be looked up at all has none to load: the snapshot stays at 0 (so nothing
   is saved), and the screens show the place this device last knew of the book
   (`NowPlaying.unreadPlace`), read through `atShownPlace` (`src/playback/shown-place.ts`, fe#729).
-  A component that shows the live place or chapter reads the selectors through it. Once the
+  A component that shows the live place or chapter reads it with `useShownPlayer`, never `usePlayer`. Once the
   engine has played on, its moves and its end are the book's, as for any book: a server length
   can overestimate the audio (ffprobe's bitrate estimate for a header-less VBR file), and the
   listener who played to the real end has finished.

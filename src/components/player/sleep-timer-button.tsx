@@ -23,6 +23,7 @@ import {
   useSleepTimer,
 } from '@/playback/sleep-timer';
 import { selectBookPosition, selectCurrentChapter, usePlayer } from '@/playback/store';
+import { useShownPlayer } from '@/playback/use-shown-player';
 import { shakeAvailable } from '@/playback/use-shake-to-extend';
 import { SHAKE_SENSITIVITIES, useSettings, type ShakeSensitivity } from '@/stores/settings';
 import { tabularNums } from '@/theme/tabular-nums';
@@ -129,10 +130,10 @@ function SleepSheetBody({ onClose }: { onClose: () => void }) {
   const startDuration = useSleepTimer((s) => s.startDuration);
   const startUntilPosition = useSleepTimer((s) => s.startUntilPosition);
   const queue = usePlayer((s) => s.nowPlaying?.queue ?? null);
-  const position = usePlayer(selectSheetPosition);
+  const position = useShownPlayer(selectSheetPosition);
   const rate = usePlayer((s) => s.rate);
-  const trackIndex = usePlayer((s) => s.snapshot.trackIndex);
-  const playingFile = usePlayer((s) =>
+  const trackIndex = useShownPlayer((s) => s.snapshot.trackIndex);
+  const playingFile = useShownPlayer((s) =>
     s.nowPlaying ? fileOf(s.nowPlaying, s.snapshot.trackIndex) : undefined,
   );
 
@@ -255,7 +256,7 @@ function SleepNotice() {
   const chapters = usePlayer((s) => s.nowPlaying?.queue.chapters ?? NO_CHAPTERS);
   // The chapters left to the stop only change as a chapter goes by: count from the start
   // of the one playing, not the per-tick position.
-  const chapterStart = usePlayer((s) => selectCurrentChapter(s)?.book_offset ?? 0);
+  const chapterStart = useShownPlayer((s) => selectCurrentChapter(s)?.book_offset ?? 0);
 
   const notice = sleepNotice(origin, label, pauseAtPosition, chapters, chapterStart);
   const headline =

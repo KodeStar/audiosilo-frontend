@@ -29,8 +29,8 @@ import { useLayout } from '@/lib/layout';
 import { quietly } from '@/lib/quietly';
 import { cn } from '@/lib/utils';
 import { useEpisodeFetch } from '@/playback/episode-fetch';
-import { atShownPlace } from '@/playback/shown-place';
 import { selectCurrentChapter, usePlayer } from '@/playback/store';
+import { useShownPlayer } from '@/playback/use-shown-player';
 import { useSettings } from '@/stores/settings';
 import { tabularNums } from '@/theme/tabular-nums';
 import { useThemeColors } from '@/theme/use-theme-colors';
@@ -150,7 +150,7 @@ export function useMiniHeading(): { heading: string; isChapter: boolean } {
   const { t } = useTranslation();
   const title = usePlayer((s) => s.nowPlaying?.title ?? '');
   const chapters = usePlayer((s) => s.nowPlaying?.queue.chapters.length ?? 0);
-  const chapter = usePlayer((s) => selectCurrentChapter(atShownPlace(s)));
+  const chapter = useShownPlayer(selectCurrentChapter);
   const label = chapter ? chapterLabel(chapter, t) : '';
   return label && !namesTheItem(title, label, chapters)
     ? { heading: label, isChapter: true }

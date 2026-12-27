@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { quietly } from '@/lib/quietly';
 import { atShownPlace } from '@/playback/shown-place';
 import { selectBookPosition, selectCurrentChapter, usePlayer } from '@/playback/store';
+import { useShownPlayer } from '@/playback/use-shown-player';
 import { useSettings } from '@/stores/settings';
 
 import { currentSegment, scrubTarget, type Segment } from './transport';
@@ -73,7 +74,7 @@ export function usePlayingSegment(
   { wholeSeconds = false, hold = false }: { wholeSeconds?: boolean; hold?: boolean } = {},
 ) {
   const total = usePlayer((s) => s.nowPlaying?.queue.total ?? 0);
-  const chapter = usePlayer((s) => selectCurrentChapter(atShownPlace(s)));
+  const chapter = useShownPlayer(selectCurrentChapter);
   const trackDuration = usePlayer((s) => s.snapshot.duration);
   const seekBook = usePlayer((s) => s.seekBook);
   const seekInTrack = usePlayer((s) => s.seekInTrack);

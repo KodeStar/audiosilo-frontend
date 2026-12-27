@@ -80,8 +80,8 @@ import { cn } from '@/lib/utils';
 import { useNeedsWebTranscode } from '@/playback/transcode-capability';
 import { serverRowOf } from '@/playback/progress-sync';
 import { bookFileSpecs, fileStartsOf } from '@/playback/book-queue';
-import { atShownPlace } from '@/playback/shown-place';
 import { selectCurrentChapter, selectIsTransportLive, usePlayer } from '@/playback/store';
+import { useShownPlayer } from '@/playback/use-shown-player';
 import { useBookTimeSaved } from '@/playback/time-saved';
 import { useLibraryName } from '@/stores/library-names';
 import { useSeriesOrderings } from '@/stores/series-orderings';
@@ -430,10 +430,8 @@ function BookPage() {
   const started = loaded || status === 'progress' || (listeningPosition ?? 0) > 0;
   const position = finished ? total : (resumePosition ?? 0);
   // The row the listener is in (none marked before the start or once finished).
-  const liveChapter = usePlayer((s) =>
-    loaded && !s.loadingBook && list.kind === 'chapters'
-      ? selectCurrentChapter(atShownPlace(s))
-      : null,
+  const liveChapter = useShownPlayer((s) =>
+    loaded && !s.loadingBook && list.kind === 'chapters' ? selectCurrentChapter(s) : null,
   );
   // The saved place's file, only while the place shown is the saved one: a live place that
   // moved on from it (a book still loading) is not in that file's seconds.
