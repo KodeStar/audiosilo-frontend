@@ -2764,16 +2764,16 @@ media GETs only.
     (`TrackKeys.press` says which keys; `AudiobookPlayer.trackKey` skips, also in a book of one
     item and the last chapter, where Media3 drops a next key). A transport COMMAND steps by
     chapter: System UI's drawn previous / next (they sit beside the two skip buttons), Android
-    Auto, the app; not an LE Audio headset's (below). Below Android 13 the drawn buttons send keys too, told by the session uri in
-    Media3's own intents (`intent.data`). A headset's double tap of play/pause follows the
-    choice: Media3 turns it into a next, which arrives as the same controller as System UI's, so
-    `playPauseKeyInProgress` marks it while that key's message runs. Where there is no next item
-    Media3 drops the double tap, whatever the choice. Classic Bluetooth (AVRCP) and wired
-    headsets send keys; **LE Audio** ones (the media control service in Android's Bluetooth) send
-    transport commands, told by the controller's package (`TrackKeys.fromHeadphones`), so they
-    follow the choice too (`AudiobookPlayer.commandSkips`). Where Media3 has no next item, or the
-    book is one item, it drops them like the double tap. Read in AOSP and Media3, not tried on a
-    device.
+    Auto, the app; not an LE Audio headset's (below). Below Android 13 the drawn buttons send
+    keys too, told by the session uri in Media3's own intents (`intent.data`). A headset's
+    double tap of play/pause follows the choice: Media3 turns it into a next, which arrives as
+    the same controller as System UI's, so `playPauseKeyInProgress` marks it while that key's
+    message runs. Classic Bluetooth (AVRCP) and wired headsets send keys; **LE Audio** ones (the
+    media control service in Android's Bluetooth) send transport commands, told by the
+    controller's package (`TrackKeys.fromHeadphones`), so they follow the choice too
+    (`AudiobookPlayer.commandSkips`; read in AOSP and Media3, not tried on a device). With no
+    next item (the last chapter, a book of one item) Media3 drops both the double tap and an LE
+    Audio next, whatever the choice.
   - **Web**: `nexttrack` / `previoustrack` in `mediaSession` go through `onTrackKey` to the
     store, which skips or steps with the app's own `skipSeconds` / `stepSegment`
     (`runTrackKey`, `src/playback/track-keys.ts`).
@@ -7057,8 +7057,8 @@ Route-driven side effects (search reset on leaving the Search tab, browse scroll
   the middle column, so `dockLayout`'s widths don't know it; none below 800). While it is on, what
   moves the place shows one hint toast and moves nothing, on every player surface: both seek bars,
   the timeline, the skip and chapter buttons, the companion's chapter list. The rule is in that file
-  only: a button that moves the place is a `SeekPressable`, a slider takes `useSeekLock`'s
-  `onBlocked` and `label` (`useSliderControl` then previews and commits nothing). **A new control
+  only: a button that moves the place is a `SeekPressable`, a slider spreads
+  `useSeekLock()(name)` (`useSliderControl` then previews and commits nothing). **A new control
   that moves the player's place must use one of the two.** Locked, a control is announced as
   disabled with ", locked" in its name, but is never really `disabled`, which would swallow the
   press and its hint; on the web the attribute is set on the element (react-native-web turns

@@ -432,8 +432,7 @@ export function PlayerSeekBar({
         bookmarks={inSegment}
         bookOffset={segment.perTrack ? undefined : segment.start}
         onStep={onStep}
-        onBlocked={lock.onBlocked}
-        accessibilityLabel={lock.label(t(SEGMENT_LABEL[kind]))}
+        {...lock(t(SEGMENT_LABEL[kind]))}
         bars={bars}
         scale={scale}
       />

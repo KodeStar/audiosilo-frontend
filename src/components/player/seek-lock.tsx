@@ -6,11 +6,12 @@ import { Platform, type StyleProp, View, type ViewInstance, type ViewStyle } fro
 import { AnimatedPressable, type AnimatedPressableProps } from '@/components/ui/animated-pressable';
 import { Icon } from '@/components/ui/icon';
 import { dismissToast, toast } from '@/components/ui/toast';
+import { slopForPx } from '@/components/ui/touch-target';
 import { cn } from '@/lib/utils';
 import { useSettings } from '@/stores/settings';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
-import { pillClass } from './control-pill';
+import { ControlPill } from './control-pill';
 
 /**
  * The player's seek lock (fe#245): with the padlock on, the controls that move the place
@@ -19,21 +20,25 @@ import { pillClass } from './control-pill';
  * stay live, and so do the web's keys and the lock screen, a headset or the car: the lock is
  * against a touch nobody meant.
  *
- * The rule lives here once: a slider takes `useSeekLock`'s `onBlocked` and `label`, a button
- * is a `SeekPressable`.
+ * The rule lives here once: a slider spreads what `useSeekLock` gives for its name, a button is
+ * a `SeekPressable`.
  */
 
 /** The hint on screen, so another blocked press replaces it instead of stacking up. */
 let hint: number | null = null;
 
-function showLockedHint(t: TFunction): void {
+function clearHint(): void {
   if (hint !== null) dismissToast(hint);
+}
+
+function showLockedHint(t: TFunction): void {
+  clearHint();
   hint = toast({ title: t('player.lock.hintTitle'), description: t('player.lock.hint') });
 }
 
 /** The lock as a seek control reads it: `onBlocked` (undefined while unlocked) is what a
  * try at it does, `label` adds "locked" to its name for a screen reader. */
-export function useSeekLock(): {
+function useLock(): {
   locked: boolean;
   onBlocked: (() => void) | undefined;
   label: (name: string) => string;
@@ -45,6 +50,15 @@ export function useSeekLock(): {
     onBlocked: locked ? () => showLockedHint(t) : undefined,
     label: (name) => (locked ? t('player.lock.control', { label: name }) : name),
   };
+}
+
+/** A slider's whole share of the lock, by its name: spread it on the slider. */
+export function useSeekLock(): (name: string) => {
+  onBlocked: (() => void) | undefined;
+  accessibilityLabel: string;
+} {
+  const { onBlocked, label } = useLock();
+  return (name) => ({ onBlocked, accessibilityLabel: label(name) });
 }
 
 /** How a locked button looks, unless it is a row that still has to be read (`dim`). */
@@ -72,7 +86,7 @@ export function SeekPressable({
   /** Dimmed while locked (default). */
   dim?: boolean;
 }) {
-  const { locked, onBlocked, label } = useSeekLock();
+  const { locked, onBlocked, label } = useLock();
   const ref = useRef<ViewInstance>(null);
   useEffect(() => {
     if (Platform.OS !== 'web') return;
@@ -99,12 +113,13 @@ export function SeekPressable({
 
 /**
  * The padlock: a toggle, closed on brand-soft while the seek controls are locked. In the
- * full player's header and beside the dock's transport; the caller sizes it (`size`, px).
+ * full player's header and beside the dock's transport; the caller sizes it (`size`, px), and
+ * its touch grows to the minimum target around it unless the caller says how (`hitSlop`).
  */
 export function SeekLockButton({
   size,
   iconSize,
-  hitSlop,
+  hitSlop = slopForPx(size),
   style,
   testID,
 }: {
@@ -119,22 +134,21 @@ export function SeekLockButton({
   const locked = useSettings((s) => s.seekLocked);
   const setSeekLocked = useSettings((s) => s.setSeekLocked);
   return (
-    <AnimatedPressable
+    <ControlPill
+      look={locked ? 'active' : 'ghost'}
+      label={t('player.lock.toggle')}
       testID={testID}
       onPress={() => {
-        if (hint !== null) dismissToast(hint);
-        hint = null;
+        clearHint();
         setSeekLocked(!locked);
       }}
       hitSlop={hitSlop}
-      accessibilityLabel={t('player.lock.toggle')}
       {...(Platform.OS === 'web'
         ? { accessibilityRole: 'button' as const, 'aria-pressed': locked }
         : {
             accessibilityRole: 'togglebutton' as const,
             accessibilityState: { checked: locked },
           })}
-      className={pillClass(locked ? 'active' : 'ghost')}
       style={[{ width: size, height: size }, style]}
     >
       <Icon
@@ -142,6 +156,6 @@ export function SeekLockButton({
         size={iconSize}
         color={locked ? themed.brandInk : themed.foreground}
       />
-    </AnimatedPressable>
+    </ControlPill>
   );
 }

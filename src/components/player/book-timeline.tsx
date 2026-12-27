@@ -396,8 +396,7 @@ export function PlayerBookTimeline({
       notes={pins?.notes}
       onSeek={(p) => quietly(seekBook(scrubTarget(p, total)))}
       onStep={(dir) => stepSegment(usePlayer.getState(), dir)}
-      onBlocked={lock.onBlocked}
-      accessibilityLabel={lock.label(t('player.timeline.label'))}
+      {...lock(t('player.timeline.label'))}
       onTip={onTip}
       className={className}
     />

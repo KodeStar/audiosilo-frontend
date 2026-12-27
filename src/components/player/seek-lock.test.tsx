@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { type StyleProp, StyleSheet, type ViewStyle } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import {
@@ -47,7 +47,6 @@ import { DockedPlayer } from '@/components/shell/docked-player';
 import { useJumpUndo } from '@/playback/jump-undo';
 import { useSettings } from '@/stores/settings';
 import { playerStoreMock } from '@/testing/player-store-mock';
-import { expectNativeTarget } from '@/testing/touch-target';
 
 import { PlayerBookTimeline } from './book-timeline';
 import { ChaptersPanel } from './companion/chapters-panel';
@@ -248,24 +247,31 @@ describe('while locked', () => {
     const drag = createGestureController(getByGestureTestId(`${label}-pan`));
     drag.begin({ x: 50 });
     drag.activate({ x: 80 });
-    drag.update({ x: 200 });
+    await act(async () => drag.update({ x: 200 }));
+    expect(screen.queryByText(/in the book/)).toBeNull();
     drag.end({ x: 200 });
     expect(mockToast).toHaveBeenCalledTimes(1);
     expect(moved()).toBe(0);
-    expect(screen.queryByText(/in the book/)).toBeNull();
   });
 });
 
 describe('SeekLockButton', () => {
-  it('is a toggle that locks, unlocks and is kept', async () => {
-    await render(<SeekLockButton size={44} iconSize={19} testID="lock" />);
+  it('is a toggle that locks and unlocks, and takes the hint away', async () => {
+    await render(
+      <>
+        <SeekLockButton size={44} iconSize={19} testID="lock" />
+        <TransportControls />
+      </>,
+    );
     const lock = screen.getByLabelText('Lock the seek controls');
-    expectNativeTarget(lock);
     expect(lock).toHaveProp('accessibilityState', { checked: false });
     await fireEvent.press(lock);
     expect(useSettings.getState().seekLocked).toBe(true);
     expect(screen.getByTestId('lock')).toHaveProp('accessibilityState', { checked: true });
+    await press('Next chapter, locked');
+    mockDismiss.mockClear();
     await fireEvent.press(screen.getByTestId('lock'));
     expect(useSettings.getState().seekLocked).toBe(false);
+    expect(mockDismiss).toHaveBeenCalledWith(7);
   });
 });

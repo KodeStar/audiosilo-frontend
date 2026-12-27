@@ -311,8 +311,7 @@ function ChapterScrubber({
         tone="ink"
         onValueCommit={onSeek}
         onPreview={setScrub}
-        onBlocked={lock.onBlocked}
-        accessibilityLabel={lock.label(t(SEGMENT_LABEL[kind]))}
+        {...lock(t(SEGMENT_LABEL[kind]))}
         valueText={(v) =>
           t('player.seek.value', {
             position: formatClock(v),

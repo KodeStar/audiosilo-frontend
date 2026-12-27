@@ -94,6 +94,7 @@ export function useSliderControl({
   onBlocked,
 }: SliderControlOptions) {
   const blocked = !!onBlocked;
+  const inert = disabled || blocked;
   const span = max - min;
   const frac = span > 0 ? clampFrac((value - min) / span) : 0;
   const width = useSharedValue(0);
@@ -190,7 +191,7 @@ export function useSliderControl({
   const keyboard =
     Platform.OS === 'web'
       ? {
-          focusable: !disabled && !blocked,
+          focusable: !inert,
           onKeyDown: webKeyDown((e) => {
             // Left to the page: a locked slider's arrows are the player's shortcuts
             // (`ownsArrows`), which the seek lock leaves live.
@@ -225,11 +226,9 @@ export function useSliderControl({
     accessible: true,
     accessibilityRole: 'adjustable' as const,
     accessibilityLabel,
-    accessibilityState: { disabled: disabled || blocked },
-    // react-native-web reads the ARIA prop only.
-    'aria-disabled': disabled || blocked || undefined,
-    // The aria-value* props, not `accessibilityValue`: react-native maps both on native,
-    // but react-native-web reads only these.
+    // The aria-* props, not `accessibilityState` and `accessibilityValue`: react-native maps
+    // both on native, but react-native-web reads only these.
+    'aria-disabled': inert || undefined,
     'aria-valuemin': Math.round(min),
     'aria-valuemax': Math.max(Math.round(min), Math.round(max)),
     'aria-valuenow': Math.round(Math.max(min, Math.min(max, value))),

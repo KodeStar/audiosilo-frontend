@@ -86,6 +86,23 @@ describe('Slider', () => {
     expect(p.onValueCommit).not.toHaveBeenCalled();
   });
 
+  it('leaves the keys to the page while locked, announced as disabled', async () => {
+    Platform.OS = 'web';
+    const p = props({ onBlocked: jest.fn() });
+    await render(<Slider {...p} />);
+    const slider = screen.getByRole('adjustable');
+    expect(slider).toBeDisabled();
+    expect(slider).toHaveProp('aria-disabled', true);
+    expect(slider).toHaveProp('focusable', false);
+    const preventDefault = jest.fn();
+    for (const key of ['ArrowRight', 'PageUp', 'End']) {
+      await fireEvent(slider, 'keyDown', { key, preventDefault });
+    }
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(p.onValueCommit).not.toHaveBeenCalled();
+    expect(p.onBlocked).not.toHaveBeenCalled();
+  });
+
   it('hands the arrows and the screen-reader steps to onStep, keeping Page Up by value', async () => {
     Platform.OS = 'web';
     const onStep = jest.fn();
