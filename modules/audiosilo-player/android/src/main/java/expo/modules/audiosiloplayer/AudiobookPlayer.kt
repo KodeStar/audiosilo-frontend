@@ -7,6 +7,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 
 /** What [AudiobookPlayer] asks of its service (the session knows who sent a command). */
 interface AudiobookPlayerHooks {
@@ -40,7 +41,8 @@ interface AudiobookPlayerHooks {
  *    only book".
  *  - **Configurable skips**: [seekBack]/[seekForward] seek by the live [PlayerConfig]
  *    intervals instead of ExoPlayer's build-time increments, so the lock-screen skip
- *    buttons (and any other controller) honor the Settings value.
+ *    buttons (and any other controller) honor the Settings value. They cross into the item
+ *    before or after ([SkipPlace]), as the app's own skip does.
  *  - **Next / previous track** from headphones or a keyboard skip by those intervals too,
  *    unless the listener chose chapters (fe#247, [PlayerConfig.trackKeysSkip], [trackKey]). A
  *    transport command (the buttons System UI draws, the car, the app) always steps by chapter,
@@ -64,7 +66,9 @@ interface AudiobookPlayerHooks {
 class AudiobookPlayer(
   player: Player,
   private val hooks: AudiobookPlayerHooks,
-  /** An item's load tag ([MediaItems.loadOf]); the JVM tests, whose Bundles are stubs, give their own. */
+  /** What an item says of its file ([MediaItems.entryOf]) and its load tag ([MediaItems.loadOf]);
+   * the JVM tests, whose Bundles are stubs, give their own. */
+  private val entryOf: (MediaItem) -> TimelineMap.Entry? = MediaItems::entryOf,
   private val loadOf: (MediaItem) -> Double? = MediaItems::loadOf,
 ) : ForwardingPlayer(player) {
   private var pausedAt: Long = 0L
@@ -129,8 +133,9 @@ class AudiobookPlayer(
     val maxMs = PlayerConfig.autoRewindMaxMs
     if (maxMs > 0 && pausedAt > 0L) {
       val rewind = minOf(maxMs, System.currentTimeMillis() - pausedAt)
-      // The rewind is ours, not the listener's move: it must never lower JS's resume floor.
-      if (rewind > 500) internal { seekBackBy(rewind) }
+      // The rewind is ours, not the listener's move: it must never lower JS's resume floor. It
+      // stays in the item.
+      if (rewind > 500) internal { seekTo(maxOf(0L, currentPosition - rewind)) }
     }
     pausedAt = 0L
     prepareIfFailed()
@@ -143,21 +148,31 @@ class AudiobookPlayer(
     super.pause()
   }
 
-  // Seek by the user-configured Settings intervals (live from PlayerConfig), clamped
-  // within the current item/clip - NOT ExoPlayer's build-time fixed increment, which
-  // ignored the Settings value (the lock screen always jumped 30s). The increment
-  // getters report the same values so anything displaying them stays truthful.
+  // Seek by the user-configured Settings intervals (live from PlayerConfig) - NOT ExoPlayer's
+  // build-time fixed increment, which ignored the Settings value (the lock screen always
+  // jumped 30s) and stops at the item's ends. The increment getters report the same values so
+  // anything displaying them stays truthful.
   override fun getSeekBackIncrement(): Long = PlayerConfig.jumpBackwardMs
   override fun getSeekForwardIncrement(): Long = PlayerConfig.jumpForwardMs
 
-  override fun seekBack() = move { seekBackBy(PlayerConfig.jumpBackwardMs) }
+  override fun seekBack() = skipBy(-PlayerConfig.jumpBackwardMs)
 
-  override fun seekForward() = move {
-    val max = if (duration != C.TIME_UNSET) duration else Long.MAX_VALUE
-    seekTo(minOf(max, currentPosition + PlayerConfig.jumpForwardMs))
+  override fun seekForward() = skipBy(PlayerConfig.jumpForwardMs)
+
+  /** One seek straight to where the skip lands, so one move is reported. The player masks a seek
+   * at once, so a second quick press counts on from the first's place. */
+  private fun skipBy(deltaMs: Long) = move {
+    val to = SkipPlace.of(currentMediaItemIndex, currentPosition, deltaMs, mediaItemCount, ::itemLengthMs)
+    seekTo(to.item, to.positionMs)
   }
 
-  private fun seekBackBy(ms: Long) = seekTo(maxOf(0L, currentPosition - ms))
+  /** An item's length: the engine's own reading once it has opened the item, else what the item
+   * says ([TimelineMap.Entry.lengthMs]). */
+  private fun itemLengthMs(index: Int): Long? {
+    val timeline = currentTimeline
+    val measured = if (index < timeline.windowCount) timeline.getWindow(index, Timeline.Window()).durationMs else C.TIME_UNSET
+    return if (measured != C.TIME_UNSET) measured else entryOf(getMediaItemAt(index))?.lengthMs
+  }
 
   // Every seek entry point a controller can reach. ExoPlayer implements the compound ones
   // (seekToPrevious, seekToNextMediaItem...) internally, so each needs its own wrapper.

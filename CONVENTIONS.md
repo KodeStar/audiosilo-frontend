@@ -2757,6 +2757,14 @@ media GETs only.
   Auto's own next / previous, and the ones Android draws, always step by chapter. The choice
   reaches each engine through `configure`, at once and at every launch, and a press is always a
   remote move. The seek lock (below) never holds it.
+  - **A native skip crosses the start of its chapter or file** (`SkipPlace.kt`;
+    `TransportReports.skipPlace` on iOS, by file), as the app's own does: headphones, the lock
+    screen's and notification's skip buttons, the car's. It is one seek straight to the place, so
+    JS hears one `onRemoteMove`, and quick presses add up. The length of the item before is the
+    engine's own reading, else the load's. Unknown, a skip back stops at the item's start, and one
+    pressed within a second of that start goes to the start of the item before. A skip forward
+    crosses too, but from an earlier item it only ever lands inside the last one, else at its
+    start: only a skip made in the last item can end the book. The resume rewind stays in its item.
   - **iOS** (`AudioEngine.trackKey`, the pure rule in `TrackKeys.swift`): the car is told by
     the audio route (`.carAudio`, CarPlay), since its buttons and its wheel send the same
     command as headphones; a car on plain Bluetooth can't be told apart and follows the choice.
@@ -6043,7 +6051,7 @@ runtime to cover web-vs-native branches. A suite that needs a real DOM names
 stock environment breaks under React Native's jest setup (it redefines `window`) and when
 clearing Expo's lazy globals after a test; the file says how. **Jest proves nothing about Swift or Kotlin.** The
 native module's pure parts have checks of their own that need no device: the Android JVM tests
-(`TimelineMapTest`, `TrackKeysTest`, `NarrationSilenceProcessorTest`, `VoiceBoostProcessorTest`; after an
+(`TimelineMapTest`, `TrackKeysTest`, `SkipPlaceTest`, `NarrationSilenceProcessorTest`, `VoiceBoostProcessorTest`; after an
 Android prebuild, `./gradlew :audiosilo-player:testDebugUnitTest` under JDK 17) and the iOS
 host self-check for `ChapterClips.swift` + `VoiceBoostDSP.swift` + `CarArtworkPath.swift` +
 `AuthScope.swift` + `TransportReports.swift` + `TrackKeys.swift`

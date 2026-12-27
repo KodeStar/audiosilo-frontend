@@ -107,6 +107,9 @@ final class AudioEngine: NSObject {
   /// A remote seek in the loaded item is out (`seek(to:remote:)`): the progress timer and a
   /// natural file change wait for its landing, which tells the move first.
   private var remoteMovePending = false
+  /// Where that seek goes (its file, the seconds in it): the player can still read the place
+  /// before it, and a second quick skip counts on from here.
+  private var remoteSeekTarget = ClipTarget(fileIndex: 0, position: 0)
   private var queueEndReported = false
   /// The file JS was last told the engine is in (`onProgress`, `onTrackChange`,
   /// `onRemoteMove`). A remote seek still held back can have left it (`seek(to:)`).
@@ -476,6 +479,9 @@ final class AudioEngine: NSObject {
     let generation = seekGeneration
     let fromIndex = currentIndex
     remoteMovePending = remote
+    remoteSeekTarget = ClipTarget(
+      fileIndex: playing,
+      position: TransportReports.remoteSkipTarget(seconds, length: duration(of: item, index: playing)))
     player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 1000)) { [weak self] finished in
       onMain {
         defer { landed?() }
@@ -493,9 +499,22 @@ final class AudioEngine: NSObject {
     }
   }
 
-  /// The skip forward / back commands: always a remote move.
+  /// The skip forward / back commands: always a remote move, one even into another file
+  /// (`TransportReports.skipPlace`). A file's length is the item's own reading, else the load's.
   private func remoteSeek(by delta: Double) {
-    seek(to: currentPosition() + delta, remote: true)
+    guard let item = player.currentItem else { return }
+    // `currentIndex` can still name the file before the item (its KVO hop).
+    let playing = queued.first(where: { $0.item === item })?.index ?? currentIndex
+    let landing = remoteMovePending && remoteSeekTarget.fileIndex == playing
+    let to = TransportReports.skipPlace(
+      index: playing, position: landing ? remoteSeekTarget.position : currentPosition(), by: delta,
+      count: tracks.count,
+      length: { i in self.duration(of: self.queued.first(where: { $0.index == i })?.item, index: i) })
+    if to.fileIndex == playing {
+      seek(to: to.position, remote: true)
+    } else {
+      skip(to: to.fileIndex, position: to.position, remote: true)
+    }
   }
 
   /// Jump to a file at a position. `remote`: see `rebuildQueue`.
