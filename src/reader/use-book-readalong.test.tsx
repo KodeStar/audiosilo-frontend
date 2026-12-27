@@ -164,6 +164,7 @@ describe('useBookReadalong', () => {
     // The second file starts at 10 in the map.
     const IN_SECOND = { cfi: 'epubcfi(/6/4!/4/4,/1:0,/1:9)', start: 12, end: 14 };
     const SHIFTED = map([SPAN, IN_SECOND]);
+    const MAP_FILE = (path: string) => ({ path, duration: 10 });
     const bookWith = (first: number) => ({
       ...ready(),
       files: [first, 10].map((duration, i) => ({
@@ -195,6 +196,25 @@ describe('useBookReadalong', () => {
       await waitFor(() =>
         expect(spans(local.result)).toEqual([SPAN, { ...IN_SECOND, start: 11.5, end: 13.5 }]),
       );
+    });
+
+    it('matches the files of a book opened by another spelling of its path (NFC, NFD)', async () => {
+      const discs = {
+        ...SHIFTED,
+        audio: { duration: 20, files: ['CD 1/é.mp3', 'CD 2/é.mp3'].map(MAP_FILE) },
+      };
+      mockServerMap.mockReturnValue({ data: discs, isError: false });
+      const { files } = bookWith(9.5);
+      const book = {
+        ...ready(),
+        files: files.map((f, i) => ({
+          ...f,
+          rel_path: `Zoé/CD ${i + 1}/é.mp3`.normalize('NFD'),
+        })),
+      };
+      const ref = { ...REF, path: 'Zoé'.normalize('NFC') };
+      const { result } = await renderHook(() => useBookReadalong(ref, book, true), { wrapper });
+      expect(spans(result)).toEqual([SPAN, { ...IN_SECOND, start: 11.5, end: 13.5 }]);
     });
 
     it("goes by the player's queue while the book is loaded, and keeps one map per audio", async () => {

@@ -1798,7 +1798,7 @@ reader follows the narration in the book with it.
   ffprobe measures an MP3 a few hundredths of a second shorter, which adds up to seconds over a
   book of many files. Each sentence moves with the file it starts in, by the difference between
   that file's two starts, and never leaves it (one read on into the next file ends there); files
-  are matched by path. The book's side is
+  are matched by path, in one Unicode spelling (`pathKey`). The book's side is
   `useBookAudio`: the player's queue while the book is loaded (the place followed is on its
   starts), else the item's `files`. The map as it is when every start is within 0.05 s, it has
   no lengths, its files are not the book's (a Cast queue or a download short of the last), or two

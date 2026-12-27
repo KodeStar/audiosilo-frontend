@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 
 import type { Book } from '@/api/types';
 import { contentKey } from '@/lib/content-key';
-import { fileName } from '@/lib/paths';
+import { fileName, pathKey } from '@/lib/paths';
 import {
   type BookQueue,
   fileOf,
@@ -13,7 +13,7 @@ import {
 import { selectBookKey, usePlayer } from '@/playback/store';
 
 /** One audio file of a book on its whole-book timeline (seconds): where it starts, and its
- * length (0: unknown). `path` is relative to the book's folder (`fileName`). */
+ * length (0: unknown). `path` is relative to the book's folder (`fileName`), as a `pathKey`. */
 type AudioFile = { path: string; start: number; duration: number };
 
 /** A book's audio files as the player lays them out, for a read-along map's times
@@ -25,7 +25,8 @@ export type BookAudio = { files: AudioFile[]; key: string };
  * length before the last): whole-book seconds don't say which of them a sentence is in. */
 function bookAudio(bookPath: string, files: AudioFile[]): BookAudio | null {
   if (files.length < 2 || hasTiedFiles(files.map((f) => f.start))) return null;
-  const named = files.map((f) => ({ ...f, path: fileName(f.path, bookPath) }));
+  const folder = pathKey(bookPath);
+  const named = files.map((f) => ({ ...f, path: fileName(pathKey(f.path), folder) }));
   return { files: named, key: JSON.stringify(named) };
 }
 

@@ -1,4 +1,5 @@
 import type { ReadalongMap, ReadalongSpan } from '@/api/types';
+import { pathKey } from '@/lib/paths';
 import { isRecord } from '@/lib/storage-keys';
 import { utf8Length } from '@/lib/utf8';
 import { fileStartsOf } from '@/playback/book-queue';
@@ -117,7 +118,8 @@ function placeFiles(files: ReadalongMap['audio']['files'], audio: BookAudio): Pl
   const placed: PlacedFile[] = [];
   let moved = false;
   for (let i = 0; i < files.length; i++) {
-    const { path, duration } = files[i];
+    const { duration } = files[i];
+    const path = pathKey(files[i].path);
     const file = byPath.get(path);
     // Each path once: a map naming one twice misses.
     if (!file || !byPath.delete(path) || !(duration > 0)) return null;

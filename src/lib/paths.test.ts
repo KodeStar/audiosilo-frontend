@@ -13,6 +13,7 @@ import {
   libraryHref,
   narratorHref,
   parentPath,
+  pathKey,
   cleanRelPath,
   parseCollectionParams,
   parseFindLibrivoxParams,
@@ -31,6 +32,14 @@ import {
   yearHref,
   youHref,
 } from '@/lib/paths';
+
+describe('pathKey', () => {
+  it('is the same for both Unicode spellings of a path', () => {
+    const path = 'Zoé/01 é.mp3';
+    expect(path.normalize('NFC')).not.toBe(path.normalize('NFD'));
+    expect(pathKey(path.normalize('NFD'))).toBe(pathKey(path.normalize('NFC')));
+  });
+});
 
 describe('fileName', () => {
   it('names a file inside the book folder by its path there, else by its leaf', () => {
