@@ -816,8 +816,12 @@ class AppModel private constructor(private val context: Context) {
   /** WorkManager holds no expedited run still to finish: `ask`'s will never start (`ExpediteGate.lost`). */
   fun syncAskLost(ask: String) = expedites.lost(ask)
 
-  /** A WorkManager task failed outside our enqueue. Check what the current account still needs. */
-  internal fun retrySyncAfterStorageFailure() {
+  /**
+   * A WorkManager task failed outside our enqueue, or it refused a sync request for good (fe#459):
+   * neither the gate's ask nor the backstop can be taken as scheduled. Check what the current
+   * account still needs, a little later.
+   */
+  internal fun askSyncAgain() {
     if (storageRetry?.isActive == true) return
     storageRetry = scope.launch {
       delay(WorkRequests.RETRY_MS)

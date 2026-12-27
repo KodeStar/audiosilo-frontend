@@ -5619,7 +5619,12 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   fe#414); the backstop's own failure leaves the gate alone. A worker run (`AppModel.syncInBackground`) picks its own address with the probe (home
   allowed), flushes up to `WORKER_ROUNDS` while spans close, and retries with backoff only on
   no answer (`SyncSchedule.outcome`). WorkManager opens its database on demand. A full volume
-  or a storage error during enqueue or cancellation defers the request for another try in 30 s.
+  or a storage error during enqueue or cancellation defers the request for another try in 30 s
+  (`WorkRequests`, fe#459). It holds back only its own kind (all of a book's work, `sync`,
+  `sync-periodic`), a cancellation goes ahead of the enqueues waiting and on a full volume too once
+  WorkManager runs, and one sync request of each kind waits at most. One WorkManager refuses for
+  another reason is not tried again; the model then takes neither the ask nor the backstop as
+  scheduled and asks again (`AppModel.askSyncAgain`).
   The configured task executor and initialization handler also catch storage failures during
   job cleanup and launch reconciliation. Sign out stops playback and tries to send the
   final span on the same tap. If listening still waits, the screen shows the count and offers

@@ -99,4 +99,73 @@ class WorkStorageTest {
     assertEquals(listOf("cancel books", "cancel sync", "new book", "new sync"), ran)
   }
 
+  // fe#459: a full disk held a cancellation back with the enqueues, so what it ends went on.
+  @Test
+  fun aFullDiskDoesNotHoldACancellationBack() = runTest {
+    var hasSpace = false
+    var open = false
+    val work = WorkRequests(this, { open }) { hasSpace }
+    val ran = mutableListOf<String>()
+    work.submit("book:a") { ran += "book a" }
+    work.submit("book:b", cancel = true) { ran += "cancel book b" }
+    runCurrent()
+    assertEquals("a full volume is not where WorkManager opens", emptyList<String>(), ran)
+    open = true
+    work.submit("sync-periodic", cancel = true) { ran += "cancel backstop" }
+    runCurrent()
+    assertEquals(listOf("cancel backstop"), ran)
+    advanceTimeBy(WorkRequests.RETRY_MS)
+    runCurrent()
+    assertEquals(listOf("cancel backstop", "cancel book b"), ran)
+    hasSpace = true
+    advanceTimeBy(WorkRequests.RETRY_MS)
+    runCurrent()
+    assertEquals(listOf("cancel backstop", "cancel book b", "book a"), ran)
+  }
+
+  // fe#459: a request the database keeps refusing, with room on the disk, held every other back.
+  @Test
+  fun aRequestThatKeepsFailingHoldsBackOnlyItsOwnKind() = runTest {
+    val work = WorkRequests(this) { true }
+    val ran = mutableListOf<String>()
+    var opens = false
+    work.submit("book", dropPrefix = "book:") { if (opens) ran += "cancel books" else throw SQLiteDiskIOException() }
+    work.submit("book:a") { ran += "next account's book" }
+    work.submit("sync") { ran += "sync" }
+    runCurrent()
+    assertEquals("the book waits for the cancellation before it", listOf("sync"), ran)
+    opens = true
+    advanceTimeBy(WorkRequests.RETRY_MS)
+    runCurrent()
+    assertEquals(listOf("sync", "cancel books", "next account's book"), ran)
+  }
+
+  // fe#459: every new ask while the disk is full left one more run to enqueue.
+  @Test
+  fun aNewestRequestTakesThePlaceOfTheOneWaiting() = runTest {
+    var hasSpace = false
+    val work = WorkRequests(this) { hasSpace }
+    val ran = mutableListOf<String>()
+    for (n in 1..3) work.submit("sync", newest = true) { ran += "sync $n" }
+    for (n in 1..2) work.submit("book:a") { ran += "book $n" }
+    runCurrent()
+    hasSpace = true
+    advanceTimeBy(WorkRequests.RETRY_MS)
+    runCurrent()
+    assertEquals("a book's restart is never lost to a plain ask after it", listOf("sync 3", "book 1", "book 2"), ran)
+  }
+
+  // fe#459: a refusal that is no storage failure is not tried again here, so its asker must hear.
+  @Test
+  fun aRequestRefusedForGoodSaysSoOnce() = runTest {
+    val work = WorkRequests(this) { true }
+    var refused = 0
+    var ran = 0
+    work.submit("sync", newest = true, failed = { refused++ }) { throw IllegalStateException("refused") }
+    work.submit("sync-periodic", failed = { refused++ }) { ran++ }
+    advanceTimeBy(3 * WorkRequests.RETRY_MS)
+    runCurrent()
+    assertEquals(1, refused)
+    assertEquals(1, ran)
+  }
 }
