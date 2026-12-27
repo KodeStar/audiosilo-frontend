@@ -129,7 +129,7 @@ export function KidsPlayer({ width }: { width: number }) {
   const live = usePlayer(selectIsTransportLive);
   const chapter = usePlayer((s) => selectCurrentChapter(atShownPlace(s)));
   const bookPosition = usePlayer((s) => selectBookPosition(atShownPlace(s)));
-  const trackPosition = usePlayer((s) => s.snapshot.position);
+  const trackPosition = usePlayer((s) => atShownPlace(s).snapshot.position);
   const trackDuration = usePlayer((s) => s.snapshot.duration);
   const rate = usePlayer((s) => s.rate);
   if (!nowPlaying) return null;

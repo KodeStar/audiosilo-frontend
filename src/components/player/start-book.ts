@@ -181,16 +181,16 @@ async function needsFetch(target: PlayTarget, book: Book): Promise<boolean> {
 
 /** The starts on their way, by book and options (`startBookInPlace`). */
 const starting = new Map<string, Promise<boolean>>();
-/** A start asked for (`startBookInPlace`, `routeStartPressed`): its key, its book (`contentKeyOf`), its press and the
- * start. */
+/** A start asked for (`startBookInPlace`, `routeStartPressed`): its key, its book
+ * (`contentKeyOf`), its press and the start. */
 type LatestStart = {
   key: string;
   book: string;
   press: StartPress;
   start?: Promise<boolean>;
 };
-/** The start asked for last, by the start itself, not its key: the
- * same book asked again after another book is a new start (fe#468). */
+/** The start asked for last, by the start itself, not its key: the same book asked again after
+ * another book is a new start (fe#468). */
 let latest: LatestStart | null = null;
 
 /**
@@ -295,9 +295,9 @@ export function dropRouteStart(): void {
   opening = null;
 }
 
-/** Whether a start of the listener's is on its way and stands, from the player route's press on:
- * one the player would make by itself (the
- * next book after an end, a move to another address) waits for the listener's. */
+/** Whether a start of the listener's is on its way and stands, from the player route's press
+ * on: one the player would make by itself (the next book after an end, a move to another
+ * address) waits for the listener's. */
 export function startUnderWay(): boolean {
   return latest !== null && starting.get(latest.key) === latest.start && !overtaken(latest.press);
 }
