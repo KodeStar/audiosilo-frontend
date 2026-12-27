@@ -2504,7 +2504,7 @@ media GETs only.
   `AudiosiloPlayerModule.ts`): the transport, `load(tracks, startIndex, position, chapters?,
   book?)` (the chapter clips drive both lock screens; `book`, a `BookRef`, names the queue so an
   engine that outlives the JS can say later which book it holds), `setConfig` (auto-rewind, skip
-  lengths, `smartSpeed`, `voiceBoost`), `setCarSnapshot(json)`, `getLoadedBook()` (Android; iOS
+  lengths, `smartSpeed`, `voiceBoost`, `headphoneKeys`), `setCarSnapshot(json)`, `getLoadedBook()` (Android; iOS
   null) and `consumePendingBookmarks()` (Android; iOS `[]`); events `onRemoteMove`,
   `onRateChange`, `onRemoteBookmark`, `onCarConnection`, `onCarPlayRequest`,
   `onCarPlayCancel` (Android), `onProgress.silenceSaved` and `onProgress.trackIndex` (the file
@@ -2626,9 +2626,11 @@ media GETs only.
     mode, as `buildChapterClips` does). With 2+ clips Now Playing shows the chapter: its title,
     the book as album, a chapter-relative duration and elapsed, chapter number and count. The
     1 s tick updates only elapsed and rate unless the playhead crossed into another clip. The
-    scrubber's time is chapter-relative (clamped into the shown clip); next track = the next
-    clip (across files through `skip(to:position:)`), previous restarts the clip past 3 s
-    (`ChapterClips.restartThreshold`, Media3's rule), else the previous one. 0 or 1 clips:
+    scrubber's time is chapter-relative (clamped into the shown clip); a chapter
+    step forward = the next clip (across files through `skip(to:position:)`), back restarts the
+    clip past 3 s (`ChapterClips.restartThreshold`, Media3's rule), else goes to the previous
+    one. Whether a next / previous track command steps or skips is "Next / previous track"
+    below. 0 or 1 clips:
     whole-file info and next/previous file. Which of the skip or track buttons the lock screen
     draws is iOS's choice; headsets and CarPlay send the track commands.
     `changePlaybackRateCommand` lists `supportedPlaybackRates` 0.75-2 (CarPlay's rate button
@@ -2744,10 +2746,45 @@ media GETs only.
     another controller takes only car item ids and voice queries, and `AuthHolder` adds the
     bearer token **only to requests to the origin of the loaded book's tracks** (never to
     another host an item or artwork URI names). Keep all three when touching the service.
-  - **`PlayerConfig` persists** (auto-rewind and the skip lengths, in the `audiosilo.player`
-    SharedPreferences, beside the effects switches) whenever `setConfig` changes it, and the
+  - **`PlayerConfig` persists** (auto-rewind, the skip lengths and `trackKeysSkip`, in the
+    `audiosilo.player` SharedPreferences, beside the effects switches) whenever `setConfig` changes it, and the
     service restores it in `onCreate`, so a book the car starts with no JS honours the
     listener's Settings.
+- **Next / previous track** (fe#247, `headphoneKeys` in `src/stores/settings.ts`: `skip`, the
+  default, or `chapter`; one row in Settings > Playback; no wire change). A press that arrives
+  as next / previous track (a double or triple press on headphones, a keyboard's media keys, a
+  car on plain Bluetooth) skips by the skip lengths or steps by chapter. CarPlay's and Android
+  Auto's own next / previous, and the ones Android draws, always step by chapter. The choice
+  reaches each engine through `configure`, at once and at every launch, and a press is always a
+  remote move. The seek lock (below) never holds it.
+  - **A native skip crosses the start of its chapter or file** (`SkipPlace.kt`;
+    `TransportReports.skipPlace` on iOS, by file), as the app's own does: headphones, the lock
+    screen's and notification's skip buttons, the car's. It is one seek straight to the place, so
+    JS hears one `onRemoteMove`, and quick presses add up. The length of the item before is the
+    engine's own reading, else the load's. Unknown, a skip back stops at the item's start, and one
+    pressed within a second of that start goes to the start of the item before. A skip forward
+    crosses too, but from an earlier item it only ever lands inside the last one, else at its
+    start: only a skip made in the last item can end the book. The resume rewind stays in its item.
+  - **iOS** (`AudioEngine.trackKey`, the pure rule in `TrackKeys.swift`): the car is told by
+    the audio route (`.carAudio`, CarPlay), since its buttons and its wheel send the same
+    command as headphones; a car on plain Bluetooth can't be told apart and follows the choice.
+  - **Android**: a KEY follows the choice, at one door, `LibraryCallback.onMediaButtonEvent`
+    (`TrackKeys.press` says which keys; `AudiobookPlayer.trackKey` skips, also in a book of one
+    item and the last chapter, where Media3 drops a next key). A transport COMMAND steps by
+    chapter: System UI's drawn previous / next (they sit beside the two skip buttons), Android
+    Auto, the app; not an LE Audio headset's (below). Below Android 13 the drawn buttons send
+    keys too, told by the session uri in Media3's own intents (`intent.data`). A headset's
+    double tap of play/pause follows the choice: Media3 turns it into a next, which arrives as
+    the same controller as System UI's, so `playPauseKeyInProgress` marks it while that key's
+    message runs. Classic Bluetooth (AVRCP) and wired headsets send keys; **LE Audio** ones (the
+    media control service in Android's Bluetooth) send transport commands, told by the
+    controller's package (`TrackKeys.fromHeadphones`), so they follow the choice too
+    (`AudiobookPlayer.commandSkips`; read in AOSP and Media3, not tried on a device). With no
+    next item (the last chapter, a book of one item) Media3 drops both the double tap and an LE
+    Audio next, whatever the choice.
+  - **Web**: `nexttrack` / `previoustrack` in `mediaSession` go through `onTrackKey` to the
+    store, which skips or steps with the app's own `skipSeconds` / `stepSegment`
+    (`runTrackKey`, `src/playback/track-keys.ts`).
 - **Smart speed and Voice boost** (two device-wide settings, `smartSpeed` / `voiceBoost` in
   `src/stores/settings.ts`, off by default, reaching the engine through `configure`; the pure
   platform rules in `src/playback/effects.ts`; ONE `EffectsSettings` component in both the
@@ -6014,10 +6051,10 @@ runtime to cover web-vs-native branches. A suite that needs a real DOM names
 stock environment breaks under React Native's jest setup (it redefines `window`) and when
 clearing Expo's lazy globals after a test; the file says how. **Jest proves nothing about Swift or Kotlin.** The
 native module's pure parts have checks of their own that need no device: the Android JVM tests
-(`TimelineMapTest`, `NarrationSilenceProcessorTest`, `VoiceBoostProcessorTest`; after an
+(`TimelineMapTest`, `TrackKeysTest`, `SkipPlaceTest`, `NarrationSilenceProcessorTest`, `VoiceBoostProcessorTest`; after an
 Android prebuild, `./gradlew :audiosilo-player:testDebugUnitTest` under JDK 17) and the iOS
 host self-check for `ChapterClips.swift` + `VoiceBoostDSP.swift` + `CarArtworkPath.swift` +
-`AuthScope.swift` + `TransportReports.swift`
+`AuthScope.swift` + `TransportReports.swift` + `TrackKeys.swift`
 (`modules/audiosilo-player/ios/SelfCheck/run.sh`, Xcode toolchain only). Android Auto needs the
 Desktop Head Unit, CarPlay the Simulator, and lock
 screens, the effects by ear, widgets and the locked-phone token read a device; the docs' Testing
@@ -7022,11 +7059,29 @@ expires. Speed and sleep open through `usePlayerSheets`; the dock mounts no shee
 one `PlayerSheetHost` does).
 Route-driven side effects (search reset on leaving the Search tab, browse scroll memory) are
 `useShellEffects`.
+- **Seek lock** (fe#245, `seek-lock.tsx`; `seekLocked` in `src/stores/settings.ts`, kept): the
+  padlock (`SeekLockButton`) is in the full player's header and, on a dock with the scrubber row,
+  beside its transport (`dockLockBox`: absolutely placed in the room the centred transport leaves in
+  the middle column, so `dockLayout`'s widths don't know it; none below 800). While it is on, what
+  moves the place shows one hint toast and moves nothing, on every player surface: both seek bars,
+  the timeline, the skip and chapter buttons, the companion's chapter list and a tapped sentence in
+  its Text tab. The rule is in that file only: a button that moves the place is a `SeekPressable`, a
+  slider spreads `useSeekLock()(name)` (`useSliderControl` then previews and commits nothing), and a
+  move with neither goes through `useSeekMove`. **A new control that moves the player's place must
+  use one of the three.** Locked, a control is announced as disabled with ", locked" in its name,
+  but is never really `disabled`, which would swallow the press and its hint; on the web the
+  attribute is set on the element (react-native-web turns `aria-disabled` on a button into
+  `disabled`), and on Android, where that state switches the native view off and only its children
+  take a touch, a locked button holds one child its own size. Live meanwhile: play, speed, sleep,
+  volume, the Undo chip, a jump to a bookmark or note, the book page's own chapter list, the
+  full-screen reader, the web's keys (`ownsArrows` gives them back the arrows over a locked slider),
+  the lock screen, headphones and the car. Kids mode's player has no padlock and ignores the lock.
 - **Full player** (`src/app/player.tsx` thin, `src/components/player/player-view.tsx`, pieces in
   `player-parts.tsx`, rules in `player-view-model.ts`): laid out by its MEASURED width (`playerLayout`).
   The cover washed into the background (`CoverWash` from the item's `cover_color`, else a neutral),
-  breathing to 94% while paused; header (minimise, "Playing from <server>", series line, overflow
-  `DropdownMenu`); chapter title (tap: asks for `chapters`, which the sheet host shows as the
+  breathing to 94% while paused; header (minimise, "Playing from <server>", series line, the seek lock's
+  padlock, overflow `DropdownMenu`; on the web its buttons and gaps are px, not rem, so a large browser
+  font leaves the titles their room at 320 px); chapter title (tap: asks for `chapters`, which the sheet host shows as the
   companion's Chapters tab on desktop and phone, the chapter sheet on a tablet);
   `PlayerStatusLine` (`usePlaceSync`, % of the book, time left) that becomes the `UndoChip`, gives its
   slot to the sleep timer's `GraceCard` (`inline`: in the flow, never over the controls) and fades

@@ -23,6 +23,8 @@ let remoteSeek: ((positionInTrack: number) => void) | null = null;
 /** The native engine's Phase 6 handlers the store registered. */
 let remoteMove: RemoteMoveHandler | null = null;
 let rateChange: ((rate: number) => void) | null = null;
+/** The web's next / previous track press (`onTrackKey`). */
+let trackKey: ((direction: 1 | -1) => void) | null = null;
 let silenceSaved: ((total: number) => void) | null = null;
 /** Android's word that the engine was asked to play (`onPlayAsked`), or stopped wanting to
  * (`onPauseAsked`). */
@@ -43,6 +45,9 @@ const mockSvc = {
   }),
   onRemoteSeek: jest.fn((handler: ((positionInTrack: number) => void) | null) => {
     remoteSeek = handler;
+  }),
+  onTrackKey: jest.fn((handler: ((direction: 1 | -1) => void) | null) => {
+    trackKey = handler;
   }),
   onRemoteMove: jest.fn((handler: RemoteMoveHandler | null) => {
     remoteMove = handler;
@@ -6514,6 +6519,32 @@ describe("the book's identity goes to the engine with every load", () => {
     expect(mockSvc.load).toHaveBeenCalledTimes(1);
     expect((mockSvc.load as jest.Mock).mock.calls[0][0][0].url).toBe('file:///c1/0.m4b');
     expect((mockSvc.load as jest.Mock).mock.calls[0][4]).toEqual(ref);
+  });
+});
+
+// fe#247: the choice reaches the engine like any tunable, and decides the web's own presses.
+describe('the headphone buttons', () => {
+  afterEach(() => useSettings.setState({ headphoneKeys: 'skip', seekLocked: false }));
+
+  it('are told to the engine at once', async () => {
+    await startBook(makeBook(), 10);
+    expect((mockSvc.configure as jest.Mock).mock.calls.at(-1)![0]).toMatchObject({
+      headphoneKeys: 'skip',
+    });
+    useSettings.getState().setHeadphoneKeys('chapter');
+    expect((mockSvc.configure as jest.Mock).mock.calls.at(-1)![0]).toMatchObject({
+      headphoneKeys: 'chapter',
+    });
+  });
+
+  // Locked: the seek lock is against a touch, the buttons in the ear stay live.
+  it("on the web go through the store's own skip, so the place is saved, seek lock or not", async () => {
+    useSettings.setState({ seekLocked: true });
+    await startBook(makeBook({ duration: 1000 }), 100);
+    pushSnapshot(snap('playing', 100, { duration: 1000 }));
+    trackKey!(1);
+    await flushMicrotasks();
+    expect(mockSvc.seekTo).toHaveBeenLastCalledWith(130, 0);
   });
 });
 

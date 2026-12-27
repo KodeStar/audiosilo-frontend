@@ -24,6 +24,7 @@ import {
 import type { ReadalongFailure } from '@/reader/use-book-readalong';
 import { useReaderAppearance } from '@/reader/use-reader-appearance';
 
+import { useSeekMove } from '../seek-lock';
 import type { PlayTarget } from '../use-play-book';
 import type { TextTabModel } from './use-text-tab';
 
@@ -199,9 +200,10 @@ type TextFailure = 'section' | 'start' | 'fetch';
  * The playing book's text, following its narration: the reader host (the web's iframe, the
  * app's WebView) opened at the sentence being read (`cfiAt`), following it
  * (`followNarration`), told of every play, pause, seek and speed change (`useNarration`); a
- * tapped sentence plays from its start. Turning away stops following, and a "Back to
- * narration" pill brings it back. The reading place is never saved from here: this is the
- * narration's view, not the book's reading.
+ * tapped sentence plays from its start (under the seek lock it shows the hint instead,
+ * `useSeekMove`; the reader's highlight goes there and comes back by itself, `SEEK_GRACE_MS`).
+ * Turning away stops following, and a "Back to narration" pill brings it back. The reading
+ * place is never saved from here: this is the narration's view, not the book's reading.
  */
 function ReadAlong({
   target,
@@ -226,6 +228,7 @@ function ReadAlong({
   const api = useOptionalApi(connectionId);
   const host = useRef<ReaderHostHandle>(null);
   const narration = useNarration(target, host);
+  const onSeek = useSeekMove(narration.onSeek);
   const edges = usePageEdges();
 
   const { theme, fontScale } = useReaderAppearance();
@@ -353,7 +356,7 @@ function ReadAlong({
             onEbook={onEbook}
             readalongPosition={narration.readalongPosition}
             followNarration
-            onSeek={narration.onSeek}
+            onSeek={onSeek}
             onFollowing={setFollowing}
             onReadalongState={(s) => {
               if (map) setSaid({ map, state: s.state });

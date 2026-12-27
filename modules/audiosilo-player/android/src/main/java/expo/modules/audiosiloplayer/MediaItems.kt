@@ -430,7 +430,14 @@ class TimelineMap(val entries: List<Entry>) {
     /** The FILE's duration in seconds (0 when unknown). */
     val fileDuration: Double,
     val clip: Boolean,
-  )
+  ) {
+    /** The item's own length in ms, null when it runs to the end of a file of unknown length. */
+    val lengthMs: Long?
+      get() {
+        val end = if (endInFile > startInFile) endInFile else fileDuration
+        return if (end > 0) ((end - startInFile) * 1000).toLong().coerceAtLeast(0L) else null
+      }
+  }
 
   /** True when the items are chapter clips (positions need translating). */
   val clipped: Boolean get() = entries.any { it.clip }

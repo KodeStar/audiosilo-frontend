@@ -87,9 +87,10 @@ export function ownsSpace(el: Element | null): boolean {
 }
 
 /** Whether the focus is on a control that moves with the arrow keys (a slider, tabs, a
- * list's options...): a global shortcut on the arrows must leave them to it. */
+ * list's options...): a global shortcut on the arrows must leave them to it. Not one that is
+ * disabled (a seek bar under the player's lock), which moves with nothing. */
 export function ownsArrows(el: Element | null): boolean {
-  if (!el) return false;
+  if (!el || el.getAttribute?.('aria-disabled') === 'true') return false;
   const role = el.getAttribute?.('role');
   return !!role && ARROW_ROLES.has(role);
 }

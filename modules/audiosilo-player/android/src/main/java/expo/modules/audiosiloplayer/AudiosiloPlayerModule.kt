@@ -65,6 +65,8 @@ class ConfigRecord : Record {
   /** Absent from an older JS bundle (then the effects are left alone). */
   @Field var smartSpeed: Boolean? = null
   @Field var voiceBoost: Boolean? = null
+  /** What a next / previous track key does: "skip" (default) or "chapter". */
+  @Field var headphoneKeys: String = "skip"
 }
 
 /**
@@ -250,12 +252,14 @@ class AudiosiloPlayerModule : Module() {
       // too. The jump intervals feed the lock-screen skip buttons - the seek amount is read
       // live in the service's custom-command handler; the notification glyphs pick up a
       // changed value on the next service start (nearest predefined ICON_SKIP_*).
+      // The headphone buttons' choice is read live too (AudiobookPlayer).
       // Persisted too, for a service started without JS (the car, playback resumption).
       PlayerConfig.update(
         appContext.reactContext,
         autoRewindMaxMs = (config.autoRewindMax * 1000).toLong(),
         jumpForwardMs = (config.jumpForward * 1000).toLong(),
         jumpBackwardMs = (config.jumpBackward * 1000).toLong(),
+        trackKeysSkip = config.headphoneKeys != "chapter",
       )
       // Smart Speed + Voice Boost run in the service's audio chain: a custom session command
       // applies them there (and the service keeps them for a start without JS). JS calls

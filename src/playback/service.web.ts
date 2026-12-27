@@ -190,6 +190,7 @@ class WebPlaybackService implements PlaybackService {
     jumpBackward: 15,
     smartSpeed: false,
     voiceBoost: false,
+    headphoneKeys: 'skip',
   };
   /** Whether `configure` has run once: the first call is the store's set-up (no gesture),
    * every later one is a setting the listener changed. */
@@ -272,6 +273,7 @@ class WebPlaybackService implements PlaybackService {
   private pauseAsked: (() => void) | null = null;
   /** The store's seek, for the OS media controls (see `onRemoteSeek`). */
   private remoteSeek: ((positionInTrack: number) => void) | null = null;
+  private trackKey: ((direction: 1 | -1) => void) | null = null;
   private snapshot: PlaybackSnapshot = { ...INITIAL_SNAPSHOT };
   private listeners = new Set<(s: PlaybackSnapshot) => void>();
 
@@ -947,6 +949,10 @@ class WebPlaybackService implements PlaybackService {
     this.remoteSeek = handler;
   }
 
+  onTrackKey(handler: ((direction: 1 | -1) => void) | null) {
+    this.trackKey = handler;
+  }
+
   /** A seek from the OS media controls: through the store when it listens, so the resume
    * floor and the save treat it like any deliberate seek. */
   private seekFromOs(positionInTrack: number) {
@@ -983,6 +989,10 @@ class WebPlaybackService implements PlaybackService {
       navigator.mediaSession.setActionHandler('seekforward', () =>
         this.seekFromOs(this.snapshot.position + this.config.jumpForward),
       );
+      // Headphones' double and triple press and a keyboard's media keys: the listener's
+      // choice (fe#247), so the store runs it.
+      navigator.mediaSession.setActionHandler('nexttrack', () => this.trackKey?.(1));
+      navigator.mediaSession.setActionHandler('previoustrack', () => this.trackKey?.(-1));
       // The OS scrubber would otherwise seek the element itself, which a transcoded
       // stream can't do (no byte ranges); route it through the store's seek, which
       // re-requests it. A direct stream keeps the browser's default (null = no handler,

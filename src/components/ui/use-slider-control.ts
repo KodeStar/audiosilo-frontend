@@ -50,6 +50,10 @@ export type SliderControlOptions = {
   /** What a screen reader reads for the value (`aria-valuetext`). */
   valueText?: (value: number) => string;
   disabled?: boolean;
+  /** Locked by the listener (the player's seek lock): given, the slider is announced as
+   * disabled and moves nothing, and a tap, a drag or a screen-reader swipe calls this
+   * instead (a scroll that starts on it does not). Its keys go to the page's shortcuts. */
+  onBlocked?: () => void;
 };
 
 /**
@@ -87,7 +91,10 @@ export function useSliderControl({
   accessibilityLabel,
   valueText,
   disabled = false,
+  onBlocked,
 }: SliderControlOptions) {
+  const blocked = !!onBlocked;
+  const inert = disabled || blocked;
   const span = max - min;
   const frac = span > 0 ? clampFrac((value - min) / span) : 0;
   const width = useSharedValue(0);
@@ -111,6 +118,7 @@ export function useSliderControl({
     if (f === null) onPreview?.(null);
     else if (span > 0) onPreview?.(valueAt(f));
   });
+  const refuse = useLatest(() => onBlocked?.());
   const fracAt = (x: number) => {
     'worklet';
     const w = width.get();
@@ -123,19 +131,24 @@ export function useSliderControl({
     activeOffsetX: [-DRAG_SLOP, DRAG_SLOP],
     failOffsetY: [-DRAG_SLOP, DRAG_SLOP],
     onBegin: (e) => {
-      if (e.pointerType === KEY_POINTER) return;
+      if (blocked || e.pointerType === KEY_POINTER) return;
       dragging.set(1);
       dragFrac.set(fracAt(e.x));
       runOnJS(preview)(dragFrac.get());
     },
+    onActivate: () => {
+      if (blocked) runOnJS(refuse)();
+    },
+    // Only a drag that began live moves anything: one that began locked stays refused when
+    // the lock comes off under it (a second finger on the padlock).
     onUpdate: (e) => {
-      if (e.pointerType === KEY_POINTER) return;
+      if (blocked || !dragging.get() || e.pointerType === KEY_POINTER) return;
       dragFrac.set(fracAt(e.x));
       runOnJS(preview)(dragFrac.get());
     },
     onDeactivate: (e) => {
       // The scroll view or system may take over the drag. Finalize still clears the preview.
-      if (e.canceled || e.pointerType === KEY_POINTER) return;
+      if (blocked || !dragging.get() || e.canceled || e.pointerType === KEY_POINTER) return;
       const f = fracAt(e.x);
       posFrac.set(f); // hold at release, no snap-back before the prop catches up
       runOnJS(commit)(f);
@@ -151,6 +164,10 @@ export function useSliderControl({
     enabled: !disabled,
     onDeactivate: (e) => {
       if (e.canceled || e.pointerType === KEY_POINTER) return;
+      if (blocked) {
+        runOnJS(refuse)();
+        return;
+      }
       const f = fracAt(e.x);
       posFrac.set(f);
       runOnJS(commitTap)(f);
@@ -176,8 +193,11 @@ export function useSliderControl({
   const keyboard =
     Platform.OS === 'web'
       ? {
-          focusable: !disabled,
+          focusable: !inert,
           onKeyDown: webKeyDown((e) => {
+            // Left to the page: a locked slider's arrows are the player's shortcuts
+            // (`ownsArrows`), which the seek lock leaves live.
+            if (blocked) return;
             const steps: Record<string, 1 | -1> = {
               ArrowRight: 1,
               ArrowUp: 1,
@@ -208,15 +228,18 @@ export function useSliderControl({
     accessible: true,
     accessibilityRole: 'adjustable' as const,
     accessibilityLabel,
-    accessibilityState: { disabled },
-    // The aria-value* props, not `accessibilityValue`: react-native maps both on native,
-    // but react-native-web reads only these.
+    // The aria-* props, not `accessibilityState` and `accessibilityValue`: react-native maps
+    // both on native, but react-native-web reads only these. Always a boolean: with the state
+    // gone Android's accessibility node keeps the last one, and TalkBack would go on calling an
+    // unlocked slider disabled.
+    'aria-disabled': inert,
     'aria-valuemin': Math.round(min),
     'aria-valuemax': Math.max(Math.round(min), Math.round(max)),
     'aria-valuenow': Math.round(Math.max(min, Math.min(max, value))),
     'aria-valuetext': valueText?.(value),
     accessibilityActions: [{ name: 'increment' }, { name: 'decrement' }],
     onAccessibilityAction: (e: { nativeEvent: { actionName: string } }) => {
+      if (blocked) return refuse();
       if (e.nativeEvent.actionName === 'increment') stepOnce(1);
       else if (e.nativeEvent.actionName === 'decrement') stepOnce(-1);
     },

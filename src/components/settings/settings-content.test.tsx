@@ -136,6 +136,17 @@ describe('SettingsContent, wide', () => {
     expect(screen.queryByTestId('settings-pane-playback')).toBeNull();
   });
 
+  it('chooses what the headphone buttons do in Playback (fe#247)', async () => {
+    await render(<SettingsContent section="preferences" />);
+    await layOut(1000);
+    expect(screen.getByText('Headphone next / previous')).toBeTruthy();
+    expect(screen.getByRole('radio', { name: 'Skip' })).toBeChecked();
+    await fireEvent.press(screen.getByRole('radio', { name: 'Chapter' }));
+    expect(useSettings.getState().headphoneKeys).toBe('chapter');
+    expect(screen.getByRole('radio', { name: 'Chapter' })).toBeChecked();
+    useSettings.setState({ headphoneKeys: 'skip' });
+  });
+
   it('follows a new section from the route', async () => {
     const { rerender } = await render(<SettingsContent section="sleep" />);
     await layOut(1000);

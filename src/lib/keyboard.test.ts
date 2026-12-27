@@ -161,6 +161,13 @@ describe('ownsSpace and ownsArrows', () => {
     }
   });
 
+  // The player's seek lock (fe#245): the keys stay live over the locked seek bar.
+  it('leaves the arrows to the shortcuts on a disabled slider', () => {
+    const slider = node('div', 'slider');
+    slider.setAttribute('aria-disabled', 'true');
+    expect(ownsArrows(slider)).toBe(false);
+  });
+
   it('leaves both to controls Space picks and the arrows walk', () => {
     for (const role of [
       'tab',

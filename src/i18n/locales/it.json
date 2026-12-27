@@ -98,7 +98,13 @@
       "defaultSpeed": "Velocità predefinita",
       "autoRewind": "Riavvolgimento automatico alla ripresa",
       "chapterLength": "Durata capitolo (senza capitoli)",
-      "off": "Disattivato"
+      "off": "Disattivato",
+      "headphoneKeys": {
+        "label": "Successivo / precedente delle cuffie",
+        "description": "Che cosa fanno successivo e precedente su cuffie e tasti multimediali. CarPlay e Android Auto mantengono i loro pulsanti dei capitoli.",
+        "skip": "Salta",
+        "chapter": "Capitolo"
+      }
     },
     "sleep": {
       "auto": {
@@ -1807,6 +1813,12 @@
       "pause": "Pausa",
       "skipBack": "Indietro di {{seconds}} secondi",
       "skipForward": "Avanti di {{seconds}} secondi"
+    },
+    "lock": {
+      "toggle": "Blocca i comandi di spostamento",
+      "control": "{{label}}, bloccato",
+      "hintTitle": "Comandi di spostamento bloccati",
+      "hint": "Tocca il lucchetto nel lettore per sbloccarli."
     },
     "chapters": {
       "chaptersTitle": "Capitoli",

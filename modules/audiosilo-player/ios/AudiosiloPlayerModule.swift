@@ -30,6 +30,8 @@ struct ConfigRecord: Record {
   // keys it doesn't declare.
   /// The speech compressor (VoiceBoostTap.swift). Absent from an older JS bundle: off.
   @Field var voiceBoost: Bool = false
+  /// What a next / previous track press does: "skip" or "chapter" (`TrackKeys`).
+  @Field var headphoneKeys: String = "skip"
 }
 
 /// Chapter clips from the shared bridge (`buildChapterClips`): Android plays them as clipped

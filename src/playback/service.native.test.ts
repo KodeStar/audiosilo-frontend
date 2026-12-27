@@ -29,6 +29,7 @@ jest.mock('../../modules/audiosilo-player', () => ({
 import { Platform } from 'react-native';
 
 import { createPlaybackService } from './service.native';
+import type { PlaybackConfig } from './types';
 /* eslint-enable import/first */
 
 const send = (name: string, event: Record<string, unknown>) => mockHandlers.get(name)!(event);
@@ -210,14 +211,15 @@ describe("the native engine's load", () => {
     expect((mockModule.load as jest.Mock).mock.calls[0]).toHaveLength(4);
   });
 
-  it('sends the effects with the other tunables', async () => {
+  it('sends the effects and the headphone buttons with the other tunables', async () => {
     const svc = await setUp();
-    const config = {
+    const config: PlaybackConfig = {
       autoRewindMax: 5,
       jumpForward: 30,
       jumpBackward: 15,
       smartSpeed: true,
       voiceBoost: false,
+      headphoneKeys: 'chapter',
     };
     await svc.configure(config);
     expect(mockModule.setConfig).toHaveBeenCalledWith(config);

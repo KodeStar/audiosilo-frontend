@@ -98,7 +98,13 @@
       "defaultSpeed": "Vitesse par défaut",
       "autoRewind": "Retour arrière auto à la reprise",
       "chapterLength": "Durée de chapitre (sans chapitres)",
-      "off": "Désactivé"
+      "off": "Désactivé",
+      "headphoneKeys": {
+        "label": "Suivant / précédent du casque",
+        "description": "Ce que font suivant et précédent sur votre casque et les touches multimédias. CarPlay et Android Auto gardent leurs boutons de chapitre.",
+        "skip": "Sauter",
+        "chapter": "Chapitre"
+      }
     },
     "sleep": {
       "auto": {
@@ -1807,6 +1813,12 @@
       "pause": "Pause",
       "skipBack": "Reculer de {{seconds}} secondes",
       "skipForward": "Avancer de {{seconds}} secondes"
+    },
+    "lock": {
+      "toggle": "Verrouiller les commandes de déplacement",
+      "control": "{{label}}, verrouillé",
+      "hintTitle": "Commandes de déplacement verrouillées",
+      "hint": "Touchez le cadenas dans le lecteur pour les déverrouiller."
     },
     "chapters": {
       "chaptersTitle": "Chapitres",

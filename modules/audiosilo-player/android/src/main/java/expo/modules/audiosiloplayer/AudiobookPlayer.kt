@@ -7,12 +7,16 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 
 /** What [AudiobookPlayer] asks of its service (the session knows who sent a command). */
 interface AudiobookPlayerHooks {
   /** True when the Player call in progress came from a controller other than the app's own
    * (`MediaSession.getControllerForCurrentRequest`, see [AudiosiloPlayerService]). */
   fun isRemoteRequest(): Boolean
+
+  /** True when the Player call in progress is a press on headphones ([TrackKeys.fromHeadphones]). */
+  fun isHeadphoneRequest(): Boolean
 
   /** A remote seek/skip/chapter jump just landed (the player's position is already the new one). */
   fun onRemoteMove()
@@ -37,7 +41,12 @@ interface AudiobookPlayerHooks {
  *    only book".
  *  - **Configurable skips**: [seekBack]/[seekForward] seek by the live [PlayerConfig]
  *    intervals instead of ExoPlayer's build-time increments, so the lock-screen skip
- *    buttons (and any other controller) honor the Settings value.
+ *    buttons (and any other controller) honor the Settings value. They cross into the item
+ *    before or after ([SkipPlace]), as the app's own skip does.
+ *  - **Next / previous track** from headphones or a keyboard skip by those intervals too,
+ *    unless the listener chose chapters (fe#247, [PlayerConfig.trackKeysSkip], [trackKey]). A
+ *    transport command (the buttons System UI draws, the car, the app) always steps by chapter,
+ *    but for the ones that are a press on headphones ([commandSkips]).
  *  - **Remote moves**: every seek entry point reports, once it landed, a move that a
  *    controller OTHER than the app asked for ([AudiobookPlayerHooks.onRemoteMove]), so JS can
  *    lower its resume floor for a lock-screen scrub. Not reported: the app's own seeks, the
@@ -57,7 +66,9 @@ interface AudiobookPlayerHooks {
 class AudiobookPlayer(
   player: Player,
   private val hooks: AudiobookPlayerHooks,
-  /** An item's load tag ([MediaItems.loadOf]); the JVM tests, whose Bundles are stubs, give their own. */
+  /** What an item says of its file ([MediaItems.entryOf]) and its load tag ([MediaItems.loadOf]);
+   * the JVM tests, whose Bundles are stubs, give their own. */
+  private val entryOf: (MediaItem) -> TimelineMap.Entry? = MediaItems::entryOf,
   private val loadOf: (MediaItem) -> Double? = MediaItems::loadOf,
 ) : ForwardingPlayer(player) {
   private var pausedAt: Long = 0L
@@ -122,8 +133,9 @@ class AudiobookPlayer(
     val maxMs = PlayerConfig.autoRewindMaxMs
     if (maxMs > 0 && pausedAt > 0L) {
       val rewind = minOf(maxMs, System.currentTimeMillis() - pausedAt)
-      // The rewind is ours, not the listener's move: it must never lower JS's resume floor.
-      if (rewind > 500) internal { seekBackBy(rewind) }
+      // The rewind is ours, not the listener's move: it must never lower JS's resume floor. It
+      // stays in the item.
+      if (rewind > 500) internal { seekTo(maxOf(0L, currentPosition - rewind)) }
     }
     pausedAt = 0L
     prepareIfFailed()
@@ -136,21 +148,30 @@ class AudiobookPlayer(
     super.pause()
   }
 
-  // Seek by the user-configured Settings intervals (live from PlayerConfig), clamped
-  // within the current item/clip - NOT ExoPlayer's build-time fixed increment, which
-  // ignored the Settings value (the lock screen always jumped 30s). The increment
-  // getters report the same values so anything displaying them stays truthful.
+  // Seek by the user-configured Settings intervals (live from PlayerConfig) - NOT ExoPlayer's
+  // build-time fixed increment, which ignored the Settings value (the lock screen always
+  // jumped 30s) and stops at the item's ends. The increment getters report the same values so
+  // anything displaying them stays truthful.
   override fun getSeekBackIncrement(): Long = PlayerConfig.jumpBackwardMs
   override fun getSeekForwardIncrement(): Long = PlayerConfig.jumpForwardMs
 
-  override fun seekBack() = move { seekBackBy(PlayerConfig.jumpBackwardMs) }
+  override fun seekBack() = skipBy(-PlayerConfig.jumpBackwardMs)
 
-  override fun seekForward() = move {
-    val max = if (duration != C.TIME_UNSET) duration else Long.MAX_VALUE
-    seekTo(minOf(max, currentPosition + PlayerConfig.jumpForwardMs))
+  override fun seekForward() = skipBy(PlayerConfig.jumpForwardMs)
+
+  /** One seek straight to where the skip lands, so one move is reported. The player masks a seek
+   * at once, so a second quick press counts on from the first's place. */
+  private fun skipBy(deltaMs: Long) = move {
+    val to = SkipPlace.of(currentMediaItemIndex, currentPosition, deltaMs, mediaItemCount, ::itemLengthMs)
+    seekTo(to.item, to.positionMs)
   }
 
-  private fun seekBackBy(ms: Long) = seekTo(maxOf(0L, currentPosition - ms))
+  /** An item's length: the engine's own reading once it has opened the item, else what the item
+   * says ([TimelineMap.Entry.lengthMs]). */
+  private fun itemLengthMs(index: Int): Long? {
+    val window = currentTimeline.getWindow(index, Timeline.Window())
+    return if (window.durationMs != C.TIME_UNSET) window.durationMs else entryOf(window.mediaItem)?.lengthMs
+  }
 
   // Every seek entry point a controller can reach. ExoPlayer implements the compound ones
   // (seekToPrevious, seekToNextMediaItem...) internally, so each needs its own wrapper.
@@ -158,10 +179,33 @@ class AudiobookPlayer(
   override fun seekTo(mediaItemIndex: Int, positionMs: Long) = move { super.seekTo(mediaItemIndex, positionMs) }
   override fun seekToDefaultPosition() = move { super.seekToDefaultPosition() }
   override fun seekToDefaultPosition(mediaItemIndex: Int) = move { super.seekToDefaultPosition(mediaItemIndex) }
-  override fun seekToPrevious() = move { super.seekToPrevious() }
+  override fun seekToPrevious() = if (commandSkips()) seekBack() else move { super.seekToPrevious() }
   override fun seekToPreviousMediaItem() = move { super.seekToPreviousMediaItem() }
-  override fun seekToNext() = move { super.seekToNext() }
+  override fun seekToNext() = if (commandSkips()) seekForward() else move { super.seekToNext() }
   override fun seekToNextMediaItem() = move { super.seekToNextMediaItem() }
+
+  /**
+   * True while a headset's play/pause key is being handled ([LibraryCallback.onMediaButtonEvent]).
+   * Media3 turns the second of two quick ones into a next, within the same main thread message
+   * and as the same controller as System UI's drawn button, so only this tells them apart.
+   */
+  var playPauseKeyInProgress = false
+
+  /** Whether the next / previous command in progress skips: a headset's double tap or an LE Audio
+   * headset's own command, while that is the listener's choice. */
+  private fun commandSkips(): Boolean =
+    PlayerConfig.trackKeysSkip && (playPauseKeyInProgress || hooks.isHeadphoneRequest())
+
+  /**
+   * Whether a next / previous track KEY from headphones or a keyboard is taken before Media3 sees
+   * it ([trackKey]): Media3 drops one the player has no next item for (a book of one item, the
+   * last chapter). False (chapters are the choice, or nothing is loaded) = Media3's, as ever.
+   */
+  val takesTrackKeys: Boolean
+    get() = PlayerConfig.trackKeysSkip && mediaItemCount > 0
+
+  /** Such a key's press: a skip, [forward] or back. */
+  fun trackKey(forward: Boolean) = withOrigin(remote = true) { if (forward) seekForward() else seekBack() }
 
   override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
     val remote = isRemote()

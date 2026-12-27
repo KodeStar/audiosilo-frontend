@@ -98,7 +98,13 @@
       "defaultSpeed": "Standardgeschwindigkeit",
       "autoRewind": "Auto-Rücklauf beim Fortsetzen",
       "chapterLength": "Kapitellänge (ohne Kapitel)",
-      "off": "Aus"
+      "off": "Aus",
+      "headphoneKeys": {
+        "label": "Weiter / Zurück am Kopfhörer",
+        "description": "Was Weiter und Zurück an deinem Kopfhörer und mit Medientasten machen. CarPlay und Android Auto behalten ihre Kapiteltasten.",
+        "skip": "Springen",
+        "chapter": "Kapitel"
+      }
     },
     "sleep": {
       "auto": {
@@ -1807,6 +1813,12 @@
       "pause": "Pause",
       "skipBack": "{{seconds}} Sekunden zurück",
       "skipForward": "{{seconds}} Sekunden vor"
+    },
+    "lock": {
+      "toggle": "Spultasten sperren",
+      "control": "{{label}}, gesperrt",
+      "hintTitle": "Spultasten gesperrt",
+      "hint": "Tippe im Player auf das Schloss, um sie zu entsperren."
     },
     "chapters": {
       "chaptersTitle": "Kapitel",

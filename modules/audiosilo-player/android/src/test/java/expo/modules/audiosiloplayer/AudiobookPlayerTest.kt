@@ -3,7 +3,9 @@ package expo.modules.audiosiloplayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import java.lang.reflect.Proxy
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -20,6 +22,10 @@ class AudiobookPlayerTest {
     var state = Player.STATE_READY
     var error: PlaybackException? = null
     var items = 1
+    var item = 0
+    var positionMs = 100_000L
+    /** The lengths the engine has read (null = none yet). */
+    var timeline: Timeline? = null
     val calls = ArrayList<String>()
     var queue = listOf(MediaItem.Builder().setMediaId("old").build())
 
@@ -44,6 +50,24 @@ class AudiobookPlayerTest {
           Unit
         }
         "setPlaylistMetadata" -> Unit
+        "getCurrentMediaItemIndex" -> item
+        "getCurrentPosition" -> positionMs
+        "getCurrentTimeline" -> timeline ?: Lengths(*arrayOfNulls(items))
+        "seekTo" -> {
+          // As ExoPlayer does, the new place reads back at once.
+          if (args!!.size == 2) item = args[0] as Int
+          positionMs = args.last() as Long
+          calls.add("seek $item:$positionMs")
+          Unit
+        }
+        "seekToNext", "seekToPrevious", "seekToNextMediaItem", "seekToPreviousMediaItem" -> {
+          calls.add(method.name)
+          Unit
+        }
+        "play", "pause" -> {
+          calls.add(method.name)
+          Unit
+        }
         "prepare" -> {
           calls.add("prepare")
           state = Player.STATE_BUFFERING
@@ -57,6 +81,7 @@ class AudiobookPlayerTest {
 
   private object Hooks : AudiobookPlayerHooks {
     override fun isRemoteRequest() = false
+    override fun isHeadphoneRequest() = false
     override fun onRemoteMove() = Unit
     override fun onRemoteRate(rate: Float) = Unit
   }
@@ -170,5 +195,170 @@ class AudiobookPlayerTest {
     assertSame(reloaded, engine.queue[0])
     player.setMediaItems(answered.toMutableList(), 0, 0L)
     assertSame(reloaded, engine.queue[0])
+  }
+
+  // ---- Next / previous track (fe#247) ----------------------------------------------------
+
+  /** Who sends the command: anyone but the app by default. */
+  private class Sender(val remote: Boolean = true, val headphones: Boolean = false) : AudiobookPlayerHooks {
+    var moves = 0
+    override fun isRemoteRequest() = remote
+    override fun isHeadphoneRequest() = headphones
+    override fun onRemoteMove() {
+      moves++
+    }
+    override fun onRemoteRate(rate: Float) = Unit
+  }
+
+  private fun configure(trackKeysSkip: Boolean) =
+    PlayerConfig.update(null, 0L, jumpForwardMs = 30_000, jumpBackwardMs = 15_000, trackKeysSkip = trackKeysSkip)
+
+  @After fun resetConfig() = configure(trackKeysSkip = true)
+
+  private val skips = listOf("seek 0:130000", "seek 0:115000")
+
+  @Test fun aTransportCommandStepsByChapterWhateverTheKeysDo() {
+    for (skip in listOf(true, false)) {
+      configure(trackKeysSkip = skip)
+      val engine = Engine().apply { items = 3 }
+      val systemUi = Sender()
+      val player = AudiobookPlayer(engine.player, systemUi)
+      player.seekToNext()
+      player.seekToPrevious()
+      player.seekToNextMediaItem()
+      player.seekToPreviousMediaItem()
+      assertEquals(
+        listOf("seekToNext", "seekToPrevious", "seekToNextMediaItem", "seekToPreviousMediaItem"),
+        engine.calls,
+      )
+      assertEquals(4, systemUi.moves)
+    }
+  }
+
+  @Test fun anLeAudioHeadsetsCommandsFollowTheChoice() {
+    for ((skip, expected) in listOf(true to skips, false to listOf("seekToNext", "seekToPrevious"))) {
+      configure(trackKeysSkip = skip)
+      val engine = Engine().apply { items = 3 }
+      val headset = Sender(headphones = true)
+      val player = AudiobookPlayer(engine.player, headset)
+      player.seekToNext()
+      player.seekToPrevious()
+      assertEquals(expected, engine.calls)
+      assertEquals(2, headset.moves)
+    }
+  }
+
+  /** Whether a book of this many items takes track keys. */
+  private fun takesKeys(items: Int) =
+    AudiobookPlayer(Engine().apply { this.items = items }.player, Hooks).takesTrackKeys
+
+  @Test fun aTrackKeySkipsEvenInABookOfOneItem() {
+    configure(trackKeysSkip = true)
+    // No request is in progress for a key, and it still counts as the listener's, once each.
+    val none = Sender(remote = false)
+    val engine = Engine().apply { items = 1 }
+    val player = AudiobookPlayer(engine.player, none)
+    assertTrue(player.takesTrackKeys)
+    player.trackKey(forward = true)
+    player.trackKey(forward = false)
+    assertEquals(skips, engine.calls)
+    assertEquals(2, none.moves)
+  }
+
+  @Test fun aTrackKeyIsMedia3sWhereChaptersAreChosenOrNothingIsLoaded() {
+    configure(trackKeysSkip = false)
+    assertFalse(takesKeys(items = 3))
+    configure(trackKeysSkip = true)
+    assertTrue(takesKeys(items = 3))
+    assertFalse(takesKeys(items = 0))
+  }
+
+  @Test fun aHeadsetsDoubleTapFollowsTheChoiceAndTheNextCommandAfterItDoesNot() {
+    fun doubleTapThenCommand(): List<String> {
+      val engine = Engine().apply { items = 3 }
+      val sender = Sender()
+      val player = AudiobookPlayer(engine.player, sender)
+      player.playPauseKeyInProgress = true
+      player.seekToNext()
+      player.playPauseKeyInProgress = false
+      player.seekToNext()
+      assertEquals(2, sender.moves)
+      return engine.calls
+    }
+    configure(trackKeysSkip = true)
+    assertEquals(listOf("seek 0:130000", "seekToNext"), doubleTapThenCommand())
+    configure(trackKeysSkip = false)
+    assertEquals(listOf("seekToNext", "seekToNext"), doubleTapThenCommand())
+  }
+
+  // ---- Skips across chapters and files (fe#247; the arithmetic: SkipPlaceTest) ------------
+
+  /** The third of four chapters, 3 s in. A play or a pause would show in its calls. */
+  private fun inChapterThree() = Engine().apply {
+    items = 4
+    item = 2
+    positionMs = 3_000L
+  }
+
+  /** The player over [engine], each item [seconds] long as the server has it (0 = unknown). */
+  private fun playerOf(engine: Engine, hooks: AudiobookPlayerHooks, seconds: Double = 600.0) =
+    AudiobookPlayer(engine.player, hooks, entryOf = { TimelineMap.Entry(0, 0.0, 0.0, seconds, clip = false) })
+
+  @Test fun aSkipBackPastAChaptersStartIsOneMoveToThePlaceItself() {
+    val engine = inChapterThree()
+    val headset = Sender()
+    playerOf(engine, headset).trackKey(forward = false)
+    assertEquals(listOf("seek 1:588000"), engine.calls)
+    assertEquals(1, headset.moves)
+  }
+
+  @Test fun quickPressesAddUp() {
+    val engine = inChapterThree().apply { positionMs = 20_000L }
+    val headset = Sender()
+    val player = playerOf(engine, headset)
+    repeat(3) { player.seekBack() }
+    repeat(2) { player.seekForward() }
+    assertEquals(
+      listOf("seek 2:5000", "seek 1:590000", "seek 1:575000", "seek 2:5000", "seek 2:35000"),
+      engine.calls,
+    )
+    assertEquals(5, headset.moves)
+  }
+
+  @Test fun aChapterOfUnknownLengthIsNeverAPlaceToStick() {
+    val engine = inChapterThree()
+    val player = playerOf(engine, Hooks, seconds = 0.0)
+    repeat(2) { player.seekBack() }
+    assertEquals(listOf("seek 2:0", "seek 1:0"), engine.calls)
+  }
+
+  @Test fun theEnginesOwnReadingOfALengthComesFirst() {
+    val engine = inChapterThree().apply { timeline = Lengths(null, 500_000L, null, null) }
+    playerOf(engine, Hooks).seekBack()
+    assertEquals(listOf("seek 1:488000"), engine.calls)
+  }
+
+  /** A queue the engine has read these lengths of (ms, null = not opened yet). */
+  private class Lengths(private vararg val ms: Long?) : Timeline() {
+    override fun getWindowCount() = ms.size
+    override fun getWindow(index: Int, window: Window, projectionUs: Long) = window.apply {
+      durationUs = ms[index]?.times(1000) ?: androidx.media3.common.C.TIME_UNSET
+    }
+    override fun getPeriodCount() = ms.size
+    override fun getPeriod(index: Int, period: Period, setIds: Boolean) = period
+    override fun getIndexOfPeriod(uid: Any) = -1
+    override fun getUidOfPeriod(index: Int): Any = index
+  }
+
+  @Test fun theResumeRewindStaysInItsChapterAndIsNoMove() {
+    PlayerConfig.update(null, 30_000L, jumpForwardMs = 30_000, jumpBackwardMs = 15_000, trackKeysSkip = true)
+    val engine = inChapterThree().apply { positionMs = 100L }
+    val headset = Sender()
+    val player = playerOf(engine, headset)
+    player.pause()
+    Thread.sleep(600)
+    player.play()
+    assertEquals(listOf("pause", "seek 2:0", "play"), engine.calls)
+    assertEquals(0, headset.moves)
   }
 }

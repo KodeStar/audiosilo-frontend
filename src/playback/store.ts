@@ -130,6 +130,7 @@ import { provideSpanCut } from './span-cut';
 import { spanRecovered } from './span-recovery';
 import { bookSpeed } from './time-left';
 import { flushTimeSaved, noteSilenceSaved, silenceDelta } from './time-saved';
+import { runTrackKey } from './track-keys';
 import { mayNeedWebTranscode } from './transcode';
 import { resolveWebTranscode, webTranscodeFromCache } from './transcode-capability';
 import {
@@ -994,6 +995,7 @@ function currentConfig() {
     jumpBackward: s.skipBackward,
     smartSpeed: s.smartSpeed,
     voiceBoost: s.voiceBoost,
+    headphoneKeys: s.headphoneKeys,
   };
 }
 
@@ -5033,6 +5035,7 @@ async function createService(): Promise<PlaybackService> {
   svc.onRemoteSeek?.((positionInTrack) =>
     quietly(usePlayer.getState().seekInTrack(positionInTrack)),
   );
+  svc.onTrackKey?.((direction) => runTrackKey(usePlayer.getState(), direction));
   // Native: the engine already moved for the lock screen, a headset or the car (its
   // snapshot holds the landed place once this returns: `service.native.ts`; the Cast
   // receiver's moves come the same way, `cast-service.ts`). That is the

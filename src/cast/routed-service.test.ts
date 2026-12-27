@@ -813,8 +813,17 @@ describe('RoutedPlaybackService', () => {
       jumpForward: 30,
       smartSpeed: false,
       voiceBoost: false,
+      headphoneKeys: 'skip',
     });
     expect(t.local.calls).toContain('local.configure');
+  });
+
+  it('passes the headphone buttons on from the phone or browser engine', () => {
+    const onTrackKey = jest.fn();
+    const t = setup({ onTrackKey });
+    const handler = jest.fn();
+    t.router.onTrackKey(handler);
+    expect(onTrackKey).toHaveBeenCalledWith(handler);
   });
 });
 

@@ -86,6 +86,57 @@ describe('Slider', () => {
     expect(p.onValueCommit).not.toHaveBeenCalled();
   });
 
+  it('leaves the keys to the page while locked, announced as disabled', async () => {
+    Platform.OS = 'web';
+    const p = props({ onBlocked: jest.fn() });
+    await render(<Slider {...p} />);
+    const slider = screen.getByRole('adjustable');
+    expect(slider).toBeDisabled();
+    expect(slider).toHaveProp('aria-disabled', true);
+    expect(slider).toHaveProp('focusable', false);
+    const preventDefault = jest.fn();
+    for (const key of ['ArrowRight', 'PageUp', 'End']) {
+      await fireEvent(slider, 'keyDown', { key, preventDefault });
+    }
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(p.onValueCommit).not.toHaveBeenCalled();
+    expect(p.onBlocked).not.toHaveBeenCalled();
+  });
+
+  // Android's accessibility node keeps the last state it was sent when one goes away.
+  it('says it is enabled again once unlocked', async () => {
+    const p = props();
+    await render(<Slider {...p} onBlocked={jest.fn()} />);
+    expect(screen.getByRole('adjustable')).toHaveProp('aria-disabled', true);
+    await screen.rerender(<Slider {...p} />);
+    expect(screen.getByRole('adjustable')).toHaveProp('aria-disabled', false);
+  });
+
+  it.each([
+    ['comes off', true],
+    ['goes on', false],
+  ])('moves nothing when the lock %s under a drag', async (_, lockedAtFirst) => {
+    const p = props();
+    const onPreview = jest.fn();
+    const ui = (locked: boolean) => (
+      <Slider {...p} onPreview={onPreview} onBlocked={locked ? jest.fn() : undefined} />
+    );
+    await render(ui(lockedAtFirst));
+    await fireEvent(screen.getByRole('adjustable'), 'layout', {
+      nativeEvent: { layout: { width: 200, height: 44 } },
+    });
+    const drag = createGestureController('Playback position-pan');
+    drag.begin({ x: 20 });
+    drag.activate({ x: 40 });
+    await screen.rerender(ui(!lockedAtFirst));
+    onPreview.mockClear();
+    drag.update({ x: 100 });
+    drag.end({ x: 100 });
+    expect(p.onValueCommit).not.toHaveBeenCalled();
+    // Only the end of the drag: nothing under the finger.
+    expect(onPreview.mock.calls).toEqual([[null]]);
+  });
+
   it('hands the arrows and the screen-reader steps to onStep, keeping Page Up by value', async () => {
     Platform.OS = 'web';
     const onStep = jest.fn();

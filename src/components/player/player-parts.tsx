@@ -38,22 +38,27 @@ import { usePlaceSync } from './place-sync';
 import { usePlayingTarget } from './playing-target';
 import { addBookmarkHere } from './player-shortcuts';
 import { usePlayerSheets } from './player-sheets';
+import { SeekLockButton } from './seek-lock';
 import { playerContext } from './player-view-model';
 import { UNDO_CHIP_HEIGHT, UndoChip, useUndoVisible } from './undo-chip';
 import type { PlayTarget } from './use-play-book';
 import { useSleepPill } from './use-sleep-countdown';
 import { usePlayingTimeLeft } from './use-time-left';
 
-/** The header's round buttons: 44 px on the web, 38.5 pt on native (a 14 pt rem), where
- * `ROUND_SLOP` makes the target 44 pt. */
-const ROUND = 'h-11 w-11';
+/** The header's round buttons: 38.5 pt on native (a 14 pt rem), where `ROUND_SLOP` makes the
+ * target 44 pt. On the web 44 px at every text size, like the padlock (`LOCK_SIZE`) and the
+ * gaps between them: in rem they doubled with the browser's font, around icons that stay the
+ * same size, and left the titles 4 px of a 320 px screen, under the padlock. */
+const ROUND = 'h-11 w-11 web:h-[44px] web:w-[44px]';
 const ROUND_SLOP = slopTo44(2.75);
+/** The padlock's box, px at every text size on every platform. */
+const LOCK_SIZE = 44;
 
 /**
  * The full player's top row: minimise on the left; "Playing from <server>" over the
- * book's place in its series (or its library) in the middle; the overflow menu on the
- * right (View book details, Chapters, View credits, Mark as finished, and Keyboard
- * shortcuts on the web).
+ * book's place in its series (or its library) in the middle; on the right the seek lock's
+ * padlock and the overflow menu (View book details, Chapters, View credits, Mark as
+ * finished, and Keyboard shortcuts on the web).
  */
 export function PlayerHeader({
   book,
@@ -75,7 +80,8 @@ export function PlayerHeader({
     (l) => !!np && sameConnection(l.connectionId, np.connectionId) && l.id === np.libraryId,
   )?.name;
   const context = playerContext(book, library);
-  // Under large text the two lines wrap rather than end in "...".
+  // Under large text the two lines wrap rather than end in "...". `max-w-full` breaks a word
+  // too long for the line there: a browser would let it run on, under the buttons.
   const lines = linesFor(1, useLargeText());
   if (!np) return null;
   const { connectionId, libraryId, path } = np;
@@ -92,7 +98,10 @@ export function PlayerHeader({
   };
 
   return (
-    <View className="min-h-14 flex-row items-center gap-2 px-3 py-1">
+    <View
+      testID="player-header"
+      className="min-h-14 flex-row items-center gap-2 px-3 py-1 web:gap-[8px]"
+    >
       <ControlPill
         onPress={onClose}
         label={t('player.full.minimise')}
@@ -105,7 +114,7 @@ export function PlayerHeader({
         {server ? (
           <Text
             variant="eyebrow"
-            className="text-center text-[10.5px] web:text-[0.65625rem]"
+            className="max-w-full text-center text-[10.5px] web:text-[0.65625rem]"
             numberOfLines={lines}
           >
             {t('player.full.playingFrom', { server })}
@@ -114,7 +123,7 @@ export function PlayerHeader({
         {context ? (
           <Text
             variant="label"
-            className="text-center text-[13px] web:text-[0.8125rem]"
+            className="max-w-full text-center text-[13px] web:text-[0.8125rem]"
             numberOfLines={lines}
           >
             {context.kind === 'series'
@@ -128,6 +137,7 @@ export function PlayerHeader({
           </Text>
         ) : null}
       </View>
+      <SeekLockButton testID="player-seek-lock" size={LOCK_SIZE} iconSize={19} />
       <DropdownMenu>
         <DropdownMenuTrigger
           accessibilityLabel={t('player.menu.label')}

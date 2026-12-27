@@ -55,7 +55,8 @@ import java.util.concurrent.Executors
  * User-configurable playback tunables, shared from the Expo module's `setConfig` to the
  * player: the auto-rewind window (read live by [AudiobookPlayer.play] so a resume from
  * anywhere, the lock screen included, rewinds by the current Settings value) and the
- * skip intervals (read live by [AudiobookPlayer.seekBack]/[AudiobookPlayer.seekForward]).
+ * skip intervals (read live by [AudiobookPlayer.seekBack]/[AudiobookPlayer.seekForward]),
+ * and what a next / previous track key does ([AudiobookPlayer.trackKey]).
  *
  * Persisted in the player's prefs (beside the effects) whenever they change, and restored by the
  * service's onCreate: a service started with no JS (Android Auto, playback resumption) used to
@@ -65,6 +66,7 @@ object PlayerConfig {
   private const val KEY_AUTO_REWIND = "config.autoRewindMaxMs"
   private const val KEY_JUMP_FORWARD = "config.jumpForwardMs"
   private const val KEY_JUMP_BACKWARD = "config.jumpBackwardMs"
+  private const val KEY_TRACK_KEYS_SKIP = "config.trackKeysSkip"
 
   @Volatile var autoRewindMaxMs: Long = 0
     private set
@@ -74,6 +76,9 @@ object PlayerConfig {
     private set
   @Volatile var jumpBackwardMs: Long = 15_000
     private set
+  /** A next / previous track key skips by these intervals; false = steps by chapter. */
+  @Volatile var trackKeysSkip: Boolean = true
+    private set
 
   /** Whether the persisted values were read into this process. Guarded by this object. */
   private var restored = false
@@ -81,23 +86,31 @@ object PlayerConfig {
   /** The module's `setConfig`: takes effect at once, and is persisted when it changed (when a
    * [context] is at hand; the module passes its React context, absent only during teardown). */
   @Synchronized
-  fun update(context: Context?, autoRewindMaxMs: Long, jumpForwardMs: Long, jumpBackwardMs: Long) {
+  fun update(
+    context: Context?,
+    autoRewindMaxMs: Long,
+    jumpForwardMs: Long,
+    jumpBackwardMs: Long,
+    trackKeysSkip: Boolean,
+  ) {
     // Read the persisted values first, so "changed" compares against what is on disk and a later
     // restore can't overwrite what JS just set.
     if (context != null) restoreLocked(context) else restored = true
     if (autoRewindMaxMs == this.autoRewindMaxMs && jumpForwardMs == this.jumpForwardMs &&
-      jumpBackwardMs == this.jumpBackwardMs
+      jumpBackwardMs == this.jumpBackwardMs && trackKeysSkip == this.trackKeysSkip
     ) {
       return
     }
     this.autoRewindMaxMs = autoRewindMaxMs
     this.jumpForwardMs = jumpForwardMs
     this.jumpBackwardMs = jumpBackwardMs
+    this.trackKeysSkip = trackKeysSkip
     if (context == null) return
     prefs(context).edit()
       .putLong(KEY_AUTO_REWIND, autoRewindMaxMs)
       .putLong(KEY_JUMP_FORWARD, jumpForwardMs)
       .putLong(KEY_JUMP_BACKWARD, jumpBackwardMs)
+      .putBoolean(KEY_TRACK_KEYS_SKIP, trackKeysSkip)
       .apply()
   }
 
@@ -112,6 +125,7 @@ object PlayerConfig {
     autoRewindMaxMs = prefs.getLong(KEY_AUTO_REWIND, autoRewindMaxMs)
     jumpForwardMs = prefs.getLong(KEY_JUMP_FORWARD, jumpForwardMs)
     jumpBackwardMs = prefs.getLong(KEY_JUMP_BACKWARD, jumpBackwardMs)
+    trackKeysSkip = prefs.getBoolean(KEY_TRACK_KEYS_SKIP, trackKeysSkip)
   }
 
   private fun prefs(context: Context) =
@@ -458,6 +472,9 @@ class AudiosiloPlayerService : MediaLibraryService() {
       return !PlayerBridge.isAppController(c)
     }
 
+    override fun isHeadphoneRequest(): Boolean =
+      TrackKeys.fromHeadphones(mediaSession?.controllerForCurrentRequest?.packageName)
+
     override fun onRemoteMove() {
       val (fileIndex, position) = currentFilePosition() ?: return
       PlayerBridge.sink?.remoteMove(fileIndex, position, loadedBook(), loadedTag())
@@ -556,7 +573,7 @@ class AudiosiloPlayerService : MediaLibraryService() {
   /** Android Auto's phone app (projection; also the DHU) or Automotive's media center. Media3's
    * own `isAutoCompanionController`/`isAutomotiveController` check the same packages but only
    * for LEGACY controllers; a package check also covers a future Media3 controller. */
-  private fun isCarController(c: MediaSession.ControllerInfo) = c.packageName in CAR_PACKAGES
+  internal fun isCarController(c: MediaSession.ControllerInfo) = c.packageName in CAR_PACKAGES
 
   /** Connected = the car connection provider says so; when it can't be read, any connected Auto
    * controller. Emits `onCarConnection` on a change; JS refreshes the snapshot on connect. */

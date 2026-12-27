@@ -415,5 +415,50 @@ do {
         "with no known length the skip lands where asked")
 }
 
+// MARK: - A remote skip across files (fe#247)
+
+do {
+  /// A skip in a queue of files this long (0 = unknown).
+  func skip(_ index: Int, _ at: Double, _ by: Double, _ lengths: [Double]) -> ClipTarget {
+    TransportReports.skipPlace(index: index, position: at, by: by, count: lengths.count) { lengths[$0] }
+  }
+  func at(_ index: Int, _ position: Double) -> ClipTarget { ClipTarget(fileIndex: index, position: position) }
+  check(skip(1, 100, -15, [60, 600, 60]) == at(1, 85) && skip(1, 100, 30, [60, 600, 60]) == at(1, 130)
+        && skip(1, 15, -15, [60, 600]) == at(1, 0),
+        "a skip inside a file stays in it")
+  check(skip(1, 3, -15, [600, 600]) == at(0, 588) && skip(1, 0, -15, [600, 600]) == at(0, 585)
+        && skip(3, 3, -15, [600, 5, 3, 600]) == at(0, 596),
+        "a skip back past a file's start goes on into the file before, over short ones too")
+  check(skip(0, 3, -15, [600, 600]) == at(0, 0) && skip(1, 2, -15, [5, 600]) == at(0, 0),
+        "it stops at the book's start")
+  check(skip(1, 3, -15, [0, 600]) == at(1, 0) && skip(1, 1.1, -15, [0, 600]) == at(1, 0)
+        && skip(2, 0, -15, [0, 5, 600]) == at(1, 0),
+        "a file of unknown length before is not skipped over")
+  check(skip(1, 0, -15, [0, 600]) == at(0, 0) && skip(1, 1, -15, [0, 600]) == at(0, 0),
+        "but a press at the start goes to its start, so none is stuck")
+  check(skip(0, 590, 30, [600, 600, 600]) == at(1, 20) && skip(0, 590, 30, [600, 5, 600, 600]) == at(2, 15)
+        && skip(0, 590, 30, [600, 0, 600]) == at(1, 20) && skip(0, 590, 30, [0, 600]) == at(0, 620),
+        "a skip forward goes on into the file after, never over or out of one of unknown length")
+  check(skip(0, 590, 30, [600, 60]) == at(1, 20) && skip(0, 590, 30, [600, 10]) == at(1, 0)
+        && skip(0, 590, 30, [600, 0]) == at(1, 0),
+        "from an earlier file it never reaches the last one's end")
+  check(skip(1, 50, 30, [600, 60]) == at(1, 80), "off the last file's end, as ever: the player ends")
+}
+
+// MARK: - TrackKeys (fe#247)
+
+do {
+  func press(_ next: Bool, _ keys: String, inCarPlay: Bool = false) -> Double? {
+    TrackKeys.skip(next: next, headphoneKeys: keys, inCarPlay: inCarPlay, forward: 30, back: 15)
+  }
+  check(press(true, "skip") == 30 && press(false, "skip") == -15,
+        "headphones' next and previous skip by the skip lengths")
+  check(press(true, "chapter") == nil && press(false, "chapter") == nil,
+        "they step by chapter where the listener chose it")
+  check(press(true, "skip", inCarPlay: true) == nil && press(false, "skip", inCarPlay: true) == nil,
+        "CarPlay's next and previous stay chapter buttons")
+  check(press(true, "") == 30, "a value it does not know skips, the default")
+}
+
 print("\(checks - failures)/\(checks) checks passed")
 if failures > 0 { exit(1) }

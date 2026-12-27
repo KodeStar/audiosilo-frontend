@@ -98,7 +98,13 @@
       "defaultSpeed": "Default speed",
       "autoRewind": "Auto-rewind on resume",
       "chapterLength": "Chapter length (unchaptered)",
-      "off": "Off"
+      "off": "Off",
+      "headphoneKeys": {
+        "label": "Headphone next / previous",
+        "description": "What next and previous do on your headphones and media keys. CarPlay and Android Auto keep their chapter buttons.",
+        "skip": "Skip",
+        "chapter": "Chapter"
+      }
     },
     "sleep": {
       "auto": {
@@ -1807,6 +1813,12 @@
       "pause": "Pause",
       "skipBack": "Back {{seconds}} seconds",
       "skipForward": "Forward {{seconds}} seconds"
+    },
+    "lock": {
+      "toggle": "Lock the seek controls",
+      "control": "{{label}}, locked",
+      "hintTitle": "Seek controls locked",
+      "hint": "Tap the padlock in the player to unlock them."
     },
     "chapters": {
       "chaptersTitle": "Chapters",

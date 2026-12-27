@@ -33,7 +33,12 @@ import { formatSpeed } from '@/lib/format';
 import { openSupport } from '@/lib/support';
 import { shakeAvailable } from '@/playback/use-shake-to-extend';
 import type { Connection } from '@/stores/session';
-import { PORTRAIT_CHOICES, useSettings, type AutoSleepType } from '@/stores/settings';
+import {
+  HEADPHONE_KEYS,
+  PORTRAIT_CHOICES,
+  useSettings,
+  type AutoSleepType,
+} from '@/stores/settings';
 import { type HighContrastPref, useTheme, type SchemePref } from '@/theme/theme-provider';
 
 import type { SettingsPane } from './settings-model';
@@ -139,6 +144,22 @@ function PlaybackPane() {
           <Stepper {...stepper} label={label} />
         </SettingRow>
       ))}
+      <SettingRow
+        control="wide"
+        label={t('settings.playback.headphoneKeys.label')}
+        description={t('settings.playback.headphoneKeys.description')}
+      >
+        <SegmentedControl
+          options={HEADPHONE_KEYS.map((value) => ({
+            value,
+            label: t(`settings.playback.headphoneKeys.${value}`),
+          }))}
+          value={s.headphoneKeys}
+          onChange={s.setHeadphoneKeys}
+          grow
+          accessibilityLabel={t('settings.playback.headphoneKeys.label')}
+        />
+      </SettingRow>
       {/* The same rows as the speed sheet's: one place for each setting. */}
       <EffectsSettings />
     </SettingsCard>

@@ -64,6 +64,7 @@ jest.mock('@/components/player/player-shortcuts', () => ({
 import { setFontScale } from '@/testing/font-scale';
 import { expectNativeTarget } from '@/testing/touch-target';
 import { usePlayerSheets } from '@/components/player/player-sheets';
+import { controlScale, scaledTransportWidth } from '@/components/player/transport-controls';
 import { useReachability } from '@/api/reachability';
 import { useEpisodeFetch } from '@/playback/episode-fetch';
 import { UNDO_WINDOW_MS, useJumpUndo } from '@/playback/jump-undo';
@@ -72,7 +73,7 @@ import { useSession } from '@/stores/session';
 import { useSettings } from '@/stores/settings';
 import { playerStoreMock } from '@/testing/player-store-mock';
 
-import { dockActionsBounds, DockedPlayer, dockLayout } from './docked-player';
+import { dockActionsBounds, DockedPlayer, dockLayout, dockLockBox } from './docked-player';
 import { useShellMetrics } from './shell-metrics';
 /* eslint-enable import/first */
 
@@ -426,7 +427,42 @@ describe('dockActionsBounds', () => {
   });
 });
 
+describe('dockLockBox', () => {
+  it('fits beside the transport, inside the middle column, wherever there is a scrubber', () => {
+    for (const text of [1, 1.25, 1.5, 2, 3, 4.5]) {
+      for (let width = 800; width <= 1900; width += 1) {
+        const { centre } = dockLayout(width, text);
+        const box = dockLockBox(centre, text)!;
+        const transport = scaledTransportWidth('sm', controlScale('sm', text, centre));
+        expect(box).not.toBeNull();
+        expect(box.left).toBeGreaterThanOrEqual((centre + transport) / 2);
+        expect(box.left + box.size).toBeLessThanOrEqual(centre);
+        expect(box.size).toBeGreaterThanOrEqual(32);
+      }
+    }
+  });
+
+  it('is left out where the transport is the whole column', () => {
+    expect(dockLockBox(dockLayout(700).centre, 1)).toBeNull();
+    expect(dockLockBox(dockLayout(640, 2).centre, 2)).toBeNull();
+  });
+});
+
 describe('DockedPlayer', () => {
+  it('has the padlock beside the transport, but not on a bar without the scrubber', async () => {
+    await renderAt(WIDE);
+    const lock = screen.getByTestId('dock-seek-lock');
+    expect(within(screen.getByTestId('dock-centre')).getByTestId('dock-seek-lock')).toBe(lock);
+    expectNativeTarget(lock);
+    await fireEvent.press(lock);
+    expect(useSettings.getState().seekLocked).toBe(true);
+    useSettings.setState({ seekLocked: false });
+    await fireEvent(screen.getByTestId('shell-docked-player'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 700, height: 84 } },
+    });
+    expect(screen.queryByTestId('dock-seek-lock')).toBeNull();
+  });
+
   it('lays out from the measured actions once the probe has its width', async () => {
     await renderAt(1200);
     // The estimates: 1136 - 780 leaves the scrubber row 356, under 440.

@@ -23,6 +23,7 @@ import { useSettings } from '@/stores/settings';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
 import { pillClass } from './control-pill';
+import { SeekPressable } from './seek-lock';
 import { SkipButton } from './skip-button';
 import { stepSegment } from './transport';
 
@@ -229,7 +230,8 @@ export function PlayButton({
  * position at press time (`stepSegment`: chapters, else files); back/forward are the
  * listener's skip lengths. Renders nothing with no book loaded.
  *
- * Every size grows with the text size and fits the width of its column.
+ * Every size grows with the text size and fits the width of its column. While the seek
+ * controls are locked all but play/pause show the hint instead (`SeekPressable`).
  */
 export function TransportControls({
   size = 'md',
@@ -260,16 +262,15 @@ export function TransportControls({
 
   return (
     <View className={cn('flex-row items-center justify-center', className)} style={{ gap: d.gap }}>
-      <AnimatedPressable
+      <SeekPressable
         onPress={() => step(-1)}
         hitSlop={hitSlop}
-        accessibilityRole="button"
         accessibilityLabel={t('player.controls.previous')}
         className={round}
         style={box}
       >
         <Icon name="prev" size={d.chapterIcon} color={themed.foreground} />
-      </AnimatedPressable>
+      </SeekPressable>
       <SkipButton
         direction="back"
         seconds={skipBackward}
@@ -295,16 +296,15 @@ export function TransportControls({
         style={box}
         accessibilityLabel={t('player.controls.skipForward', { seconds: skipForward })}
       />
-      <AnimatedPressable
+      <SeekPressable
         onPress={() => step(1)}
         hitSlop={hitSlop}
-        accessibilityRole="button"
         accessibilityLabel={t('player.controls.next')}
         className={round}
         style={box}
       >
         <Icon name="next" size={d.chapterIcon} color={themed.foreground} />
-      </AnimatedPressable>
+      </SeekPressable>
     </View>
   );
 }
