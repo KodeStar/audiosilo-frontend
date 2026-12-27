@@ -45,7 +45,7 @@ import { useDelayed } from '@/lib/use-delayed';
 import { useWidth } from '@/lib/use-width';
 import { fileOf } from '@/playback/book-queue';
 import { type PlacedProgress, savedTimeline } from '@/playback/progress-sync';
-import { selectBookPosition, selectIsPlaying, usePlayer } from '@/playback/store';
+import { selectBookPosition, selectIsTransportLive, usePlayer } from '@/playback/store';
 import { timeLeft, timeLeftLabel } from '@/playback/time-left';
 import { useConnectionName } from '@/stores/session';
 import { tabularNums } from '@/theme/tabular-nums';
@@ -121,7 +121,8 @@ function NowCardBody({ at, saved, playable }: NowCardProps) {
   const livePosition = usePlayer((s) =>
     loaded ? Math.floor(selectBookPosition(s) / LIVE_STEP_S) * LIVE_STEP_S : 0,
   );
-  const playing = usePlayer((s) => loaded && selectIsPlaying(s));
+  // On its way to playing counts: a press then calls it off (`toggle`).
+  const playing = usePlayer((s) => loaded && selectIsTransportLive(s));
   // Offline, a book that isn't downloaded can't start: Resume says so instead of failing.
   const unplayable = !loaded && !playable;
   // Why, as the chrome says it (CONNECT-15): this device has no network, or it has one and

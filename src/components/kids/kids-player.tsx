@@ -18,7 +18,7 @@ import {
   selectBookKey,
   selectBookPosition,
   selectCurrentChapter,
-  selectIsPlaying,
+  selectIsTransportLive,
   usePlayer,
 } from '@/playback/store';
 import { tabularNums } from '@/theme/tabular-nums';
@@ -125,7 +125,8 @@ export function KidsPlayer({ width }: { width: number }) {
   // button over a story that is on its way (8b-1, D2).
   const loadingIn = usePlayer((s) => s.loadingBook !== null && s.loadingBook === selectBookKey(s));
   const busy = state === 'loading' || loadingIn;
-  const playing = usePlayer(selectIsPlaying);
+  // On its way to playing counts: a press then calls it off.
+  const live = usePlayer(selectIsTransportLive);
   const chapter = usePlayer((s) => selectCurrentChapter(atShownPlace(s)));
   const bookPosition = usePlayer((s) => selectBookPosition(atShownPlace(s)));
   const trackPosition = usePlayer((s) => s.snapshot.position);
@@ -151,7 +152,7 @@ export function KidsPlayer({ width }: { width: number }) {
   const store = () => usePlayer.getState();
   const playLabel = isError
     ? t('kids.player.retry')
-    : playing
+    : live
       ? t('kids.player.pause')
       : t('kids.player.play');
 
@@ -240,9 +241,9 @@ export function KidsPlayer({ width }: { width: number }) {
             {busy ? (
               <Spinner size="large" color={themed.primaryForeground} />
             ) : (
-              <View style={playing || isError ? undefined : { marginLeft: d.playIcon * 0.12 }}>
+              <View style={live || isError ? undefined : { marginLeft: d.playIcon * 0.12 }}>
                 <Icon
-                  name={isError ? 'rotate' : playing ? 'pause' : 'play'}
+                  name={isError ? 'rotate' : live ? 'pause' : 'play'}
                   size={d.playIcon}
                   color={themed.primaryForeground}
                 />

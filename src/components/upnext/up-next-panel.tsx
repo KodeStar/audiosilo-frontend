@@ -29,7 +29,7 @@ import { atShownPlace } from '@/playback/shown-place';
 import {
   type NowPlaying,
   selectCurrentChapter,
-  selectIsPlaying,
+  selectIsTransportLive,
   usePlayer,
 } from '@/playback/store';
 import { useProfileConnections } from '@/stores/profiles';
@@ -208,7 +208,7 @@ function NowPlayingCard({ nowPlaying }: { nowPlaying: NowPlaying }) {
   const { t } = useTranslation();
   const themed = useThemeColors();
   const chapter = usePlayer((s) => selectCurrentChapter(atShownPlace(s)));
-  const isPlaying = usePlayer(selectIsPlaying);
+  const live = usePlayer(selectIsTransportLive);
   const toggle = usePlayer((s) => s.toggle);
   const left = usePlayingTimeLeft();
   // Under large text the lines wrap instead of ending in "..." (fe#267).
@@ -251,7 +251,7 @@ function NowPlayingCard({ nowPlaying }: { nowPlaying: NowPlaying }) {
       onPress={() => quietly(toggle())}
       hitSlop={slopTo44(2.75)}
       accessibilityRole="button"
-      accessibilityLabel={isPlaying ? t('player.controls.pause') : t('player.controls.play')}
+      accessibilityLabel={live ? t('player.controls.pause') : t('player.controls.play')}
       className={cn(
         'h-11 w-11 items-center justify-center rounded-full active:bg-accent',
         Platform.select({
@@ -259,7 +259,7 @@ function NowPlayingCard({ nowPlaying }: { nowPlaying: NowPlaying }) {
         }),
       )}
     >
-      <Icon name={isPlaying ? 'pause' : 'play'} size={16} color={themed.foreground} />
+      <Icon name={live ? 'pause' : 'play'} size={16} color={themed.foreground} />
     </AnimatedPressable>
   );
   const card = 'mx-1.5 mb-3 gap-3 rounded-2xl bg-muted p-3';

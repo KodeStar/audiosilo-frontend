@@ -130,7 +130,7 @@ describe('MiniPlayer', () => {
   it('marks play busy while the book loads, and pauses while playing', async () => {
     player.setPlayState('loading');
     await render(<MiniPlayer />);
-    expect(screen.getByRole('button', { name: 'Play' })).toHaveProp(
+    expect(screen.getByRole('button', { name: 'Pause' })).toHaveProp(
       'accessibilityState',
       expect.objectContaining({ busy: true }),
     );

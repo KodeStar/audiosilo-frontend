@@ -3978,7 +3978,9 @@ media GETs only.
   flashed then reverted; stuck at a dead `ready` play button; spinner that never armed the
   watchdog because the spurious `paused` cleared intent). So instead: while
   `startingPlayback`, `subscribe` **collapses every non-`playing`/non-`error` state to
-  `loading`** (spinner), and the action-armed watchdog guarantees resolution. A genuine
+  `loading`** (spinner), and the action-armed watchdog guarantees resolution. A press on that
+  spinner calls the start off (`toggle`), so every play/pause button is named by
+  `selectIsTransportLive` (Pause), never Play (fe#729). A genuine
   user/lock-screen pause arrives AFTER `playing` (startingPlayback already false), so it
   still reads as `paused`.
 - The synthesized `error` is also **held** against the engine's continued re-reports:

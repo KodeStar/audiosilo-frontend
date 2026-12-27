@@ -169,7 +169,7 @@ import {
  * Is the engine actually producing audio? The strict reading of "the user is
  * listening": a buffering book is NOT playing, because no time is being spent on the
  * book yet. Used for the listening-history spans (a span must cover audio the listener
- * actually heard) and by `selectIsPlaying` for the play/pause UI.
+ * actually heard) and by `selectIsPlaying` for the play/pause glyph.
  *
  * The deliberately looser reading is `isTransportLiveState` below - see it for when to
  * pick which.
@@ -188,8 +188,9 @@ function isPlayingState(state: PlaybackState): boolean {
  * Which to use: pick this one for anything that must not treat a two-second buffer as
  * the listener having stopped - the sleep timer's freeze (a countdown that froze and
  * thawed on every buffer would be jitter, and a buffering book is still a book being
- * listened to). Pick `isPlayingState` when the answer must be "audio came out of the
- * speaker": the history spans, and the play/pause button.
+ * listened to), and the words on a play/pause button (a press on one still loading calls it
+ * off, so it says Pause). Pick `isPlayingState` when the answer must be "audio came out of the
+ * speaker": the history spans, and the full player's glyph.
  *
  * The difference IS deliberate. The two live side by side here, rather than one being
  * re-derived in the feature that needs it, so the choice is visible at both call sites.
@@ -7650,7 +7651,7 @@ export const selectBookKey = (s: PlayerState): string | null => {
 };
 
 /** Is audio coming out of the speaker? The strict reading - see `isPlayingState`, and
- * `selectIsTransportLive` for the looser one. Drives the play/pause button. */
+ * `selectIsTransportLive` for the looser one. Drives the play/pause glyph. */
 export const selectIsPlaying = (s: PlayerState): boolean => isPlayingState(s.snapshot.state);
 
 /** Is the transport running, counting a book that is buffering with playback intended?

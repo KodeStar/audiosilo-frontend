@@ -36,7 +36,7 @@ jest.mock('@/playback/store', () => {
       s.nowPlaying
         ? `${s.nowPlaying.connectionId}|${s.nowPlaying.libraryId}|${s.nowPlaying.path}`
         : null,
-    selectIsPlaying: (s: MockPlayer) => s.snapshot.state === 'playing',
+    selectIsTransportLive: (s: MockPlayer) => ['playing', 'loading'].includes(s.snapshot.state),
     selectBookPosition: position,
     selectCurrentChapter: (s: MockPlayer) =>
       [...(s.nowPlaying?.queue.chapters ?? [])]

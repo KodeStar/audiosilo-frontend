@@ -19,6 +19,7 @@ jest.mock('@/playback/store', () => {
   return {
     usePlayer: create(() => ({})),
     selectIsPlaying: (s: MockPlayer) => s.snapshot.state === 'playing',
+    selectIsTransportLive: (s: MockPlayer) => ['playing', 'loading'].includes(s.snapshot.state),
   };
 });
 
@@ -95,10 +96,13 @@ describe('TransportControls', () => {
     expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy();
   });
 
-  it('spins while loading', async () => {
+  // fe#729: a second press on the spinner calls the start off, so it isn't "Play".
+  it('spins while loading, named for what a press does', async () => {
     player.setState({ snapshot: { state: 'loading', trackIndex: 0, position: 0 } });
     await render(<TransportControls />);
-    expect(screen.getByRole('button', { name: 'Play', busy: true })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Pause', busy: true })).toBeTruthy();
+    await press('Pause');
+    expect(player.getState().toggle).toHaveBeenCalled();
   });
 
   it('offers Retry when playback failed', async () => {

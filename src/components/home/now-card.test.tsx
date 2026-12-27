@@ -26,15 +26,17 @@ jest.mock('@/lib/layout', () => ({
 let mockNowPlaying: object | null = null;
 let mockLive = 0;
 let mockTrack = 0;
+let mockState = 'paused';
 jest.mock('@/playback/store', () => ({
   usePlayer: (sel: (s: object) => unknown) =>
     sel({
       nowPlaying: mockNowPlaying,
       rate: 1,
-      snapshot: { state: 'paused', trackIndex: mockTrack },
+      snapshot: { state: mockState, trackIndex: mockTrack },
     }),
   selectBookPosition: () => mockLive,
-  selectIsPlaying: () => false,
+  selectIsTransportLive: (s: { snapshot: { state: string } }) =>
+    ['playing', 'loading'].includes(s.snapshot.state),
 }));
 jest.mock('@/api/provider', () => ({
   useOptionalApi: () => ({
@@ -185,6 +187,7 @@ beforeEach(() => {
   mockNowPlaying = null;
   mockLive = 0;
   mockTrack = 0;
+  mockState = 'paused';
   mockPush.mockClear();
   mockDeviceOnline = true;
 });
@@ -325,6 +328,11 @@ describe('NowCard', () => {
     expect(screen.getByText('Chapter 2 of 2')).toBeTruthy();
     expect(screen.getByText('Prologue')).toBeTruthy();
     expect(screen.getByRole('image', { name: '65% through the book' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Resume chapter 2' })).toBeTruthy();
+    // On its way to playing, a press calls it off (fe#729).
+    mockState = 'loading';
+    await screen.rerender(<NowCard at={at} playable saved={{ ...saved }} />);
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeTruthy();
   });
 
   it('names the chapter in the playing file among chapters sharing a start', async () => {
