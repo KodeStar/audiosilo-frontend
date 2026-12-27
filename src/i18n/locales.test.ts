@@ -183,6 +183,7 @@ describe('locales', () => {
       'demo_account',
       'too_large',
       'identity_changed',
+      'enclosure_missing',
       'other',
     ]) {
       expect(keys).toContain(`podcasts.fetch.reason.${reason}`);

@@ -29,6 +29,7 @@ const FETCH_REASONS = [
   'demo_account',
   'too_large',
   'identity_changed',
+  'enclosure_missing',
   'show_unreadable',
   'signed_out',
   'no_access',

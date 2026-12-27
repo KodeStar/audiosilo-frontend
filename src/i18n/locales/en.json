@@ -3267,6 +3267,7 @@
         "demo_account": "The demo can only play episodes already on the server.",
         "too_large": "This episode is too large for your server to keep.",
         "identity_changed": "This episode changed in its feed. Open the show to find it again.",
+        "enclosure_missing": "This episode's audio is no longer in the feed.",
         "signed_out": "You're signed out of this server. Sign in again, then try again.",
         "no_access": "This account doesn't have access to this episode.",
         "proxy_refused": "The server's sign-in proxy turned this device away. Update the proxy headers in Account, then try again.",
