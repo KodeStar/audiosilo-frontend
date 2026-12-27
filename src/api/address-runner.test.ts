@@ -70,7 +70,7 @@ import { checkReachability, noteSuccess, onReconnect, useReachability } from '@/
 import { probeServerId } from '@/api/server-id-probe';
 import { SERVER_STARTING } from '@/api/types';
 import { startBookInPlace } from '@/components/player/start-book';
-import { noPress } from '@/playback/latest-press';
+import { noPress, playPressed } from '@/playback/latest-press';
 import { PROBE_STARTING } from '@/lib/server-address';
 import { usePlayer } from '@/playback/store';
 /* eslint-enable import/first */
@@ -959,6 +959,24 @@ describe('the playing book', () => {
     expect(startBookInPlace).not.toHaveBeenCalled();
     followPlayingBook();
     expect(startBookInPlace).toHaveBeenCalledTimes(1);
+  });
+
+  // fe#716: the book played again (a chapter row, a pause and play) while its move was read.
+  it('moves the book at a later report when a press ended the first move', async () => {
+    jest.mocked(startBookInPlace).mockImplementationOnce(async () => {
+      playPressed();
+      return true;
+    });
+    load(playing(AWAY));
+    useAddressRoute.setState({ picks: { 'srv-a': HOME } });
+    followPlayingBook();
+    await flush();
+    followPlayingBook();
+    expect(startBookInPlace).toHaveBeenCalledTimes(2);
+    await flush();
+    // Moved in vain, with no press since: not tried again.
+    followPlayingBook();
+    expect(startBookInPlace).toHaveBeenCalledTimes(2);
   });
 
   it('leaves a book on the address in use alone', () => {
