@@ -6,6 +6,8 @@ import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
 // route to Expo Router.
 
 let mockParams: Record<string, string | undefined> = {};
+const mockSetParams = jest.fn();
+const mockNavigation = { setParams: (p: object) => mockSetParams(p) };
 const mockToast = jest.fn();
 jest.mock('@/components/player/play-failed', () => ({
   playFailedToast: (err: unknown) => mockToast(err),
@@ -19,6 +21,7 @@ jest.mock('expo-router', () => ({
     dismissTo: (href: string) => mockRouter.dismissTo(href),
   },
   useLocalSearchParams: () => mockParams,
+  useNavigation: () => mockNavigation,
 }));
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
@@ -142,6 +145,7 @@ beforeEach(() => {
   mockGoToTrack.mockReset();
   mockPlayBook.mockReset().mockResolvedValue(undefined);
   mockDrop.mockReset();
+  mockSetParams.mockReset();
   mockToast.mockReset();
   mockDismissBookmarkToast.mockReset();
   mockRequestFetch.mockReset();
@@ -325,6 +329,7 @@ describe('the player route', () => {
         loads();
       });
       expect(startUnderWay()).toBe(false);
+      expect(mockSetParams).not.toHaveBeenCalled();
     });
 
     it("is a link's too, and over once the player is closed", async () => {
@@ -343,6 +348,7 @@ describe('the player route', () => {
       expect(startUnderWay()).toBe(true);
       await act(async () => loads());
       expect(startUnderWay()).toBe(false);
+      expect(mockSetParams).not.toHaveBeenCalled();
     });
 
     it("is over, and says so, when its book can't be read", async () => {
@@ -352,6 +358,8 @@ describe('the player route', () => {
       await r.rerender(<PlayerScreen />);
       expect(startUnderWay()).toBe(false);
       expect(mockToast.mock.calls).toEqual([[error]]);
+      // The page is the loaded book's player now, and the same link is a new start.
+      expect(mockSetParams).toHaveBeenCalledTimes(1);
       await r.rerender(<PlayerScreen />);
       expect(mockToast).toHaveBeenCalledTimes(1);
     });
@@ -370,6 +378,7 @@ describe('the player route', () => {
       expect(startUnderWay()).toBe(false);
       expect(r.getByTestId('not-in-library-book')).toBeTruthy();
       expect(mockToast).not.toHaveBeenCalled();
+      expect(mockSetParams).not.toHaveBeenCalled();
     });
 
     it('is over when its server never says whether it fetches the episode', async () => {
@@ -385,6 +394,36 @@ describe('the player route', () => {
       } finally {
         jest.useRealTimers();
       }
+    });
+
+    // fe#729: the same link opened again named the book the route already named, and started
+    // nothing.
+    it('called off by a play of the loaded book, the same link starts it again', async () => {
+      const r = await render(<PlayerScreen />);
+      playPressed();
+      mockBookQuery = null;
+      await r.rerender(<PlayerScreen />);
+      expect(mockPlayBook).not.toHaveBeenCalled();
+      expect(mockToast).not.toHaveBeenCalled();
+      expect(mockSetParams.mock.calls).toEqual([
+        [
+          {
+            connection: undefined,
+            libraryId: undefined,
+            path: undefined,
+            position: undefined,
+            track: undefined,
+            file: undefined,
+            filePos: undefined,
+          },
+        ],
+      ]);
+      mockParams = {};
+      await r.rerender(<PlayerScreen />);
+      routeTo({});
+      await r.rerender(<PlayerScreen />);
+      expect(mockPlayBook).toHaveBeenCalledTimes(1);
+      expect(overtaken(mockPlayBook.mock.calls[0][10] as number)).toBe(false);
     });
   });
 

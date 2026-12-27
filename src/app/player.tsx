@@ -1,5 +1,5 @@
-import { router } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { router, useNavigation } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -61,6 +61,7 @@ type Asked = {
 
 export default function PlayerScreen() {
   const { t } = useTranslation();
+  const navigation = useNavigation<{ setParams(params: Record<string, undefined>): void }>();
   const {
     connection,
     libraryId: libParam,
@@ -146,6 +147,8 @@ export default function PlayerScreen() {
     if (!routeNamesBook || gated) {
       dropRouteStart();
       pressRef.current = null;
+      // A route with no book has started none: one it names later is a new target.
+      if (!routeNamesBook) startedKeyRef.current = jumpedKeyRef.current = null;
       return;
     }
     const player = usePlayer.getState();
@@ -160,7 +163,28 @@ export default function PlayerScreen() {
     };
   }, [cid, libraryId, path, routeNamesBook, gated]);
   // Closed before its book was read: nothing starts.
-  useEffect(() => () => pressRef.current?.start?.end(false), []);
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      pressRef.current?.start?.end(false);
+    };
+  }, []);
+  // The route's book won't start while another one is loaded: it is that one's player from here
+  // on, so the same link opened again is a new start (fe#729).
+  const showLoaded = useCallback(() => {
+    if (!mountedRef.current) return;
+    navigation.setParams({
+      connection: undefined,
+      libraryId: undefined,
+      path: undefined,
+      position: undefined,
+      track: undefined,
+      file: undefined,
+      filePos: undefined,
+    });
+  }, [navigation]);
   // Closing the player takes its "Bookmark added" toast along (fe#197 PLAYER-13).
   useEffect(() => dismissBookmarkToast, []);
   // An episode not on its server yet starts through the fetch (`episode-fetch.ts`), and
@@ -246,7 +270,7 @@ export default function PlayerScreen() {
     jumpedKeyRef.current = jumpKey;
     const here = contentKey(cid, libraryId, book.rel_path);
     // A start that ended without its book: once the press that won over it has come to its end,
-    // with nothing loaded, there is nothing to wait for.
+    // with nothing loaded, there is nothing to wait for; else the player is that book's.
     const start = asked?.start;
     if (asked) asked.start = null;
     const endedWithout = () => {
@@ -256,6 +280,7 @@ export default function PlayerScreen() {
         const player = usePlayer.getState();
         if (startedKeyRef.current !== key || pressRef.current !== asked) return;
         if (!player.nowPlaying) setUnstartedKey(here);
+        else if (!isHere(player)) showLoaded();
       });
     };
     const press = asked?.press;
@@ -326,6 +351,7 @@ export default function PlayerScreen() {
     podcastFetch,
     onDevice,
     unstartedKey,
+    showLoaded,
   ]);
   // The book can't be read (its server failed, or the device is offline and holds no copy): the
   // start is over. Said here when another book was loaded at the press, as this page is that
@@ -339,6 +365,7 @@ export default function PlayerScreen() {
     asked.start = null;
     if (!asked.overAnother || isNotInLibraryError(readError)) return;
     if (!overtaken(asked.press)) playFailedToast(readError);
+    if (usePlayer.getState().nowPlaying) showLoaded();
   });
   // A press of its own.
   const pressAgain = () => {

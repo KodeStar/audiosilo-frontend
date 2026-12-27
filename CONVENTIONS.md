@@ -3152,7 +3152,8 @@ media GETs only.
   are in `playBook`, the later press that got there has the player (`playerTakenAfter`: one only
   asked for can still fail its own reads). The player route waits for the start that won over its
   own (`startsSettled`), and with nothing loaded then it says the book couldn't start, with a
-  Retry and a Close. A start the player makes by itself (the next book
+  Retry and a Close; with another book loaded the route drops its params (it is that book's player
+  now), so the same link opened again is a new start. A start the player makes by itself (the next book
   after an end, `followPlayingBook`, a fetched episode, a retry) takes no press (`noPress`): it
   ends no start, a press after it ends it, and the next book and the address move stand back
   while a start is on its way (`startUnderWay`; the credits don't open over one, nor does an
