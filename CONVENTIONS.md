@@ -2592,7 +2592,9 @@ media GETs only.
   progress only. Unless it landed elsewhere (`TransportReports.landed`: the seek failed, or ran
   into another file): then the place it landed at is a second `onRemoteMove`, since a mere tick
   from the place a move left is dropped as one sent before the move (`staleSinceSeek`). An item
-  that failed meanwhile keeps the place told. As the move can be told while a `seekTo` or
+  that failed meanwhile keeps the place told, until the queue goes on past it
+  (`dropSeekOnFailedItem`: AVQueuePlayer leaves a failed item by itself, and a seek still held
+  would keep the next file's change and progress from JS for good). As the move can be told while a `seekTo` or
   `skipToTrack` of the app's own is still out (it replaced it), on iOS that call's place is not
   taken as it resolves (`ownMove`). A JS `seekTo(position, fileIndex)` carries the file the scrubber
   showed. iOS rebuilds if the player has moved to another file. Android maps that file and

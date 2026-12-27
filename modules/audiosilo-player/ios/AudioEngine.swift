@@ -495,7 +495,8 @@ final class AudioEngine: NSObject {
           return
         }
         // A remote seek on an item that failed meanwhile lands nowhere: the place told stands (a
-        // Retry loads there), as for a rebuild whose stream never readies.
+        // Retry loads there), as for a rebuild whose stream never readies, until the queue
+        // leaves the item (`dropSeekOnFailedItem`).
         if remote, self.player.currentItem?.status == .failed { return }
         self.seekOut = nil
         let at = ClipTarget(fileIndex: self.currentIndex, position: self.currentPosition())
@@ -504,6 +505,16 @@ final class AudioEngine: NSObject {
         self.updateNowPlayingInfo()
       }
     }
+  }
+
+  /// The queue has left the item of a remote seek still out. If that item failed, nothing will
+  /// land there: the seek holds back no file change or progress of the item played after it, and
+  /// a completion still to come tells nothing.
+  private func dropSeekOnFailedItem() {
+    guard let target = remoteSeekTarget,
+          queued.first(where: { $0.index == target.fileIndex })?.item.status == .failed else { return }
+    seekGeneration += 1
+    seekOut = nil
   }
 
   /// The skip forward / back commands: always a remote move, one even into another file
@@ -682,6 +693,7 @@ final class AudioEngine: NSObject {
       send("onState", ["state": "ended"])
       return
     }
+    dropSeekOnFailedItem()
     let told = remoteSeekTarget
     seekOut = nil
     currentIndex = last.index
@@ -739,6 +751,7 @@ final class AudioEngine: NSObject {
           if match.index != self.currentIndex {
             // A natural file advance: never a remote move.
             self.currentIndex = match.index
+            self.dropSeekOnFailedItem()
             self.updateNowPlayingInfo()
             if self.remoteSeekTarget == nil { self.sendTrackChange() }
           }
