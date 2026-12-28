@@ -6,6 +6,7 @@ import type { PortraitStyle } from '@/api/types';
 import { getItemStrict, persistedDocument, setItem, setItemStrict } from '@/lib/storage';
 import { isRecord } from '@/lib/storage-keys';
 import { onStoredChange, type TabChannelEnv } from '@/lib/tab-channel';
+import { webLocalStorage } from '@/lib/tab-lock';
 import { DEFAULT_VIRTUAL_CHAPTER_INTERVAL } from '@/playback/book-queue';
 
 /** When the player may auto-download a book to the device: never, only on an
@@ -317,27 +318,37 @@ const AUTO_DOWNLOAD_MODES: readonly AutoDownloadMode[] = ['never', 'wifi', 'alwa
  * Web: take `autoDownloadNext` and `keepEpisodes` as another tab stored them. The tabs share
  * their downloads: Never in one must stop the others (fe#719), and two keeping different numbers
  * of episodes would undo each other. A document that doesn't name `keepEpisodes` (a tab still on
- * an older build) changes nothing. Returns the unsubscribe; the other settings are each tab's
- * until it loads.
+ * an older build) changes nothing. What is stored as it starts is taken too: this tab read its
+ * settings before its services loaded, and a choice made elsewhere in between would be undone
+ * everywhere by its next save. Returns the unsubscribe; the other settings are each tab's until
+ * it loads.
  */
 export function followDownloadSettings(env?: TabChannelEnv): () => void {
-  return onStoredChange(
-    SETTINGS_KEY,
-    (raw) => {
-      let doc: unknown;
-      try {
-        doc = raw ? JSON.parse(raw) : null;
-      } catch {
-        return;
-      }
-      if (!isRecord(doc) || !('keepEpisodes' in doc)) return;
-      const keepEpisodes = toKeepEpisodes(doc.keepEpisodes);
-      const now = useSettings.getState();
-      const autoDownloadNext =
-        AUTO_DOWNLOAD_MODES.find((m) => m === doc.autoDownloadNext) ?? now.autoDownloadNext;
-      if (keepEpisodes !== now.keepEpisodes || autoDownloadNext !== now.autoDownloadNext)
-        useSettings.setState({ keepEpisodes, autoDownloadNext });
-    },
-    env,
-  );
+  const take = (raw: string | null) => {
+    let doc: unknown;
+    try {
+      doc = raw ? JSON.parse(raw) : null;
+    } catch {
+      return;
+    }
+    if (!isRecord(doc) || !('keepEpisodes' in doc)) return;
+    const keepEpisodes = toKeepEpisodes(doc.keepEpisodes);
+    const now = useSettings.getState();
+    const autoDownloadNext =
+      AUTO_DOWNLOAD_MODES.find((m) => m === doc.autoDownloadNext) ?? now.autoDownloadNext;
+    if (keepEpisodes !== now.keepEpisodes || autoDownloadNext !== now.autoDownloadNext)
+      useSettings.setState({ keepEpisodes, autoDownloadNext });
+  };
+  const stop = onStoredChange(SETTINGS_KEY, take, env);
+  take(storedNow());
+  return stop;
+}
+
+/** The settings as the tabs share them now; null off the web, or where they can't be read. */
+function storedNow(): string | null {
+  try {
+    return webLocalStorage()?.getItem(SETTINGS_KEY) ?? null;
+  } catch {
+    return null;
+  }
 }

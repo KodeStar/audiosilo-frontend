@@ -286,6 +286,30 @@ describe('settings store', () => {
     expect(await save({ keepEpisodes: 3 })).toBe(0);
   });
 
+  // Its services load after the first paint: a choice made elsewhere since it read its settings
+  // was never heard, and its next save undid it in every tab.
+  it('takes what another tab chose before this one was listening', async () => {
+    load('web');
+    const stored = JSON.stringify({ keepEpisodes: 1, autoDownloadNext: 'never', skipForward: 45 });
+    const real = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: { getItem: (key: string) => (key === KEY ? stored : null) },
+    });
+    try {
+      useSettings.setState({ keepEpisodes: 3, autoDownloadNext: 'wifi' });
+      followDownloadSettings(fakeBrowser().tab())();
+      expect(useSettings.getState()).toMatchObject({
+        keepEpisodes: 1,
+        autoDownloadNext: 'never',
+        skipForward: 30,
+      });
+    } finally {
+      if (real) Object.defineProperty(globalThis, 'localStorage', real);
+      else delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
+  });
+
   it('persists and round-trips Smart Speed and Voice Boost', async () => {
     await useSettings.getState().hydrate();
     useSettings.getState().setSmartSpeed(true);

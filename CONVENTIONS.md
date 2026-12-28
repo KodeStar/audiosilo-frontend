@@ -6924,7 +6924,8 @@ are asked, at most 10,000 rows.
     again after them (`withPlacesNow`); a server that can't give them keeps everything.
   - **Tabs of the web player share the downloads**, so they must not undo each other: the number and
     `autoDownloadNext` are followed across tabs (`followDownloadSettings`, a root service; the two
-    settings that are; fe#719: Never in one tab is Never in all), one tab plans at a time
+    settings that are; fe#719: Never in one tab is Never in all; it takes what is stored as it
+    starts, as a tab loads its settings before its services), one tab plans at a time
     (`inOneTab`), a kept episode newer than this tab's list has the list read again (`keepsLater`),
     and listening still to be sent (`pending`, a span another tab has open) counts as a place.
   - Per connection: another server's episodes, one that could not be read, and another person's
