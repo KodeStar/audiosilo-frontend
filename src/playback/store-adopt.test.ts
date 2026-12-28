@@ -3547,6 +3547,8 @@ describe("a report of another book than the store's", () => {
     jest.advanceTimersByTime(6_000);
     await flushMicrotasks();
     expect(engineOtherBookPlays()).toBe(true);
+    const told = jest.fn();
+    const off = onOtherBookReported(told);
     let superseded = false;
     const starting = usePlayer
       .getState()
@@ -3565,8 +3567,12 @@ describe("a report of another book than the store's", () => {
     // S pauses (the car) while Y's place is looked up, then that start is called off.
     pushSnapshot(snap('paused', 0, 9));
     superseded = true;
+    expect(told).not.toHaveBeenCalled();
     answer({ kind: 'empty' });
     await starting;
+    // The start kept every adoption off S, which says nothing more: the car sync asks again now.
+    expect(told.mock.calls).toEqual([['moved']]);
+    off();
     expect(mockSvc.load).not.toHaveBeenCalled();
     expect(usePlayer.getState().nowPlaying?.path).toBe('B');
     expect(engineOtherBookPlays()).toBe(false);

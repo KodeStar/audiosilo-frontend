@@ -44,7 +44,7 @@ import {
   kidsShelfMode,
 } from '@/components/kids/kids-model';
 import { progressAt } from '@/components/home/home-model';
-import { startBookInPlace, startsSettled } from '@/components/player/start-book';
+import { startBookInPlace } from '@/components/player/start-book';
 import { queueConnectionId } from '@/components/upnext/up-next-model';
 import { statusSignature } from '@/downloads/downloads-view';
 import { downloadedEntryOf, useDownloads } from '@/downloads/store';
@@ -1208,10 +1208,6 @@ export async function handleCarPlayRequest(id: string): Promise<void> {
   } finally {
     stopWatching();
   }
-  // Gave way to a play native made in its place (fe#350): the engine may hold a book the store
-  // does not (this start's own reads kept every check off it), so it is read now. The loaded book
-  // playing on is the store's own, which this start never let go of.
-  if (started && superseded()) checkServiceChange();
 }
 
 /**
@@ -1219,12 +1215,13 @@ export async function handleCarPlayRequest(id: string): Promise<void> {
  * queue. A press on that book, so a start still being looked up ends (`latest-press.ts`): with
  * the book playing already, nothing else says so. Not while a load holds the store: the tap was on
  * the book that load replaces, and its book is past being called off. The service's book can be
- * one the store has not adopted: it is read once no start keeps the check off it.
+ * one the store has not adopted: it is read, and again as the start that keeps it off ends (the
+ * store tells of it, `onOtherBookReported`).
  */
 function onLoadedPlayed(): void {
   if (usePlayer.getState().loadingBook) return;
   playPressed();
-  void startsSettled().then(checkServiceChange);
+  checkServiceChange();
 }
 
 // --- Bookmarks ------------------------------------------------------------------------------
@@ -1479,9 +1476,8 @@ function checkLoadedBook(): Promise<void> {
         request(true);
         return;
       }
-      const named = !!player.nowPlaying && contentKeyOf(player.nowPlaying) === contentKeyOf(loaded);
       // The store's own book: nothing to adopt.
-      if (named) return;
+      if (player.nowPlaying && contentKeyOf(player.nowPlaying) === contentKeyOf(loaded)) return;
       // Read again once the book's source is read (the engine plays on meanwhile).
       if (await player.adoptLoaded(loaded, () => carNative.getLoadedBook())) {
         request(true);
