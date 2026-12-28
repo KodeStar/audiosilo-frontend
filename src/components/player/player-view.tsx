@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ScrollView, useWindowDimensions, View } from 'react-native';
+import { ScrollView, useWindowDimensions, View, type ViewInstance } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -14,7 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useBook } from '@/api/hooks';
 import { BookCover } from '@/components/library/book-cover';
 import { CoverWash } from '@/components/library/cover-wash';
-import { setPlayerHeader } from '@/components/shell/shell-metrics';
+import { setPlayerHeader, setPlayerTransport } from '@/components/shell/shell-metrics';
 import { AnimatedPressable } from '@/components/ui/animated-pressable';
 import { Icon } from '@/components/ui/icon';
 import { Spinner } from '@/components/ui/spinner';
@@ -41,7 +41,12 @@ import {
   PlayerHeader,
   PlayerStatusLine,
 } from './player-parts';
-import { PageScrollContext, usePageScrollSource } from './page-scroll';
+import {
+  type PageScroll,
+  PageScrollContext,
+  useOffsetInPage,
+  usePageScrollSource,
+} from './page-scroll';
 import { PlayerSheetHost } from './player-sheet-host';
 import { usePlayerSheets } from './player-sheets';
 import {
@@ -55,7 +60,7 @@ import {
 } from './player-view-model';
 import { PlayerSeekBar } from './seek-bar';
 import { trackLabel } from './transport';
-import { controlScale, TransportControls } from './transport-controls';
+import { controlScale, TransportControls, type TransportSize } from './transport-controls';
 import { useUndoVisible } from './undo-chip';
 import { usePlayingPins } from './use-playing-pins';
 
@@ -151,6 +156,51 @@ function PlayerTitles({ phone, onChapters }: { phone: boolean; onChapters: () =>
 }
 
 /**
+ * The transport row, which says where in the player's page it is while `follow` is on (a phone
+ * under large text): the toasts go to the side of it with more room (`toastTopOffset`).
+ */
+function PlayerTransport({
+  page,
+  follow,
+  size,
+  room,
+}: {
+  page: PageScroll;
+  follow: boolean;
+  size: TransportSize;
+  room: number;
+}) {
+  const self = useRef<ViewInstance>(null);
+  const [height, setHeight] = useState(0);
+  const { top, measure } = useOffsetInPage(page, self);
+  useEffect(() => {
+    if (!follow || top === null || height === 0) return;
+    const publish = () => {
+      const y = top - page.get().y;
+      setPlayerTransport({ top: y, bottom: y + height });
+    };
+    publish();
+    const stop = page.subscribe(publish);
+    return () => {
+      stop();
+      setPlayerTransport(undefined);
+    };
+  }, [follow, page, top, height]);
+  return (
+    <View
+      ref={self}
+      testID="player-transport"
+      onLayout={(e) => {
+        setHeight(e.nativeEvent.layout.height);
+        measure();
+      }}
+    >
+      <TransportControls size={size} room={room} className="py-1" />
+    </View>
+  );
+}
+
+/**
  * The full player (STYLEGUIDE section 8, "Full player"), the root modal's view of the
  * PLAYING book: its cover washed into the background, the cover breathing (94% when
  * paused), the chapter title (tap for the chapters), the status line (or the Undo chip
@@ -166,6 +216,7 @@ export function PlayerView({ onClose }: { onClose: () => void }) {
   const { width: windowWidth, height } = useWindowDimensions();
   const [width, setWidth] = useState(0);
   const fontScale = useFontScale();
+  const largeText = useLargeText();
   const layout = playerLayout(width, useLayout());
   const phone = layout === 'phone';
   const desktop = layout === 'desktop';
@@ -290,7 +341,12 @@ export function PlayerView({ onClose }: { onClose: () => void }) {
           />
           <PlayerBookTimeline pins={pins} onTip={setTimelineTip} />
         </View>
-        <TransportControls size={transportSize} room={room} className="py-1" />
+        <PlayerTransport
+          page={pageScroll}
+          follow={phone && largeText}
+          size={transportSize}
+          room={room}
+        />
         <PlayerErrorLine />
         <PlayerActions wide={!phone} upNext={!desktop} />
         {phone ? <CompanionChips /> : null}
@@ -334,8 +390,8 @@ export function PlayerView({ onClose }: { onClose: () => void }) {
         <ScrollView
           testID="player-page"
           {...behind}
-          // The tablet's long inline Chapters list follows the page's scroll (`PageRows`). Fed
-          // on a phone too, so a page turned into a tablet's knows where it is.
+          // The tablet's long inline Chapters list follows the page's scroll (`PageRows`), and
+          // on a phone under large text the toasts do (`PlayerTransport`).
           {...pageScrollProps}
           className="flex-1"
           contentContainerClassName={

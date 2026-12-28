@@ -4,7 +4,7 @@ import { usePlayerSheets } from '@/components/player/player-sheets';
 import { dismissToast, toast } from '@/components/ui/toast';
 import { setFontScale } from '@/testing/font-scale';
 
-import { setPlayerHeader, useShellMetrics } from './shell-metrics';
+import { setPlayerHeader, setPlayerTransport, useShellMetrics } from './shell-metrics';
 import { ShellToastHost } from './shell-toast-host';
 
 let mockSegments: string[] = [];
@@ -18,6 +18,7 @@ jest.mock('@/playback/store', () => ({ usePlayer: () => true }));
 
 let id = 0;
 beforeEach(() => useShellMetrics.setState({ edges: { bar: 83 }, playerHeader: undefined }));
+beforeEach(() => setPlayerTransport(undefined));
 afterEach(async () => {
   await act(async () => {
     dismissToast(id);
@@ -31,6 +32,11 @@ const HOME = ['(app)', '(home)'];
 
 /** Where the toasts sit on the route `segments`, the player's header ending at 118. */
 async function placeOf(segments: string[], fontScale: number) {
+  await showToast(segments, fontScale);
+  return place();
+}
+
+async function showToast(segments: string[], fontScale: number) {
   mockSegments = segments;
   await setFontScale(fontScale);
   setPlayerHeader(118);
@@ -38,6 +44,9 @@ async function placeOf(segments: string[], fontScale: number) {
   await act(async () => {
     id = toast({ title: 'Bookmark added' });
   });
+}
+
+function place() {
   const { top, bottom } = screen.getByLabelText('Notifications').props.style;
   return { top, bottom };
 }
@@ -46,6 +55,15 @@ async function placeOf(segments: string[], fontScale: number) {
 // player covered the play button.
 it('puts a toast below the player header under large text', async () => {
   expect(await placeOf(PLAYER, 2)).toEqual({ top: 130, bottom: undefined });
+});
+
+// fe#740: scrolling brings the play button up under the header, where the toast was.
+it('moves to the bottom once there is more room under the play button', async () => {
+  setPlayerTransport({ top: 900, bottom: 980 }); // The test window is 1334 high.
+  await showToast(PLAYER, 2);
+  expect(place()).toEqual({ top: 130, bottom: undefined });
+  await act(async () => setPlayerTransport({ top: 40, bottom: 120 }));
+  expect(place()).toEqual({ top: undefined, bottom: 50 });
 });
 
 // Below the header it covered the sheet's title row, its Close included.

@@ -1,3 +1,5 @@
+import type { TransportPlace } from './shell-metrics';
+
 /** The space kept between a toast and the chrome under it. */
 const GAP = 12;
 /** Only before the bottom chrome's first layout: about a tab bar above the home indicator. */
@@ -22,15 +24,25 @@ export type ToastChrome = {
  * the full player on a phone under large text (fe#724). The player's controls and the toast both
  * grow with the text there, so one at the bottom covered the play button; below the player's
  * header (`playerHeader`, its bottom edge while the player is on top with no sheet open) it
- * covers only the cover and the titles.
+ * covers only the cover and the titles. Until the page is scrolled: that brings the transport
+ * row up under the header, so the toast goes to whichever side of the row has more room
+ * (fe#740).
  */
 export function toastTopOffset(c: {
   phone: boolean;
   largeText: boolean;
   playerHeader?: number;
+  /** Where the transport row is now, from the header's bottom edge; undefined until measured. */
+  transport?: TransportPlace;
+  /** The lowest a toast at the bottom reaches, from the window's top. */
+  floor: number;
 }): number | undefined {
   if (!c.phone || !c.largeText || c.playerHeader === undefined) return undefined;
-  return c.playerHeader + GAP;
+  const top = c.playerHeader + GAP;
+  if (!c.transport) return top;
+  const above = c.transport.top - GAP;
+  const below = c.floor - (c.playerHeader + c.transport.bottom);
+  return below > above ? undefined : top;
 }
 
 /**

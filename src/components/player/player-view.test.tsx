@@ -97,6 +97,7 @@ jest.mock('@/components/library/book-cover', () => ({ BookCover: () => null }));
 jest.mock('@/components/library/cover-wash', () => ({ CoverWash: () => null }));
 
 /* eslint-disable import/first */
+import { setFontScale } from '@/testing/font-scale';
 import { playerStoreMock } from '@/testing/player-store-mock';
 import { hasStop } from '@/testing/touch-target';
 
@@ -274,6 +275,43 @@ describe('PlayerView', () => {
     expect(useShellMetrics.getState().playerHeader).toBe(118);
     await screen.unmount();
     expect(useShellMetrics.getState().playerHeader).toBeUndefined();
+  });
+
+  // fe#740: scrolled, the page brings the play button up to where the toasts were.
+  it('says where its transport row is, scrolled or not, under large text on a phone', async () => {
+    mockLayout = 'phone';
+    // The page's content starts at 118 in the window and the row 400 below that.
+    const { default: nativeMethods } = jest.requireActual<{
+      default: { measureInWindow: jest.Mock };
+    }>('@react-native/jest-preset/jest/MockNativeMethods');
+    nativeMethods.measureInWindow.mockImplementation(function (
+      this: { props: { testID?: string } },
+      done: (x: number, y: number) => void,
+    ) {
+      done(0, this.props.testID === 'player-transport' ? 518 : 118);
+    });
+    const place = () => useShellMetrics.getState().playerTransport;
+    try {
+      await setFontScale(2);
+      await mount(<PlayerView onClose={jest.fn()} />);
+      await fireEvent(screen.getByTestId('player-transport'), 'layout', {
+        nativeEvent: { layout: { width: 320, height: 88, x: 0, y: 0 } },
+      });
+      expect(place()).toEqual({ top: 400, bottom: 488 });
+      await fireEvent.scroll(screen.getByTestId('player-page'), {
+        nativeEvent: { contentOffset: { x: 0, y: 358 } },
+      });
+      expect(place()).toEqual({ top: 42, bottom: 130 });
+      await setFontScale(1);
+      expect(place()).toBeUndefined();
+      await setFontScale(2);
+      expect(place()).toEqual({ top: 42, bottom: 130 });
+      await screen.unmount();
+      expect(place()).toBeUndefined();
+    } finally {
+      nativeMethods.measureInWindow.mockReset();
+      await setFontScale(1);
+    }
   });
 
   it('opens the chapters from the title as a sheet on a phone', async () => {
