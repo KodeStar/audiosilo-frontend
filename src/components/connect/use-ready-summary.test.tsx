@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { renderHook, waitFor } from '@testing-library/react-native';
+import { act, renderHook, waitFor } from '@testing-library/react-native';
 import type { ReactNode } from 'react';
 
 const mockClient = {
@@ -24,7 +24,10 @@ jest.mock('@/playback/store', () => ({
 }));
 
 /* eslint-disable import/first */
+import { useReachability } from '@/api/reachability';
+import { notePartChapters } from '@/downloads/kept-offline';
 import { contentKey } from '@/lib/content-key';
+import { FIGURES_WAIT_MS } from '@/lib/use-delayed';
 import { useSession } from '@/stores/session';
 
 import { useReadySummary } from './use-ready-summary';
@@ -50,6 +53,7 @@ async function mount(
 
 beforeEach(() => {
   jest.resetAllMocks();
+  useReachability.setState({ online: {} });
   mockLoaded = null;
   mockClient.libraries.mockResolvedValue([
     { id: 1, name: 'Fiction' },
@@ -143,6 +147,49 @@ it('says the percent once, on the timeline its chapters give', async () => {
   expect(result.current.place).toBeNull();
   answer({ duration: 1010, files: [], chapters: [] });
   await waitFor(() => expect(result.current.place?.percent).toBe(54));
+});
+
+// fe#734: the screen never named the place on a server slow to send its chapters.
+it('names the place from the save when its chapters take long', async () => {
+  mockClient.serverInfo.mockResolvedValue(caps(true));
+  mockClient.allProgress.mockResolvedValue([
+    {
+      library_id: 1,
+      path: 'kings',
+      position: 550,
+      duration: 1000,
+      finished: false,
+      updated_at: '2026-10-01T00:00:00Z',
+    },
+  ]);
+  mockClient.item.mockResolvedValue({ title: 'The Way of Kings', duration: 1000 });
+  mockClient.chapters.mockReturnValue(new Promise(() => undefined));
+  const asked = Date.now();
+  const result = await mount();
+  await waitFor(() => expect(result.current.place?.percent).toBe(55), { timeout: 4000 });
+  expect(Date.now() - asked).toBeGreaterThanOrEqual(FIGURES_WAIT_MS);
+});
+
+it("counts a book on its download's part only while its server is away, as the lists do", async () => {
+  mockClient.serverInfo.mockResolvedValue(caps(true));
+  mockClient.allProgress.mockResolvedValue([
+    {
+      library_id: 1,
+      path: 'kings',
+      position: 550,
+      duration: 1000,
+      finished: false,
+      updated_at: '2026-10-01T00:00:00Z',
+    },
+  ]);
+  mockClient.item.mockResolvedValue({ title: 'The Way of Kings', duration: 1000 });
+  const part = { duration: 660, files: [], chapters: [] };
+  notePartChapters(part);
+  mockClient.chapters.mockResolvedValue(part);
+  const result = await mount();
+  await waitFor(() => expect(result.current.place?.percent).toBe(55));
+  await act(async () => useReachability.setState({ online: { c1: false } }));
+  expect(result.current.place?.percent).toBe(83);
 });
 
 it("names the loaded book's chapter and percent from the same place, the player's", async () => {

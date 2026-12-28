@@ -1,6 +1,7 @@
 import type { Href } from 'expo-router';
 
 import type { LibrariesOfServer, SourcedProgress } from '@/api/hooks';
+import { outOfReach } from '@/api/reachability';
 import type { Book, BookMetaSeriesWork, Library, NextBook } from '@/api/types';
 import { lengthBucket, libraryBooksHref } from '@/components/library/books/books-view';
 import { contentKeyOf } from '@/lib/content-key';
@@ -113,7 +114,7 @@ export function playableHere(
     downloaded: (at: BookAt) => boolean;
   },
 ): boolean {
-  return (deviceOnline && online[at.connectionId] !== false) || downloaded(at);
+  return !outOfReach(at.connectionId, online, deviceOnline) || downloaded(at);
 }
 
 export type GreetingPart = 'morning' | 'afternoon' | 'evening';

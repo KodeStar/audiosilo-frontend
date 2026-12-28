@@ -5,11 +5,12 @@ import { resolveClient, sessionReady } from '@/api/connection-clients';
 import { liveClient } from '@/api/live-client';
 import { onProxyRefusalsOver } from '@/api/proxy-refusal';
 import { noteRateLimit, onRateLimitOver, rateLimited } from '@/api/rate-limit';
-import { cachedCapability, qk } from '@/api/hooks';
+import { cachedCapability, cachedServerVersion, qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
 import { isReachable, noteFailure, noteSuccess, recheckReachability } from '@/api/reachability';
 import { keepServerAnswer, keepServerFlag } from '@/api/server-snapshots';
 import type {
+  ChaptersResponse,
   ListeningEvent,
   ListeningFinishEvent,
   ListeningStart,
@@ -18,11 +19,12 @@ import type {
   ListeningSyncResult,
   Progress,
 } from '@/api/types';
-import { downloadBookLength } from '@/downloads/kept-offline';
+import { downloadBookLength, isPartChapters } from '@/downloads/kept-offline';
 import { resolveConnectionId, sameConnection } from '@/lib/connection-id';
 import { contentKey } from '@/lib/content-key';
 import { randomUUID } from '@/lib/random';
 import { getItem, getItemStrict, setItem, setItemStrict } from '@/lib/storage';
+import { versionAtLeast } from '@/lib/server-version';
 import { onStoredChange } from '@/lib/tab-channel';
 import { hasWebLocks, holdWebLock, queryWebLocks, sharedWebLock, tabLock } from '@/lib/tab-lock';
 import {
@@ -98,16 +100,25 @@ export type { OpenSpan, SpanEnd } from './open-span-doc';
  *   server may hold the finish.
  * - `maybeReached`: a request carried it while its server looked reachable and got no
  *   answer, so the server may hold it (`carried`).
+ *
+ * A listen sent again after a `duration_mismatch` carries what it is sent again for (`by`), so
+ * one refused once more is not sent for the same again (`resendMismatched`).
  */
 export type OutboxEntry = {
   connectionId: string;
   event: ListeningEvent;
   out?: Record<string, number>;
   maybeReached?: true;
+  by?: RefusedBy;
 };
 
-/** An event its server rejected, kept to show (the account's couldn't-sync list). */
-export type CouldNotSync = { event: ListeningEvent; reason: string; at: string };
+/** What a `duration_mismatch` was judged by, as far as this device knew: its server's version,
+ * and the book's length there (seconds). */
+type RefusedBy = { version?: string; length?: number };
+
+/** An event its server rejected, kept to show (the account's couldn't-sync list). `by`: with a
+ * `duration_mismatch`, since v2.8.0. */
+export type CouldNotSync = { event: ListeningEvent; reason: string; at: string; by?: RefusedBy };
 
 /** What the account card shows of one connection's sync, and its server's clock: how far
  * ahead of this device's it was at the last sync answer (ms, `clockSkewMs`). */
@@ -980,10 +991,7 @@ export async function syncStateOf(
   return { ...(s.lastSyncAt ? { lastSyncAt: s.lastSyncAt } : {}), failed };
 }
 
-async function moveToFailed(
-  connectionId: string,
-  items: { event: ListeningEvent; reason: string }[],
-) {
+async function moveToFailed(connectionId: string, items: Omit<CouldNotSync, 'at'>[]) {
   if (items.length === 0) return;
   const at = new Date().toISOString();
   await updateState(connectionId, (s) => {
@@ -1477,47 +1485,96 @@ export function flushOutbox(
   return run;
 }
 
+/** The first server that lets a book of many files be off by more than 10 s (server#776: another
+ * ffmpeg measures an MP3 a little shorter). */
+const LENGTH_SLACK_SINCE = '2.8.0';
+
+/** The book's chapters as the cache holds them now: its length on the server and when that was
+ * read (ms). Not a download's own part of it. */
+function lengthRead(connectionId: string, { library_id, path }: ListeningEvent) {
+  const query = queryClient.getQueryState<ChaptersResponse>(
+    qk.chapters(connectionId, library_id, path),
+  );
+  const chapters = query?.data;
+  return query && chapters && !isPartChapters(chapters)
+    ? { length: chapters.duration, readAt: query.dataUpdatedAt }
+    : null;
+}
+
+/** What the server judges `event`'s length by now, as far as this device knows. */
+function judgedBy(connectionId: string, event: ListeningEvent): RefusedBy {
+  const version = cachedServerVersion(connectionId);
+  const length = lengthRead(connectionId, event)?.length;
+  return { ...(version !== undefined && { version }), ...(length !== undefined && { length }) };
+}
+
+/** Whether the server may take now, as it is, a listen it refused for its length: it was updated
+ * since to one that allows more, or the book's chapters were read again since and give another
+ * length. A server with no release version (a development build) counts as new enough. */
+function mayBeTakenNow(connectionId: string, { event, at, by }: CouldNotSync): boolean {
+  const version = cachedServerVersion(connectionId);
+  if (
+    version !== undefined &&
+    version !== by?.version &&
+    versionAtLeast(version, LENGTH_SLACK_SINCE) !== false
+  )
+    return true;
+  const read = lengthRead(connectionId, event);
+  return !!read && read.readAt > Date.parse(at) && read.length !== by?.length;
+}
+
 /**
- * Listens refused `duration_mismatch` because they were played over a download that ends
- * before its book does (D3): before 8d such a queue sent the downloaded part's length, more
- * than 10 s off the server's book, so the listening never reached it. Each goes back into the
- * outbox at the book's length on its server (`downloadBookLength`), or with no length when
- * that is not known (the server then checks none, as a partial queue's span now sends), and
- * leaves the couldn't-sync list. Only a listen whose length would change: one refused again
- * at that length (another edition indeed) stays on the list.
+ * Send again what was refused `duration_mismatch` and may be taken now; each leaves the
+ * couldn't-sync list for the outbox:
+ * - a listen played over a download that ends before its book does (D3), at the book's length on
+ *   its server (`downloadBookLength`), or with no length when that is not known (the server
+ *   then checks none, as a partial queue's span now sends). Before 8d such a queue sent the
+ *   downloaded part's length, more than 10 s off the server's book. Only when that changes its
+ *   length;
+ * - any other as it is, once for each server version and each length of the book it was not
+ *   refused by yet (`mayBeTakenNow`, fe#737). Never at a length read since: a download of
+ *   another edition would then pass for this one, its places wrong.
+ *
+ * One refused again goes back on the list with what it was sent again for (`by`), so it stays
+ * there until something else changes.
  */
 export async function resendMismatched(): Promise<void> {
+  const generations = captureConnectionGenerations();
   const state = await readState();
   const now = Date.now();
   for (const [connectionId, s] of Object.entries(state)) {
-    const again: ListeningSpanEvent[] = [];
+    const again: OutboxEntry[] = [];
+    // When each was refused (`at`), by its event's id: one refused again meanwhile stays.
+    const taken = new Map<string, string>();
     for (const f of s.failed ?? []) {
       if (!stillKept(f, now) || f.reason !== 'duration_mismatch' || f.event.kind !== 'listen')
         continue;
-      const length = await downloadBookLength(connectionId, f.event.library_id, f.event.path);
-      if (length === undefined) continue;
-      const { duration: _was, ...rest } = f.event;
-      const event: ListeningSpanEvent = length > 0 ? { ...rest, duration: length } : rest;
-      if (event.duration !== f.event.duration) again.push(event);
+      let event = f.event;
+      const length = await downloadBookLength(connectionId, event.library_id, event.path);
+      if (length !== undefined) {
+        const { duration: _was, ...rest } = event;
+        event = length > 0 ? { ...rest, duration: length } : rest;
+      }
+      if (event.duration === f.event.duration && !mayBeTakenNow(connectionId, f)) continue;
+      again.push({ connectionId, event, by: judgedBy(connectionId, event) });
+      taken.set(f.event.id, f.at);
     }
     if (again.length === 0) continue;
     // Queued before it leaves the list: a stop in between leaves it on both (sent again
-    // by id, a replay the server answers duplicate), never on neither.
-    await appendEvents(connectionId, again);
-    // The refused copy only: one refused again meanwhile (at the new length) stays.
-    const sent = new Map(again.map((e) => [e.id, e.duration]));
+    // by id, a replay the server answers duplicate), never on neither. So it stays on the list
+    // while only this tab's copy holds it (`writeOutbox`), and nothing is queued or written for
+    // a connection removed meanwhile.
+    const since = generations(connectionId);
+    await appendEntries(again, since);
+    if (!outboxRead || outboxUnsaved || connectionGeneration(connectionId) !== since) continue;
     await updateState(connectionId, (st) => ({
       ...st,
-      failed: (st.failed ?? []).filter(
-        (f) =>
-          !sent.has(f.event.id) ||
-          (f.event.kind === 'listen' && sent.get(f.event.id) === f.event.duration),
-      ),
+      failed: (st.failed ?? []).filter((f) => taken.get(f.event.id) !== f.at),
     }));
   }
 }
 
-/** Send every connection's outbox (a launch, the foreground). */
+/** Send every connection's outbox (a launch, the foreground, a server seen at another version). */
 export async function flushAllOutboxes(): Promise<void> {
   if (!sessionReady()) return;
   const recovered = recovery !== null;
@@ -1838,12 +1895,15 @@ async function applyAnswer(
 ) {
   const results = new Map((answer.results ?? []).map((r) => [r.id, r]));
   const done = new Set<string>();
-  const rejected: { event: ListeningEvent; reason: string }[] = [];
-  for (const { event } of sent) {
+  const rejected: Omit<CouldNotSync, 'at'>[] = [];
+  for (const { event, by } of sent) {
     const r = results.get(event.id);
     if (!r) continue; // no result for it: try again later
-    if (r.status === 'rejected') rejected.push({ event, reason: r.reason ?? 'invalid' });
-    else done.add(event.id);
+    if (r.status !== 'rejected') done.add(event.id);
+    else if (r.reason === 'duration_mismatch') {
+      // What it was sent again for stands over what another tab knows.
+      rejected.push({ event, reason: r.reason, by: { ...judgedBy(connectionId, event), ...by } });
+    } else rejected.push({ event, reason: r.reason ?? 'invalid' });
   }
   const removed = await removeEvents(done, true);
   await moveToFailed(connectionId, rejected);

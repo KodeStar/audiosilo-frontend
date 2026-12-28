@@ -57,6 +57,16 @@ export function anyOffline(online: Record<string, boolean>): boolean {
   return Object.values(online).some((v) => !v);
 }
 
+/** Whether a connection's server can't be reached now: this device has no network, or the
+ * server is marked down (`online`; one not known yet counts as up). */
+export function outOfReach(
+  cid: string,
+  online: Readonly<Record<string, boolean>>,
+  deviceOnline: boolean,
+): boolean {
+  return !deviceOnline || online[cid] === false;
+}
+
 export type ServerStatus = 'online' | 'offline' | 'reconnect';
 
 /** One connection's state as the chrome shows it: it needs signing in again (the
@@ -70,7 +80,7 @@ export function serverStatus(
   deviceOnline: boolean,
 ): ServerStatus {
   if (connection.needsReconnect) return 'reconnect';
-  return !deviceOnline || online[connection.id] === false ? 'offline' : 'online';
+  return outOfReach(connection.id, online, deviceOnline) ? 'offline' : 'online';
 }
 
 /** The first of `connections` whose server is not answering (for the chrome that names it):

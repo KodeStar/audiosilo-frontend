@@ -11,6 +11,7 @@ import type { CoverSize } from '@/api/types';
 import { resolveConnectionId } from '@/lib/connection-id';
 import { sharedStart } from '@/lib/shared-start';
 import { onForeground } from '@/lib/when-active';
+import { atShownPlace } from '@/playback/shown-place';
 import { useSleepTimer } from '@/playback/sleep-timer';
 import { type NowPlaying, selectCurrentChapter, usePlayer } from '@/playback/store';
 import { profileConnectionIds, useProfiles } from '@/stores/profiles';
@@ -221,7 +222,8 @@ export function runWidgetSync(deps: WidgetSyncDeps): () => void {
     if (!activity && (refused || !deps.isForeground())) return;
     const from = {
       np,
-      chapter: selectCurrentChapter(player)?.index ?? null,
+      // As `sleepActivityProps` names it.
+      chapter: selectCurrentChapter(atShownPlace(player))?.index ?? null,
       cover: coversFor(np).activity,
     };
     // A progress tick under a running timer: the same words, so the countdown decides.

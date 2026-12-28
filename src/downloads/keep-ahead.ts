@@ -191,7 +191,8 @@ const STATUS_BY_STATE: [SlotState[], KeepAheadStatus][] = [
   [['unavailable'], 'unavailable'],
 ];
 
-function planStatus(slots: readonly KeepAheadSlot[]): KeepAheadStatus {
+/** What a plan of these slots says it is doing. */
+export function planStatus(slots: readonly KeepAheadSlot[]): KeepAheadStatus {
   const found = STATUS_BY_STATE.find(([states]) => slots.some((s) => states.includes(s.state)));
   return found ? found[1] : 'declined';
 }

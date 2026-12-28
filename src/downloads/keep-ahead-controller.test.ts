@@ -27,6 +27,7 @@ jest.mock('@/downloads/engine', () => ({
 }));
 jest.mock('@/downloads/store', () => ({
   isDeclined: jest.fn(() => false),
+  onDeclined: jest.fn(() => () => {}),
   useDownloads: { getState: jest.fn(), subscribe: jest.fn(() => () => {}) },
 }));
 
@@ -38,7 +39,7 @@ import { noteSuccess, useReachability } from '@/api/reachability';
 import { engine } from '@/downloads/engine';
 import { runKeepAhead, startKeepAhead, useKeepAhead } from '@/downloads/keep-ahead-controller';
 import { SETTLE_MS } from '@/downloads/plan-runner';
-import { isDeclined, useDownloads } from '@/downloads/store';
+import { isDeclined, onDeclined, useDownloads } from '@/downloads/store';
 import { canAutoDownload, onNetworkChange } from '@/lib/network';
 import { resolveNextBook } from '@/playback/next-book';
 import { usePlayer } from '@/playback/store';
@@ -475,6 +476,56 @@ describe('startKeepAhead', () => {
       await drain();
       expect(useKeepAhead.getState()).toEqual({ status: 'off', slots: [] });
       expect(download).not.toHaveBeenCalled();
+    });
+
+    // fe#732: X on a "Waiting for Wi-Fi" row left it on the Downloads page.
+    it('drops a planned book at once when it is declined, also while its reads are held', async () => {
+      (canAutoDownload as jest.Mock).mockResolvedValue(false);
+      (onNetworkChange as jest.Mock).mock.calls.at(-1)?.[0]();
+      await drain();
+      expect(slots()).toEqual(['B2:waiting', 'B3:waiting']);
+      (queryClient as QueryClient).clear();
+      client.serverInfo.mockReturnValueOnce(new Promise(() => {}) as never);
+      await jest.advanceTimersByTimeAsync(SETTLE_MS);
+      await drain();
+      const cancelled = new Set<string>();
+      (isDeclined as jest.Mock).mockImplementation((_c, _l, path) => cancelled.has(path));
+      const decline = (path: string) => {
+        cancelled.add(path);
+        (onDeclined as jest.Mock).mock.calls.at(-1)?.[0]();
+      };
+      decline('B2');
+      expect(slots()).toEqual(['B2:declined', 'B3:waiting']);
+      expect(useKeepAhead.getState().status).toBe('waiting');
+      decline('B3');
+      expect(slots()).toEqual(['B2:declined', 'B3:declined']);
+      expect(useKeepAhead.getState().status).toBe('declined');
+      // A book that was not planned changes nothing.
+      const before = useKeepAhead.getState();
+      decline('Other');
+      expect(useKeepAhead.getState()).toBe(before);
+      // Back on Wi-Fi it is still declined.
+      (canAutoDownload as jest.Mock).mockResolvedValue(true);
+      (onNetworkChange as jest.Mock).mock.calls.at(-1)?.[0]();
+      await drain();
+      expect(slots()).toEqual(['B2:declined', 'B3:declined']);
+      expect(download).not.toHaveBeenCalled();
+    });
+
+    it('plans again once a book is declined, for the one it leaves room for', async () => {
+      (engine.storageEstimate as jest.Mock).mockResolvedValue({
+        scope: 'device',
+        capacity: 10 * GB,
+        free: GB + 150 * 1024 ** 2,
+      });
+      await jest.advanceTimersByTimeAsync(SETTLE_MS);
+      download.mockClear();
+      (isDeclined as jest.Mock).mockImplementation((_c, _l, path) => path === 'B2');
+      (onDeclined as jest.Mock).mock.calls.at(-1)?.[0]();
+      expect(download).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(SETTLE_MS);
+      await drain();
+      expect(queued()).toEqual(['B3:keep-ahead']);
     });
 
     it('says nothing of the books after another one than is loaded now', async () => {
