@@ -9,6 +9,8 @@ export type OutsidePresses = {
   /** Android: a controller other than the app paused. `onPauseAsked` tells of the app's own
    * pauses too, a moment late. */
   pause: () => void;
+  /** Play at the end of a partial download (`holdPlayAtEnd`), where the engine starts nothing. */
+  playAtEnd: () => void;
 };
 
 let heard: OutsidePresses | null = null;
@@ -21,4 +23,20 @@ export function hearOutsidePresses(presses: OutsidePresses): void {
 /** The engine was pressed. */
 export function tellOutsidePress(press: keyof OutsidePresses): void {
   heard?.[press]();
+}
+
+let hold: ((held: boolean) => void) | null = null;
+let held = false;
+
+/** The engine holds back a play pressed outside the app at its queue's end, and tells of it
+ * (`playAtEnd`), while the store says so. */
+export function answerPlayAtEnd(setHeld: (held: boolean) => void): void {
+  hold = setHeld;
+}
+
+/** Whether a play pressed at the engine's end is the store's to make (fe#729). */
+export function holdPlayAtEnd(now: boolean): void {
+  if (now === held) return;
+  held = now;
+  hold?.(now);
 }

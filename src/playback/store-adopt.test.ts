@@ -159,7 +159,7 @@ import { resetProfilesForTests, switchProfile, useProfiles } from '@/stores/prof
 import { useSettings } from '@/stores/settings';
 
 import { overtaken, pausedAfter, playPressed, startPressed } from './latest-press';
-import { tellOutsidePress } from './outside-presses';
+import { answerPlayAtEnd, holdPlayAtEnd, tellOutsidePress } from './outside-presses';
 import {
   engineOtherBook,
   engineOtherBookPlays,
@@ -1430,6 +1430,50 @@ describe('adoptLoaded', () => {
         expect(usePlayer.getState().snapshot.state).toBe('paused');
         stopTelling();
       });
+
+      // fe#729: Android's session replayed the last file, iOS's lock screen did nothing.
+      it.each(['android', 'ios'] as const)(
+        'a Play outside the app on %s streams on, the engine asked for nothing',
+        async (on) => {
+          const os = Platform.OS;
+          Platform.OS = on;
+          const stopTelling = onPartialDownloadEnd(jest.fn());
+          const held = jest.fn();
+          holdPlayAtEnd(false);
+          answerPlayAtEnd(held);
+          try {
+            await atPartialEnd();
+            expect(held.mock.calls).toEqual([[true]]);
+            const answers: ((c: ChaptersResponse) => void)[] = [];
+            mockFetchQuery.mockImplementation(
+              () => new Promise<ChaptersResponse>((resolve) => answers.push(resolve)),
+            );
+            (mockSvc.play as jest.Mock).mockClear();
+            tellOutsidePress('playAtEnd');
+            await flushMicrotasks();
+            expect(usePlayer.getState().snapshot.state).toBe('loading');
+            // Pressed again while it asks: iOS sends its one button, a play asks for the same.
+            tellOutsidePress('playAtEnd');
+            await flushMicrotasks();
+            expect(usePlayer.getState().snapshot.state).toBe(on === 'ios' ? 'paused' : 'loading');
+            if (on === 'ios') tellOutsidePress('playAtEnd');
+            await flushMicrotasks();
+            for (const answer of answers) answer(withB3);
+            await untilCalled(mockSvc.load as jest.Mock);
+            await flushMicrotasks();
+            expect((mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3))).toEqual([
+              [2, 0],
+            ]);
+            pushSnapshot(snap('playing', 2, 1));
+            expect(held).toHaveBeenLastCalledWith(false);
+          } finally {
+            Platform.OS = os;
+            answerPlayAtEnd(() => {});
+          }
+          stopTelling();
+          await usePlayer.getState().pause();
+        },
+      );
 
       // Android tells of the app's own pause a moment late: a Play pressed meanwhile stands.
       it.each(['android', 'ios'] as const)('a pause %s tells of late ends no Play', async (on) => {

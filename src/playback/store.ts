@@ -131,7 +131,7 @@ import {
   writeFinishedMirror,
   writeMirror,
 } from './progress-sync';
-import { hearOutsidePresses } from './outside-presses';
+import { hearOutsidePresses, holdPlayAtEnd } from './outside-presses';
 import { refreshLocalPlaces } from './use-local-places';
 import { listenerSettings } from './listener-settings';
 import {
@@ -4873,6 +4873,7 @@ async function createService(): Promise<PlaybackService> {
     // is a pause there with a notice, never the book's end: no credits, no finish.
     const partialEnd = state === 'ended' && endsPartial(usePlayer.getState().nowPlaying);
     atPartialEnd = partialEnd;
+    holdPlayAtEnd(partialEnd);
     if (partialEnd) state = 'paused';
     // A start pressed off while its load is on its way (`pressDuringStart`): until it lands the
     // engine still holds the book that load replaces (a Cast receiver plays it on, its queue's
@@ -5354,6 +5355,15 @@ async function createService(): Promise<PlaybackService> {
     pause: () => {
       if (svc.isCasting?.() || (!playingOn && !pressableStart())) return;
       quietly(usePlayer.getState().pause());
+    },
+    // Play at the end of a partial download, which the engine would answer with its last file
+    // again (Android) or not at all (iOS): streamed on, as from the app (fe#729). iOS tells of its
+    // one play/pause button, so a second press while the server is asked ends the play-on.
+    playAtEnd: () => {
+      const { nowPlaying, snapshot, toggle } = usePlayer.getState();
+      if (!nowPlaying || svc.isCasting?.()) return;
+      const asked = snapshot.state === 'loading' || snapshot.state === 'playing';
+      if (Platform.OS === 'ios' || !asked) quietly(toggle());
     },
   });
   // Native: the OS changed the speed and the engine already runs at it. Only a speed
@@ -7226,7 +7236,8 @@ async function playOnPastPart(evenMarkedDown: boolean, askedAt = playAskedAt): P
  * ended engine has nothing left to play. */
 const standsAtPartialEnd = () => atPartialEnd && endsPartial(usePlayer.getState().nowPlaying);
 
-/** A Play pressed there (`standsAtPartialEnd`), in the app or on the web's media controls. No
+/** A Play pressed there (`standsAtPartialEnd`), in the app, on the web's media controls or on the
+ * phone's lock screen or headset (`holdPlayAtEnd`). No
  * attempt is begun: the ended engine reports no `playing`, and the stall watchdog would call it
  * an error. Online again since the queue was built offline, the book plays on, streaming the
  * rest; else the listener is told again. */

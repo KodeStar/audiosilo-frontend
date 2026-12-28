@@ -31,6 +31,10 @@ declare class AudiosiloPlayerModule extends NativeModule<AudiosiloPlayerModuleEv
   ): Promise<void>;
   play(): Promise<void>;
   pause(): Promise<void>;
+  /** JS plays on from the end of the loaded queue itself (a partial download, whose rest its
+   * server holds): a play pressed there outside the app is told (`onPlayAtEnd`) and the engine
+   * starts nothing. Absent on older binaries. */
+  holdPlayAtEnd?(held: boolean): Promise<void>;
   /** Older binaries accept only the position. */
   readonly supportsIndexedSeek?: boolean;
   /** Seek in the specified file, or the last published file for an older caller. */

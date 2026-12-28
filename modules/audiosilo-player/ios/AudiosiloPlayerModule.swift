@@ -73,7 +73,7 @@ public class AudiosiloPlayerModule: Module {
     // listens (below); every other event JS doesn't listen to is simply dropped.
     Events(
       "onState", "onProgress", "onTrackChange",
-      "onRemoteMove", "onRateChange", "onRemoteBookmark",
+      "onRemoteMove", "onRateChange", "onPlayAtEnd", "onRemoteBookmark",
       "onCarConnection", "onCarPlayRequest"
     )
 
@@ -114,6 +114,9 @@ public class AudiosiloPlayerModule: Module {
 
     AsyncFunction("play") { [weak self] in onMain { self?.engine?.play() } }
     AsyncFunction("pause") { [weak self] in onMain { self?.engine?.pause() } }
+    AsyncFunction("holdPlayAtEnd") { [weak self] (held: Bool) in
+      onMain { self?.engine?.holdsPlayAtEnd = held }
+    }
     AsyncFunction("seekTo") { [weak self] (seconds: Double, fileIndex: Int?, promise: Promise) in
       onMain {
         guard let engine = self?.engine else { promise.resolve(nil); return }

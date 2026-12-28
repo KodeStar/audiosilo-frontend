@@ -151,6 +151,8 @@ class AudiosiloPlayerModule : Module() {
 
     override fun remotePause() = sendEvent("onRemotePause")
 
+    override fun playAtEnd() = sendEvent("onPlayAtEnd")
+
     override fun remoteBookmark(fileIndex: Int, position: Double, book: BookRef?, relPath: String?) {
       val place: Map<String, Any> = mapOf("trackIndex" to fileIndex, "position" to position) +
         (relPath?.let { mapOf("relPath" to it) } ?: emptyMap())
@@ -194,6 +196,7 @@ class AudiosiloPlayerModule : Module() {
       "onRemoteMove",
       "onRateChange",
       "onRemotePause",
+      "onPlayAtEnd",
       "onRemoteBookmark",
       "onCarConnection",
       "onCarPlayRequest",
@@ -343,6 +346,12 @@ class AudiosiloPlayerModule : Module() {
       handler.post { controller?.pause() }
     }
 
+    // JS plays on from the end of the loaded queue itself: a play pressed there from outside the
+    // app comes to it (`onPlayAtEnd`).
+    AsyncFunction("holdPlayAtEnd") { held: Boolean ->
+      handler.post { PlayerBridge.holdsPlayAtEnd = held }
+    }
+
     // The two moves resolve once the controller reported the new place ([MoveLandings]).
     AsyncFunction("seekTo") { seconds: Double, fileIndex: Int?, promise: Promise ->
       // `seconds` is file-relative (the store's per-track position). In chapter mode it
@@ -448,7 +457,10 @@ class AudiosiloPlayerModule : Module() {
     }
 
     OnDestroy {
-      if (PlayerBridge.sink === sink) PlayerBridge.sink = null
+      if (PlayerBridge.sink === sink) {
+        PlayerBridge.sink = null
+        handler.post { PlayerBridge.holdsPlayAtEnd = false }
+      }
       handler.post { releaseController() }
     }
   }

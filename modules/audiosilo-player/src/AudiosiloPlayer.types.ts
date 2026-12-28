@@ -167,6 +167,10 @@ export type AudiosiloPlayerModuleEvents = {
    * `onState` tells of just as it does of the app's own pause. Of no book: it is the listener's
    * press, also while another book loads. Never sent by iOS or an older binary. */
   onRemotePause: () => void;
+  /** A play pressed outside the app at the end of a queue JS plays on from itself
+   * (`holdPlayAtEnd`): the engine started nothing. On iOS any play or pause press there, as its
+   * lock screen and headsets send either for the one button. Never sent by an older binary. */
+  onPlayAtEnd: () => void;
   onRemoteBookmark: (event: RemoteBookmarkEvent) => void;
   onCarConnection: (event: CarConnectionEvent) => void;
   onCarPlayRequest: (event: CarPlayRequestEvent) => void;

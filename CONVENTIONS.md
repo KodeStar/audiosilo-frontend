@@ -2527,9 +2527,9 @@ media GETs only.
   book?)` (the chapter clips drive both lock screens; `book`, a `BookRef`, names the queue so an
   engine that outlives the JS can say later which book it holds), `setConfig` (auto-rewind, skip
   lengths, `smartSpeed`, `voiceBoost`, `headphoneKeys`), `setCarSnapshot(json)`, `getLoadedBook()` (Android; iOS
-  null) and `consumePendingBookmarks()` (Android; iOS `[]`), `endCarPlay(id)` (Android, optional: an older
-  binary has none); events `onRemoteMove`,
-  `onRateChange`, `onRemotePause` (Android), `onRemoteBookmark`, `onCarConnection`, `onCarPlayRequest`,
+  null) and `consumePendingBookmarks()` (Android; iOS `[]`), `endCarPlay(id)` (Android) and `holdPlayAtEnd(held)`, optional both (an older
+  binary has neither); events `onRemoteMove`,
+  `onRateChange`, `onRemotePause` (Android), `onPlayAtEnd`, `onRemoteBookmark`, `onCarConnection`, `onCarPlayRequest`,
   `onCarPlayCancel` and `onCarPlayLoaded` (Android), `onProgress.silenceSaved` and `onProgress.trackIndex` (the file
   the tick is in, both platforms: Media3 reports a new item's place before its item change, so
   `TimelineMap.sample` names the file, and the service takes the tick under it, never the old
@@ -4475,8 +4475,11 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     (`onPauseAsked`) ends the play-on below while it asks the server (on the web only: Android tells
     of the app's own pause too, late enough to end a Play pressed since; it tells of a pause by any
     other controller apart, `onRemotePause`, which the store takes as the app's own pause while it
-    plays on or a start loads: `outside-presses.ts`, fe#723); on Android the
-    media session plays before JS hears of it, so its Play there still restarts the last file.
+    plays on or a start loads: `outside-presses.ts`, fe#723). On the phones the store tells the engine that a play at that end is its own to make
+    (`holdPlayAtEnd`): a Play by any controller but the app then starts nothing there and comes to the
+    store (`onPlayAtEnd`, fe#729: Media3 answered it with the last file again before JS heard, and
+    iOS had nothing left to play). iOS tells of any press there, one button toggling, so a second one
+    ends the play-on.
     **Online again in the same session** it streams on
     (`playOnPastPart`): a Play pressed at that end, or the engine reaching it with the device
     online and the server marked reachable, asks the server's chapters (for

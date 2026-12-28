@@ -488,6 +488,12 @@ class AudiosiloPlayerService : MediaLibraryService() {
       PlayerBridge.sink?.remotePause()
     }
 
+    override fun holdsPlayAtEnd(): Boolean = PlayerBridge.holdsPlayAtEnd && PlayerBridge.sink != null
+
+    override fun onPlayAtEnd() {
+      PlayerBridge.sink?.playAtEnd()
+    }
+
     override fun requester(): String? = mediaSession?.controllerForCurrentRequest?.let(::describe)
   }
 

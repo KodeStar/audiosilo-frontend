@@ -27,6 +27,12 @@ interface AudiobookPlayerHooks {
   /** A remote controller paused the player. */
   fun onRemotePause()
 
+  /** Whether the app plays on itself from the end of the queue ([PlayerBridge.holdsPlayAtEnd]). */
+  fun holdsPlayAtEnd(): Boolean
+
+  /** A remote controller pressed play there; the player was asked for nothing. */
+  fun onPlayAtEnd()
+
   /** Who sent the Player call in progress, for [MediaKeyLog] only (null when unknown). */
   fun requester(): String? = null
 }
@@ -58,6 +64,7 @@ interface AudiobookPlayerHooks {
  *  - **Remote speed**: a controller other than the app changing the speed is reported too.
  *  - **Remote pause**: so is one that pauses, so the app can tell the listener's pause from its
  *    own (fe#723: a play the app is about to make must not sound over it).
+ *  - **Remote play at the end of a partial download** is the app's to make ([playIsTheApps]).
  *  - **A failed engine reads as stopped** (fe#157): idle with an error, its getters read ready
  *    with no error ([failed], [getPlaybackState], [getPlayerError]), and the service clears
  *    its playWhenReady, so the platform session (built from the getters) says paused with
@@ -133,8 +140,18 @@ class AudiobookPlayer(
     super.prepare()
   }
 
+  /** A remote play at the end of a queue the app plays on from itself (fe#729). Media3 answers a
+   * play on an ended player with a seek to the item's start, then the play
+   * (`Util.handlePlayButtonAction`), so both ask: the seek does nothing, the play is told. */
+  private fun playIsTheApps(): Boolean =
+    super.getPlaybackState() == Player.STATE_ENDED && isRemote() && hooks.holdsPlayAtEnd()
+
   override fun play() {
     MediaKeyLog.d { "player: play from ${origin()}" }
+    if (playIsTheApps()) {
+      hooks.onPlayAtEnd()
+      return
+    }
     val maxMs = PlayerConfig.autoRewindMaxMs
     if (maxMs > 0 && pausedAt > 0L) {
       val rewind = minOf(maxMs, System.currentTimeMillis() - pausedAt)
@@ -184,7 +201,9 @@ class AudiobookPlayer(
   // (seekToPrevious, seekToNextMediaItem...) internally, so each needs its own wrapper.
   override fun seekTo(positionMs: Long) = move { super.seekTo(positionMs) }
   override fun seekTo(mediaItemIndex: Int, positionMs: Long) = move { super.seekTo(mediaItemIndex, positionMs) }
-  override fun seekToDefaultPosition() = move { super.seekToDefaultPosition() }
+  override fun seekToDefaultPosition() {
+    if (!playIsTheApps()) move { super.seekToDefaultPosition() }
+  }
   override fun seekToDefaultPosition(mediaItemIndex: Int) = move { super.seekToDefaultPosition(mediaItemIndex) }
   override fun seekToPrevious() = if (commandSkips()) seekBack() else move { super.seekToPrevious() }
   override fun seekToPreviousMediaItem() = move { super.seekToPreviousMediaItem() }

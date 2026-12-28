@@ -25,6 +25,10 @@ interface PlayerEventSink {
    * press, also while JS is loading another one over it. */
   fun remotePause()
 
+  /** A controller other than the app pressed play on a queue that has played out, while JS holds
+   * that press ([PlayerBridge.holdsPlayAtEnd]): the engine starts nothing. */
+  fun playAtEnd()
+
   /** The bookmark button was pressed at (fileIndex, seconds within that file) of [book], the
    * book the engine has loaded (null when its items carry none, e.g. an older JS load).
    * [relPath] names that file by its library-relative path (null when its media id has
@@ -74,6 +78,11 @@ object PlayerBridge {
 
   @Volatile var sink: PlayerEventSink? = null
   @Volatile var service: AudiosiloPlayerService? = null
+
+  /** JS plays on from the end of the loaded queue itself (a partial download, whose rest its server
+   * holds): a play pressed there is told ([PlayerEventSink.playAtEnd]), never made here, where it
+   * would start the last file over. Main thread only; false once the module is gone. */
+  var holdsPlayAtEnd: Boolean = false
 
   /** Whether an Android Auto / Automotive controller is connected right now. */
   @Volatile var carConnected: Boolean = false

@@ -112,6 +112,9 @@ final class AudioEngine: NSObject {
   /// wait for its landing. The app's own seek holds back nothing.
   private var remoteSeekTarget: ClipTarget? { seekOut.flatMap { $0.remote ? $0.target : nil } }
   private var queueEndReported = false
+  /// JS plays on from the end of the loaded queue itself (a partial download, whose rest its server
+  /// holds): a press there is told (`onPlayAtEnd`), as the player has nothing left to play.
+  var holdsPlayAtEnd = false
   /// The engine plays again by itself (`handleInterruption`): the next `playing` report says so.
   /// Over at any play or pause.
   private var resumingByItself = false
@@ -397,6 +400,10 @@ final class AudioEngine: NSObject {
   /// toggles, even when iOS's idea of our state is stale. A pending resume seek
   /// (wantsPlay) counts as "playing" so the press pauses it.
   private func togglePlayback() {
+    if holdsPlayAtEnd, player.currentItem == nil, !tracks.isEmpty {
+      send("onPlayAtEnd", [:])
+      return
+    }
     if isPlaying {
       pause()
     } else {

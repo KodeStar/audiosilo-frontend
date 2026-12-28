@@ -64,7 +64,7 @@ class AudiobookPlayerTest {
           calls.add(method.name)
           Unit
         }
-        "play", "pause" -> {
+        "play", "pause", "seekToDefaultPosition" -> {
           calls.add(method.name)
           Unit
         }
@@ -85,6 +85,8 @@ class AudiobookPlayerTest {
     override fun onRemoteMove() = Unit
     override fun onRemoteRate(rate: Float) = Unit
     override fun onRemotePause() = Unit
+    override fun holdsPlayAtEnd() = true
+    override fun onPlayAtEnd() = Unit
   }
 
   /** A PlaybackException without its constructor, which reads Android's clock (not on the JVM). */
@@ -209,6 +211,26 @@ class AudiobookPlayerTest {
     assertEquals(listOf(1, 0), listOf(lockScreen.pauses, app.pauses))
   }
 
+  // fe#729: Media3 answers a play on an ended player with these two calls.
+  @Test fun aRemotePlayAtTheEndOfAPartialDownloadIsTheApps() {
+    fun pressPlay(hooks: Sender, state: Int): List<String> {
+      val engine = Engine().apply { this.state = state }
+      val player = AudiobookPlayer(engine.player, hooks)
+      player.seekToDefaultPosition()
+      player.play()
+      return engine.calls
+    }
+    val headset = Sender().apply { held = true }
+    assertEquals(emptyList<String>(), pressPlay(headset, Player.STATE_ENDED))
+    assertEquals(listOf(1, 0), listOf(headset.playsAtEnd, headset.moves))
+    // The engine's own anywhere else: paused, at the end of a whole book, asked by the app.
+    val itself = listOf("seekToDefaultPosition", "play")
+    assertEquals(itself, pressPlay(headset, Player.STATE_READY))
+    assertEquals(itself, pressPlay(Sender(), Player.STATE_ENDED))
+    assertEquals(itself, pressPlay(Sender(remote = false).apply { held = true }, Player.STATE_ENDED))
+    assertEquals(1, headset.playsAtEnd)
+  }
+
   // ---- Next / previous track (fe#247) ----------------------------------------------------
 
   /** Who sends the command: anyone but the app by default. */
@@ -223,6 +245,12 @@ class AudiobookPlayerTest {
     override fun onRemoteRate(rate: Float) = Unit
     override fun onRemotePause() {
       pauses++
+    }
+    var held = false
+    var playsAtEnd = 0
+    override fun holdsPlayAtEnd() = held
+    override fun onPlayAtEnd() {
+      playsAtEnd++
     }
   }
 

@@ -4,12 +4,13 @@ import { Platform } from 'react-native';
 import { routed } from '@/cast/routed-service';
 import { contentKeyOf } from '@/lib/content-key';
 import { nativeNumber } from '@/lib/native-number';
+import { quietly } from '@/lib/quietly';
 
 import AudiosiloPlayer from '../../modules/audiosilo-player';
 
 import { reportedByItself } from './latest-press';
 import { nativeBookOf } from './native-book';
-import { tellOutsidePress } from './outside-presses';
+import { answerPlayAtEnd, tellOutsidePress } from './outside-presses';
 import {
   type BookRef,
   bookRefOf,
@@ -449,6 +450,7 @@ class NativePlaybackService implements PlaybackService {
         },
       ),
       AudiosiloPlayer.addListener('onRemotePause', () => tellOutsidePress('pause')),
+      AudiosiloPlayer.addListener('onPlayAtEnd', () => tellOutsidePress('playAtEnd')),
       AudiosiloPlayer.addListener('onRateChange', ({ rate, book, load }) => {
         if (!Number.isFinite(rate) || rate <= 0) return;
         if (!this.name(book, load)) return;
@@ -457,6 +459,7 @@ class NativePlaybackService implements PlaybackService {
       }),
     );
     await AudiosiloPlayer.setup();
+    answerPlayAtEnd((held) => quietly(AudiosiloPlayer.holdPlayAtEnd?.(held)));
     this.setupDone = true;
   }
 
