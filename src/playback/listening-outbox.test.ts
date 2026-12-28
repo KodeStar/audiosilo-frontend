@@ -1298,6 +1298,20 @@ describe('flushOutbox', () => {
       // One refused again at the length it would be sent with stays on the list.
       expect((await syncStateOf('c1')).failed?.map((f) => f.event.id)).toEqual(['b']);
     });
+
+    it('leaves on the list one refused again while it was being queued', async () => {
+      const again = { ...refused('a'), at: new Date(Date.now() + 1000).toISOString() };
+      const list = (f: object) =>
+        AsyncStorage.setItem(SYNC, JSON.stringify({ c1: { failed: [f] } }));
+      await list(refused('a'));
+      // Asked between the list's read and its write.
+      setDownloadLengthCheck(async () => {
+        await list(again);
+        return 4561;
+      });
+      await resendMismatched();
+      expect((await syncStateOf('c1')).failed).toEqual([again]);
+    });
   });
 
   // fe#737: server#776 accepts most of them since 2.8.0, and nothing sent them again.

@@ -1543,8 +1543,8 @@ export async function resendMismatched(): Promise<void> {
   const now = Date.now();
   for (const [connectionId, s] of Object.entries(state)) {
     const again: OutboxEntry[] = [];
-    // The refused copies as they were read: one refused again meanwhile says something else.
-    const taken = new Set<string>();
+    // When each was refused (`at`), by its event's id: one refused again meanwhile stays.
+    const taken = new Map<string, string>();
     for (const f of s.failed ?? []) {
       if (!stillKept(f, now) || f.reason !== 'duration_mismatch' || f.event.kind !== 'listen')
         continue;
@@ -1556,7 +1556,7 @@ export async function resendMismatched(): Promise<void> {
       }
       if (event.duration === f.event.duration && !mayBeTakenNow(connectionId, f)) continue;
       again.push({ connectionId, event, by: judgedBy(connectionId, event) });
-      taken.add(JSON.stringify(f));
+      taken.set(f.event.id, f.at);
     }
     if (again.length === 0) continue;
     // Queued before it leaves the list: a stop in between leaves it on both (sent again
@@ -1564,7 +1564,7 @@ export async function resendMismatched(): Promise<void> {
     await appendEntries(again);
     await updateState(connectionId, (st) => ({
       ...st,
-      failed: (st.failed ?? []).filter((f) => !taken.has(JSON.stringify(f))),
+      failed: (st.failed ?? []).filter((f) => taken.get(f.event.id) !== f.at),
     }));
   }
 }
