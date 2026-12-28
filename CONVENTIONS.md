@@ -6947,9 +6947,10 @@ are asked, at most 10,000 rows.
   (`types.ts`), read as each turn comes (`takeNext`) and by the Downloads page's list: the book you
   start, the one started last first (a next book still waiting becomes that when it is started,
   `goesNext`), then the listener's own, the next books and the latest episodes, each in the order
-  asked. For lack of room, what was planned ahead (`isPlannedAhead`) and still
-  waits makes way for an automatic download that goes before it (`makesWay`): it steps aside,
-  unmarked. A plan therefore doesn't count those bytes
+  asked. An open page follows a change of that order by `listSignature`, not `statusSignature`: the
+  download still waits, only its origin and time change. For lack of room, what was planned ahead
+  (`isPlannedAhead`) and still waits makes way for an automatic download that goes before it
+  (`makesWay`): it steps aside, unmarked. A plan therefore doesn't count those bytes
   (`pendingFor`), so waiting episodes never make the next book read `no-space`. A planner plans
   again at once around a book the store turned away (`unavailable`: web transcode, one set for every
   planner; `tooBig`: no room until the registry changes, each planner its own, since what makes way

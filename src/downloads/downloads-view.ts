@@ -25,6 +25,15 @@ export function statusSignature(entries: Record<string, DownloadEntry>): string 
     .join('|');
 }
 
+/** `statusSignature` with what else orders the lists (`splitDownloads`): whose each download is
+ * and when it was saved, which a waiting next book changes as it is started. */
+export function listSignature(entries: Record<string, DownloadEntry>): string {
+  return Object.entries(entries)
+    .map(([k, e]) => `${k}=${e.status}|${e.origin ?? ''}|${e.manifest.savedAt}`)
+    .sort()
+    .join('|');
+}
+
 /** The paths of one library's downloaded books, sorted and newline-joined: a value
  * that only changes when a book finishes downloading or goes, for a selector that must
  * not re-render on every progress tick. */
