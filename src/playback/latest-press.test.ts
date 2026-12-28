@@ -10,6 +10,7 @@ import {
   playedOnByItself,
   playPressed,
   playReported,
+  reportedByItself,
   startPressed,
 } from './latest-press';
 
@@ -72,6 +73,24 @@ describe('the last press wins (fe#716)', () => {
       expect(ends(start)).toBe('loads paused');
       playReported();
       expect(ends(start)).toBe('plays');
+    });
+
+    it('a play it says is its own (iOS after a call) is no press, whenever the call began', () => {
+      pauseReported();
+      const start = startPressed();
+      reportedByItself(playReported);
+      expect(ends(start)).toBe('plays');
+      // Only that report's: the next play is the listener's.
+      pauseReported();
+      const next = startPressed();
+      reportedByItself(() => {});
+      playReported();
+      expect(ends(next)).toBe('gives way');
+      // Nor does it undo a pause pressed since.
+      const last = startPressed();
+      pausePressed();
+      reportedByItself(playReported);
+      expect(ends(last)).toBe('loads paused');
     });
 
     it('a play after a pause pressed in the app is a press', () => {

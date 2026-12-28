@@ -45,8 +45,14 @@ export type BookReport = {
 export type LoadTag = BookRef & { load?: number };
 
 /** `playWhenReady` (Android only): whether the engine wants to play, so the app hears of a
- * play asked from outside it (the car, a headset). Absent on iOS and on older binaries. */
-export type StateEvent = { state: NativeState; playWhenReady?: boolean } & BookReport;
+ * play asked from outside it (the car, a headset). Absent on iOS and on older binaries.
+ * `resumed` (iOS only, on a `playing`): the engine plays again by itself, as a call or Siri that
+ * paused it ended, and nobody pressed play. Absent otherwise and on older binaries. */
+export type StateEvent = {
+  state: NativeState;
+  playWhenReady?: boolean;
+  resumed?: boolean;
+} & BookReport;
 /** Position/duration within the current track, in seconds. `silenceSaved` (Android only):
  * book seconds removed by Smart speed since the app's process started, summed over every
  * player the service builds, so it never goes down. Absent on iOS (no Smart speed there) and on

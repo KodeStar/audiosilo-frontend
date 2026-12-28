@@ -98,7 +98,13 @@ import { useDownloads } from '@/downloads/store';
 import type { DownloadEntry } from '@/downloads/types';
 import { narrationOf } from '@/reader/narration';
 import { cancelEpisodeFetch, requestEpisodeFetch, useEpisodeFetch } from './episode-fetch';
-import { noPress, playedOnByItself, playPressed, startPressed } from './latest-press';
+import {
+  noPress,
+  playedOnByItself,
+  playPressed,
+  reportedByItself,
+  startPressed,
+} from './latest-press';
 import { bookPlayPressed } from './playing-claim';
 import { atShownPlace } from './shown-place';
 import { useSleepTimer } from './sleep-timer';
@@ -366,6 +372,17 @@ describe('a play that is no press of the listener', () => {
     const q = await startQ('item');
     report('paused');
     report('playing');
+    q.answer();
+    await expect(q.start).resolves.toBe(true);
+    expect(loaded()).toBe('Q');
+    expect(mockSvc.play).toHaveBeenCalled();
+  });
+
+  it('iOS: a call that began before the start and ends in it, which the engine says it resumed from', async () => {
+    await loadP('playing');
+    report('paused');
+    const q = await startQ('item');
+    reportedByItself(() => report('playing'));
     q.answer();
     await expect(q.start).resolves.toBe(true);
     expect(loaded()).toBe('Q');

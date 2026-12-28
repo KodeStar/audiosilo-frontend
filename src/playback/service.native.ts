@@ -7,6 +7,7 @@ import { nativeNumber } from '@/lib/native-number';
 
 import AudiosiloPlayer from '../../modules/audiosilo-player';
 
+import { reportedByItself } from './latest-press';
 import { nativeBookOf } from './native-book';
 import {
   type BookRef,
@@ -378,7 +379,7 @@ class NativePlaybackService implements PlaybackService {
   async setup() {
     if (this.setupDone) return;
     this.subscriptions.push(
-      AudiosiloPlayer.addListener('onState', ({ state, playWhenReady, book, load }) => {
+      AudiosiloPlayer.addListener('onState', ({ state, playWhenReady, resumed, book, load }) => {
         if (!this.name(book, load)) return;
         // Android: the engine turned to wanting to play, or stopped (asked by anyone), told
         // first.
@@ -389,7 +390,9 @@ class NativePlaybackService implements PlaybackService {
           if (asked) this.playAsked?.();
           if (stopped) this.pauseAsked?.();
         }
-        this.update({ state });
+        // iOS: a call ended, and its engine plays on with nobody's press.
+        if (resumed) reportedByItself(() => this.update({ state }));
+        else this.update({ state });
       }),
       AudiosiloPlayer.addListener('onProgress', (tick) => {
         const { position, duration, silenceSaved, book, load } = tick;

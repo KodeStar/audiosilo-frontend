@@ -82,7 +82,7 @@ export function pauseReported(): void {
 }
 
 /** Such an engine plays again. After a pause it reported since the last start it may be a call
- * ending, so it is no press, nor is a play the player goes on with (`pausedByItself`); any other
+ * ending (a receiver never says; iOS does, `reportedByItself`), so it is no press, nor is a play the player goes on with (`pausedByItself`); any other
  * is the listener's. */
 export function playReported(): void {
   const byItself = heldByItself;
@@ -90,6 +90,19 @@ export function playReported(): void {
   if (byItself) return;
   if (pauseUnnamed && lastPause > lastStart) playedOnByItself();
   else playPressed();
+}
+
+/** The engine says itself that the play it now reports (`report`) is nobody's press: iOS going on
+ * after a call or Siri (fe#723). The pause it ends, when the engine reported that one too, holds
+ * no start any more; one the listener pressed since stands. */
+export function reportedByItself(report: () => void): void {
+  if (pauseUnnamed) playedOnByItself();
+  heldByItself = true;
+  try {
+    report();
+  } finally {
+    heldByItself = false;
+  }
 }
 
 /** Whether the listener played the loaded book after `press`. */

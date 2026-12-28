@@ -2657,7 +2657,7 @@ media GETs only.
     back only with no seek out, the app's own or a remote one (`seekOut`, `pendingSeek`;
     `TransportReports.resumeRewind`). The player can still read the place before the seek, and a
     rewind from there would replace it.
-  - **Interruption auto-resume.** Only resume on interruption `.ended` if we were
+  - **Interruption auto-resume.** It says so (`onState.resumed`), as nobody pressed play. Only resume on interruption `.ended` if we were
     actually playing when it began (`wasPlayingBeforeInterruption`) - otherwise the
     charging chime (a brief interruption) resumes a paused book.
   - **Chapter Now Playing (parity with Android).** `load` keeps the chapter clips (the same
@@ -3212,7 +3212,9 @@ media GETs only.
   (`pressDuringStart`), and an episode still to fetch is not fetched. Counted: the store's
   `toggle` and `retry`, a play of the loaded book while it plays already (a chapter row, the
   car's tap Android's service answered itself, `onCarPlayLoaded`, a story, an Up next entry whose old path is the loaded book: `playPressed`), Android's `onPlayAsked`, the web's Media Session, and on iOS and
-  a Cast receiver, which never say who asked, a `playing` the store did not ask for. Not
+  a Cast receiver, which never say who asked, a `playing` the store did not ask for (but the one
+  iOS says it resumed by itself, `onState.resumed` as a call or Siri ends, `reportedByItself`, fe#723:
+  a call that began before the start read as a press, and dropped it). Not
   counted: Android's focus back after a moment (its engine never stopped wanting to play), an
   iOS or Cast play after a pause reported since the start (it can be a call ending), the sleep
   timer's shake (`playedOnByItself`; a `toggle` or `retry` given `askedAt` counts nothing, its

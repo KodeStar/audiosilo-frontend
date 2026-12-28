@@ -28,6 +28,7 @@ jest.mock('../../modules/audiosilo-player', () => ({
 /* eslint-disable import/first */
 import { Platform } from 'react-native';
 
+import { pauseReported, playedAfter, playReported, startPressed } from './latest-press';
 import { createPlaybackService } from './service.native';
 import type { PlaybackConfig } from './types';
 /* eslint-enable import/first */
@@ -182,6 +183,19 @@ describe('the native engine, Phase 6 events', () => {
     expect(handler).toHaveBeenCalledTimes(1);
     send('onState', { state: 'paused', playWhenReady: false });
     expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("iOS: a play the engine resumed by itself is nobody's press", async () => {
+    const svc = await setUp();
+    svc.subscribe((s) => void (s.state === 'playing' && playReported()));
+    pauseReported();
+    const start = startPressed();
+    send('onState', { state: 'paused' });
+    send('onState', { state: 'playing', resumed: true });
+    expect(playedAfter(start)).toBe(false);
+    send('onState', { state: 'paused' });
+    send('onState', { state: 'playing' });
+    expect(playedAfter(start)).toBe(true);
   });
 
   it('tells no ask without a playWhenReady to compare (iOS, an older binary, the first state)', async () => {

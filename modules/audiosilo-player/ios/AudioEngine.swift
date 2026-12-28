@@ -112,6 +112,9 @@ final class AudioEngine: NSObject {
   /// wait for its landing. The app's own seek holds back nothing.
   private var remoteSeekTarget: ClipTarget? { seekOut.flatMap { $0.remote ? $0.target : nil } }
   private var queueEndReported = false
+  /// The engine plays again by itself (`handleInterruption`): the next `playing` report says so.
+  /// Over at any play or pause.
+  private var resumingByItself = false
   /// The file JS was last told the engine is in (`onProgress`, `onTrackChange`,
   /// `onRemoteMove`). The player can have left it while a remote seek is out (`seek(to:)`).
   private var publishedIndex = 0
@@ -402,6 +405,7 @@ final class AudioEngine: NSObject {
   }
 
   func play() {
+    resumingByItself = false
     // Reclaim the audio session so we're the active Now Playing app when (re)starting
     // - another app may have taken it since we last played.
     try? AVAudioSession.sharedInstance().setActive(true)
@@ -429,6 +433,7 @@ final class AudioEngine: NSObject {
   }
 
   func pause() {
+    resumingByItself = false
     let cancelledStart = wantsPlay && player.timeControlStatus == .paused
     wantsPlay = false
     player.pause()
@@ -584,6 +589,7 @@ final class AudioEngine: NSObject {
     startObs = nil
     pendingSeek = 0
     wantsPlay = false
+    resumingByItself = false
     seekOut = nil
     player.pause()
     player.removeAllItems()
@@ -737,7 +743,7 @@ final class AudioEngine: NSObject {
           state = "paused"
         }
         self.syncPlaybackState()
-        self.send("onState", ["state": state])
+        self.send("onState", TransportReports.state(state, resuming: &self.resumingByItself))
       }
     }
     itemObs = player.observe(\.currentItem, options: [.new]) { [weak self] p, _ in
@@ -813,6 +819,8 @@ final class AudioEngine: NSObject {
       if let optsRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt,
          AVAudioSession.InterruptionOptions(rawValue: optsRaw).contains(.shouldResume) {
         play()
+        // Nobody pressed play: JS never takes it for the listener's (fe#723).
+        resumingByItself = true
       }
     @unknown default:
       break
