@@ -24,14 +24,17 @@ import type { ReactNode } from 'react';
 import { queryClient } from '@/api/provider';
 import { usePlaceIn } from '@/components/annotations/use-book-place';
 import i18n from '@/i18n';
+import { useSleepTimer } from '@/playback/sleep-timer';
 import { selectBookKey, usePlayer } from '@/playback/store';
 import {
   continueListeningProps,
   sleepActivityProps,
+  type SleepTimerActivityProps,
   sleepTiming,
   widgetMark,
   writeDecision,
 } from '@/widgets/widget-model';
+import { runWidgetSync } from '@/widgets/widget-sync.ios';
 
 import { BookProgressLine } from './book-progress';
 import { addBookmarkHere } from './player-shortcuts';
@@ -120,6 +123,38 @@ it("counts the Live Activity's end of the chapter from there", () => {
   const timing = sleepTiming(timer, player, 0);
   expect(timing).toEqual({ endsAt: 900_000, pausedAt: 0 });
   expect(sleepActivityProps(timing!, player, i18n.t, undefined)?.chapterTitle).toBe('Chapter 3');
+});
+
+it("names the chapter in the Live Activity again when the listener chose the book's first", () => {
+  const { nowPlaying, snapshot } = usePlayer.getState();
+  const now = Date.now();
+  const timer = useSleepTimer.getState();
+  const bookKey = selectBookKey(usePlayer.getState());
+  useSleepTimer.setState({ phase: 'running', endsAt: now + 1_800_000, frozenAt: now, bookKey });
+  const named: (string | undefined)[] = [];
+  const show = (props: SleepTimerActivityProps) => named.push(props.chapterTitle);
+  const stop = runWidgetSync({
+    widget: { updateSnapshot: () => {}, getTimeline: async () => [] },
+    activity: {
+      start: (props) => {
+        show(props);
+        return { update: async (p: SleepTimerActivityProps) => void show(p) } as never;
+      },
+      getInstances: () => [],
+    },
+    prepareCovers: () => new Promise(() => {}),
+    clearCovers: () => {},
+    isForeground: () => true,
+    onForeground: () => () => {},
+    t: () => i18n.t.bind(i18n) as typeof i18n.t,
+    now: () => now,
+  });
+  // As the store shows a place the listener chose: the same `nowPlaying`, changed in place.
+  delete nowPlaying!.unreadPlace;
+  usePlayer.setState({ snapshot: { ...snapshot, position: 5 } });
+  stop();
+  useSleepTimer.setState(timer);
+  expect(named).toEqual(['Chapter 3', 'Chapter 1']);
 });
 
 it('bookmarks the place shown, as its button says', async () => {
