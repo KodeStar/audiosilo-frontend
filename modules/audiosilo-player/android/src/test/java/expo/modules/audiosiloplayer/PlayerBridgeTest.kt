@@ -13,6 +13,7 @@ class PlayerBridgeTest {
     val cancels = ArrayList<Pair<String, Boolean>>()
     override fun remoteMove(fileIndex: Int, position: Double, book: BookRef?, load: Double?) = Unit
     override fun rateChange(rate: Double, book: BookRef?, load: Double?) = Unit
+    override fun remotePause() = Unit
     override fun remoteBookmark(fileIndex: Int, position: Double, book: BookRef?, relPath: String?) = Unit
     override fun playerFailed(book: BookRef?, load: Double?) = Unit
     override fun carConnection(connected: Boolean) = Unit

@@ -131,6 +131,7 @@ import {
   writeFinishedMirror,
   writeMirror,
 } from './progress-sync';
+import { hearOutsidePresses } from './outside-presses';
 import { refreshLocalPlaces } from './use-local-places';
 import { listenerSettings } from './listener-settings';
 import {
@@ -5339,12 +5340,21 @@ async function createService(): Promise<PlaybackService> {
     // A play-on past a partial download still asking its server has nothing in the engine to
     // pause: ended here, or it would play over this pause once answered. The web's media controls
     // only: Android tells of the app's own pause too, a moment late, and a Play pressed since
-    // would be ended by it.
+    // would be ended by it (it says of the listener's apart, `hearOutsidePresses`).
     if (Platform.OS === 'web' && playingOn?.asking && standsAtPartialEnd()) {
       pausePressed();
       stopPlayOnThroughStall();
       showStartPaused();
     }
+  });
+  // Android: the listener paused outside the app while the store is about to play: past a partial
+  // download, or a start whose book is on its way into the engine. Taken as the app's own press,
+  // or that play would sound over it.
+  hearOutsidePresses({
+    pause: () => {
+      if (svc.isCasting?.() || (!playingOn && !pressableStart())) return;
+      quietly(usePlayer.getState().pause());
+    },
   });
   // Native: the OS changed the speed and the engine already runs at it. Only a speed
   // outside the app's range goes back to the engine, clamped.

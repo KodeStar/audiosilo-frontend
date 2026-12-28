@@ -105,6 +105,7 @@ import {
   reportedByItself,
   startPressed,
 } from './latest-press';
+import { tellOutsidePress } from './outside-presses';
 import { bookPlayPressed } from './playing-claim';
 import { atShownPlace } from './shown-place';
 import { useSleepTimer } from './sleep-timer';
@@ -517,6 +518,35 @@ describe('a press outside the app', () => {
     q.answer();
     await q.start;
     expect(mockSvc.play).not.toHaveBeenCalled();
+  });
+});
+
+describe('a pause outside the app on Android (fe#723)', () => {
+  it('holds a start whose book is on its way into the engine', async () => {
+    Platform.OS = 'android';
+    await loadP('playing');
+    let land!: () => void;
+    mockSvc.load.mockImplementationOnce(() => new Promise<void>((resolve) => (land = resolve)));
+    const q = await startQ('item');
+    q.answer();
+    await flush();
+    expect(mockSvc.load).toHaveBeenCalledTimes(1);
+    tellOutsidePress('pause');
+    await flush();
+    expect(store().snapshot.state).toBe('paused');
+    land();
+    await q.start;
+    expect(loaded()).toBe('Q');
+    expect(mockSvc.play).not.toHaveBeenCalled();
+  });
+
+  it('of a playing book is left to its engine, which reports it', async () => {
+    Platform.OS = 'android';
+    await loadP('playing');
+    mockSvc.pause.mockClear();
+    tellOutsidePress('pause');
+    await flush();
+    expect(mockSvc.pause).not.toHaveBeenCalled();
   });
 });
 

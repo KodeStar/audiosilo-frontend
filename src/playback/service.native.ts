@@ -9,6 +9,7 @@ import AudiosiloPlayer from '../../modules/audiosilo-player';
 
 import { reportedByItself } from './latest-press';
 import { nativeBookOf } from './native-book';
+import { tellOutsidePress } from './outside-presses';
 import {
   type BookRef,
   bookRefOf,
@@ -447,6 +448,7 @@ class NativePlaybackService implements PlaybackService {
           }
         },
       ),
+      AudiosiloPlayer.addListener('onRemotePause', () => tellOutsidePress('pause')),
       AudiosiloPlayer.addListener('onRateChange', ({ rate, book, load }) => {
         if (!Number.isFinite(rate) || rate <= 0) return;
         if (!this.name(book, load)) return;

@@ -163,6 +163,10 @@ export type AudiosiloPlayerModuleEvents = {
   onTrackChange: (event: TrackChangeEvent) => void;
   onRemoteMove: (event: RemoteMoveEvent) => void;
   onRateChange: (event: RateChangeEvent) => void;
+  /** Android: a controller other than the app paused (the lock screen, a headset, the car), which
+   * `onState` tells of just as it does of the app's own pause. Of no book: it is the listener's
+   * press, also while another book loads. Never sent by iOS or an older binary. */
+  onRemotePause: () => void;
   onRemoteBookmark: (event: RemoteBookmarkEvent) => void;
   onCarConnection: (event: CarConnectionEvent) => void;
   onCarPlayRequest: (event: CarPlayRequestEvent) => void;

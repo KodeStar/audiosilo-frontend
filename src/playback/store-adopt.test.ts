@@ -159,6 +159,7 @@ import { resetProfilesForTests, switchProfile, useProfiles } from '@/stores/prof
 import { useSettings } from '@/stores/settings';
 
 import { overtaken, pausedAfter, playPressed, startPressed } from './latest-press';
+import { tellOutsidePress } from './outside-presses';
 import {
   engineOtherBook,
   engineOtherBookPlays,
@@ -1404,6 +1405,30 @@ describe('adoptLoaded', () => {
         expect(told).toHaveBeenCalledTimes(1);
         stopTelling();
         await usePlayer.getState().pause();
+      });
+
+      // fe#723: the lock screen's pause, which Android names apart from the app's own.
+      it("a pause outside the app on Android while it asks ends it, and holds over the server's answer", async () => {
+        const stopTelling = onPartialDownloadEnd(jest.fn());
+        await atPartialEnd();
+        let answer!: (c: ChaptersResponse) => void;
+        mockFetchQuery.mockImplementation(
+          () => new Promise<ChaptersResponse>((resolve) => (answer = resolve)),
+        );
+        const played = usePlayer.getState().toggle();
+        await flushMicrotasks();
+        expect(usePlayer.getState().snapshot.state).toBe('loading');
+        tellOutsidePress('pause');
+        await flushMicrotasks();
+        expect(usePlayer.getState().snapshot.state).toBe('paused');
+        // The ended engine's report of that pause asks nothing again.
+        pushSnapshot({ ...snap('ended', 1, 60), duration: 60 });
+        answer(withB3);
+        await played;
+        await flushMicrotasks();
+        expect(mockSvc.load).not.toHaveBeenCalled();
+        expect(usePlayer.getState().snapshot.state).toBe('paused');
+        stopTelling();
       });
 
       // Android tells of the app's own pause a moment late: a Play pressed meanwhile stands.

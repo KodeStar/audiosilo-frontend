@@ -29,6 +29,7 @@ jest.mock('../../modules/audiosilo-player', () => ({
 import { Platform } from 'react-native';
 
 import { pauseReported, playedAfter, playReported, startPressed } from './latest-press';
+import { hearOutsidePresses } from './outside-presses';
 import { createPlaybackService } from './service.native';
 import type { PlaybackConfig } from './types';
 /* eslint-enable import/first */
@@ -183,6 +184,17 @@ describe('the native engine, Phase 6 events', () => {
     expect(handler).toHaveBeenCalledTimes(1);
     send('onState', { state: 'paused', playWhenReady: false });
     expect(handler).toHaveBeenCalledTimes(1);
+  });
+
+  it("Android: a pause by another controller is told apart from the app's own", async () => {
+    await setUp();
+    const pause = jest.fn();
+    hearOutsidePresses({ pause });
+    send('onState', { state: 'loading', playWhenReady: true });
+    send('onState', { state: 'paused', playWhenReady: false });
+    expect(pause).not.toHaveBeenCalled();
+    send('onRemotePause', {});
+    expect(pause).toHaveBeenCalledTimes(1);
   });
 
   it("iOS: a play the engine resumed by itself is nobody's press", async () => {

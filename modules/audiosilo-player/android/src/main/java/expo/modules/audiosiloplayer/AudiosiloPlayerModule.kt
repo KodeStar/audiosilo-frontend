@@ -149,6 +149,8 @@ class AudiosiloPlayerModule : Module() {
       sendEvent("onRateChange", rateChangeEvent(rate, book, load))
     }
 
+    override fun remotePause() = sendEvent("onRemotePause")
+
     override fun remoteBookmark(fileIndex: Int, position: Double, book: BookRef?, relPath: String?) {
       val place: Map<String, Any> = mapOf("trackIndex" to fileIndex, "position" to position) +
         (relPath?.let { mapOf("relPath" to it) } ?: emptyMap())
@@ -191,6 +193,7 @@ class AudiosiloPlayerModule : Module() {
       "onTrackChange",
       "onRemoteMove",
       "onRateChange",
+      "onRemotePause",
       "onRemoteBookmark",
       "onCarConnection",
       "onCarPlayRequest",

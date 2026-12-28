@@ -2529,7 +2529,7 @@ media GETs only.
   lengths, `smartSpeed`, `voiceBoost`, `headphoneKeys`), `setCarSnapshot(json)`, `getLoadedBook()` (Android; iOS
   null) and `consumePendingBookmarks()` (Android; iOS `[]`), `endCarPlay(id)` (Android, optional: an older
   binary has none); events `onRemoteMove`,
-  `onRateChange`, `onRemoteBookmark`, `onCarConnection`, `onCarPlayRequest`,
+  `onRateChange`, `onRemotePause` (Android), `onRemoteBookmark`, `onCarConnection`, `onCarPlayRequest`,
   `onCarPlayCancel` and `onCarPlayLoaded` (Android), `onProgress.silenceSaved` and `onProgress.trackIndex` (the file
   the tick is in, both platforms: Media3 reports a new item's place before its item change, so
   `TimelineMap.sample` names the file, and the service takes the tick under it, never the old
@@ -4473,7 +4473,9 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     it an error: the notice again. A Play on the web's media controls does the same
     (`onRemotePlay` answers true and the web engine starts nothing, fe#729), and a Pause there
     (`onPauseAsked`) ends the play-on below while it asks the server (on the web only: Android tells
-    of the app's own pause too, late enough to end a Play pressed since); on Android the
+    of the app's own pause too, late enough to end a Play pressed since; it tells of a pause by any
+    other controller apart, `onRemotePause`, which the store takes as the app's own pause while it
+    plays on or a start loads: `outside-presses.ts`, fe#723); on Android the
     media session plays before JS hears of it, so its Play there still restarts the last file.
     **Online again in the same session** it streams on
     (`playOnPastPart`): a Play pressed at that end, or the engine reaching it with the device

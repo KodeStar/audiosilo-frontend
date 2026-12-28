@@ -484,6 +484,10 @@ class AudiosiloPlayerService : MediaLibraryService() {
       PlayerBridge.sink?.rateChange(rate.toDouble(), loadedBook(), loadedTag())
     }
 
+    override fun onRemotePause() {
+      PlayerBridge.sink?.remotePause()
+    }
+
     override fun requester(): String? = mediaSession?.controllerForCurrentRequest?.let(::describe)
   }
 

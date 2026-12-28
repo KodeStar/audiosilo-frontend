@@ -84,6 +84,7 @@ class AudiobookPlayerTest {
     override fun isHeadphoneRequest() = false
     override fun onRemoteMove() = Unit
     override fun onRemoteRate(rate: Float) = Unit
+    override fun onRemotePause() = Unit
   }
 
   /** A PlaybackException without its constructor, which reads Android's clock (not on the JVM). */
@@ -197,17 +198,32 @@ class AudiobookPlayerTest {
     assertSame(reloaded, engine.queue[0])
   }
 
+  // fe#723: the app tells the listener's pause from its own.
+  @Test fun aPauseByAnotherControllerIsToldApart() {
+    val engine = Engine()
+    val lockScreen = Sender()
+    AudiobookPlayer(engine.player, lockScreen).pause()
+    val app = Sender(remote = false)
+    AudiobookPlayer(engine.player, app).pause()
+    assertEquals(listOf("pause", "pause"), engine.calls)
+    assertEquals(listOf(1, 0), listOf(lockScreen.pauses, app.pauses))
+  }
+
   // ---- Next / previous track (fe#247) ----------------------------------------------------
 
   /** Who sends the command: anyone but the app by default. */
   private class Sender(val remote: Boolean = true, val headphones: Boolean = false) : AudiobookPlayerHooks {
     var moves = 0
+    var pauses = 0
     override fun isRemoteRequest() = remote
     override fun isHeadphoneRequest() = headphones
     override fun onRemoteMove() {
       moves++
     }
     override fun onRemoteRate(rate: Float) = Unit
+    override fun onRemotePause() {
+      pauses++
+    }
   }
 
   private fun configure(trackKeysSkip: Boolean) =

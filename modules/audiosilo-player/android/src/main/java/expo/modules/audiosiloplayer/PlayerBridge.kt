@@ -20,6 +20,11 @@ interface PlayerEventSink {
    * the engine already applied it. */
   fun rateChange(rate: Double, book: BookRef?, load: Double?)
 
+  /** A controller other than the app paused the player: the lock screen, a headset, the car. The
+   * state that follows is the same as for the app's own pause. Of no book: it is the listener's
+   * press, also while JS is loading another one over it. */
+  fun remotePause()
+
   /** The bookmark button was pressed at (fileIndex, seconds within that file) of [book], the
    * book the engine has loaded (null when its items carry none, e.g. an older JS load).
    * [relPath] names that file by its library-relative path (null when its media id has

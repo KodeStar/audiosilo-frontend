@@ -24,6 +24,9 @@ interface AudiobookPlayerHooks {
   /** A remote controller changed the speed; [rate] is already applied. */
   fun onRemoteRate(rate: Float)
 
+  /** A remote controller paused the player. */
+  fun onRemotePause()
+
   /** Who sent the Player call in progress, for [MediaKeyLog] only (null when unknown). */
   fun requester(): String? = null
 }
@@ -53,6 +56,8 @@ interface AudiobookPlayerHooks {
  *    auto-rewind inside [play] ([internal]), Smart speed's silence skips and a file/clip
  *    advancing at its end (neither calls a seek method on this wrapper).
  *  - **Remote speed**: a controller other than the app changing the speed is reported too.
+ *  - **Remote pause**: so is one that pauses, so the app can tell the listener's pause from its
+ *    own (fe#723: a play the app is about to make must not sound over it).
  *  - **A failed engine reads as stopped** (fe#157): idle with an error, its getters read ready
  *    with no error ([failed], [getPlaybackState], [getPlayerError]), and the service clears
  *    its playWhenReady, so the platform session (built from the getters) says paused with
@@ -145,7 +150,9 @@ class AudiobookPlayer(
   override fun pause() {
     MediaKeyLog.d { "player: pause from ${origin()}" }
     pausedAt = System.currentTimeMillis()
+    val remote = isRemote()
     super.pause()
+    if (remote) hooks.onRemotePause()
   }
 
   // Seek by the user-configured Settings intervals (live from PlayerConfig) - NOT ExoPlayer's
