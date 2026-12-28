@@ -240,6 +240,7 @@ import {
   downloadKey,
   adoptStartedChapters,
   isDeclined,
+  onDeclined,
   refreshedChapters,
   reviveEntry,
   startChapterRefresh,
@@ -4302,6 +4303,19 @@ describe('failures, retry and the session decline mark', () => {
       status: 503,
       kept: 0,
     });
+  });
+
+  // fe#732: X on a planned book changes nothing in the registry, which the planner watches.
+  it('tells of a cancel or a remove of a book it does not hold, already declined', async () => {
+    const seen: boolean[] = [];
+    const off = onDeclined(() => seen.push(isDeclined('c1', 2, 'A/Planned')));
+    useDownloads.getState().cancel('c1', 2, 'A/Planned');
+    expect(seen).toEqual([true]);
+    await useDownloads.getState().remove('c1', 2, 'A/Planned');
+    expect(seen).toEqual([true, true]);
+    off();
+    useDownloads.getState().cancel('c1', 2, 'A/Planned');
+    expect(seen).toHaveLength(2);
   });
 
   it('remembers a cancel or remove for the session, and a listener download lifts it', async () => {

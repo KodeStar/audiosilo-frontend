@@ -6967,7 +6967,9 @@ are asked, at most 10,000 rows.
     taken as it is unless another list of the show says something new, `newestEpisodes`).
 - **The session decline mark**: cancelling or removing a download marks it declined until the app
   restarts (`isDeclined`, memory only; in every open tab of the web player, `tellTabs`); automatic
-  downloads skip it, a listener's download lifts it.
+  downloads skip it, a listener's download lifts it. The next books hear of it (`onDeclined`), as a
+  book only planned (a "Waiting for Wi-Fi" row) is in no registry: its row goes at once
+  (`dropDeclined`, fe#732), before the next plan.
 - **One choke point**: `useDownloads.download(..., origin)` applies the automatic rules itself for
   the `auto` (the book you start), `keep-ahead` and `episodes` origins: the decline mark and the
   reserve (`roomLeft`). Callers just ask with their origin; the listener's own download is never

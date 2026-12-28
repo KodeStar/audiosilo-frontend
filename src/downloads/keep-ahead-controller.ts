@@ -27,6 +27,7 @@ import {
   type AheadBook,
   type KeepAheadSlot,
   type KeepAheadStatus,
+  planStatus,
 } from './keep-ahead';
 import {
   carryOutPlan,
@@ -39,7 +40,7 @@ import {
   startOne,
   tooBigFor,
 } from './plan-runner';
-import { isDeclined, useDownloads } from './store';
+import { isDeclined, onDeclined, useDownloads } from './store';
 import { inProgress } from './types';
 
 /**
@@ -144,6 +145,18 @@ async function restateKeepAhead(): Promise<void> {
   const window = planned.window.slice(0, count);
   const { status, slots } = planWindow({ count, network, window, origin: 'keep-ahead', storage });
   publish(status, slots);
+}
+
+/** A book was cancelled or removed: its row goes from the Downloads page now, not with the next
+ * plan, which waits `SETTLE_MS` and then for its reads (fe#732: X on a "Waiting for Wi-Fi" row
+ * did nothing). */
+function dropDeclined(): void {
+  const { slots } = useKeepAhead.getState();
+  const gone = ({ book: b, state }: KeepAheadSlot) =>
+    state !== 'declined' && isDeclined(b.connectionId, b.libraryId, b.path);
+  if (!slots.some(gone)) return;
+  const left = slots.map((s): KeepAheadSlot => (gone(s) ? { ...s, state: 'declined' } : s));
+  publish(planStatus(left), left);
 }
 
 type Current = { connectionId: string; libraryId: number; path: string };
@@ -305,10 +318,10 @@ function settingsSignature(): string {
 /**
  * Plan whenever an input changes: the loaded book, the two settings, the downloads
  * registry (a book finished downloading or was removed), the Up next queue (any read or
- * write of it), the network (native: Wi-Fi coming back), or the book's server answering
- * again after it was down. Each change re-arms one `SETTLE_MS` timer; a change during a run
- * plans again once it ends. What the Downloads page says follows a setting or the network at
- * once (`restateKeepAhead`). Returns a teardown.
+ * write of it), a book declined, the network (native: Wi-Fi coming back), or the book's server
+ * answering again after it was down. Each change re-arms one `SETTLE_MS` timer; a change during
+ * a run plans again once it ends. What the Downloads page says follows a setting or the network
+ * (`restateKeepAhead`) and a decline (`dropDeclined`) at once. Returns a teardown.
  * Shared (`sharedStart`): the root layout starts it, and so does the car's stack, so a book
  * started only from the car still gets the next ones ready (fe#158).
  */
@@ -342,6 +355,11 @@ function runKeepAheadController(): () => void {
             },
           ),
           watch(registrySignature, onRegistryChange),
+          onDeclined(() => {
+            dropDeclined();
+            // What it leaves room for can start.
+            schedule();
+          }),
           queryClient.getQueryCache().subscribe((event) => {
             if (
               event.type === 'updated' &&
