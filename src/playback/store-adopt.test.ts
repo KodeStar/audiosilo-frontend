@@ -1431,6 +1431,24 @@ describe('adoptLoaded', () => {
         stopTelling();
       });
 
+      it("a Play outside the app is the engine's again once it plays another book", async () => {
+        const stopTelling = onPartialDownloadEnd(jest.fn());
+        const held = jest.fn();
+        holdPlayAtEnd(false);
+        answerPlayAtEnd(held);
+        try {
+          await atPartialEnd();
+          expect(held).toHaveBeenLastCalledWith(true);
+          engineBook = refS; // the car's, not adopted yet
+          pushSnapshot(snap('playing', 0, 5));
+          expect(held).toHaveBeenLastCalledWith(false);
+        } finally {
+          engineBook = null;
+          answerPlayAtEnd(() => {});
+        }
+        stopTelling();
+      });
+
       // fe#729: Android's session replayed the last file, iOS's lock screen did nothing.
       it.each(['android', 'ios'] as const)(
         'a Play outside the app on %s streams on, the engine asked for nothing',

@@ -436,6 +436,8 @@ let otherBookListener: ((news: OtherBookNews) => void) | null = null;
 function otherBookReported(key: OtherQueue, raw: PlaybackSnapshot) {
   if (outsidePlay && key !== noQueue) outsidePlay.other = true;
   if (ownLoadHoldsEngine()) return;
+  // A play pressed at that book's end is its engine's, not the store's partial book's.
+  holdPlayAtEnd(false);
   // The store's book stopped playing here: its listening ends now, where it was last heard
   // (the store's snapshot, which took none of this book's reports), not when the adoption
   // lands seconds later. None opens again while the engine holds this book
