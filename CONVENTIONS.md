@@ -3174,7 +3174,9 @@ media GETs only.
   Previous/Next, the media keys) has nothing to count from there: it does nothing (`placeUnread`),
   its buttons disabled, until Retry has read the place or the listener chose one (a chapter, the
   seek bar), so it never saves over a newer place of another device's. Nor is a download that lands
-  then swapped in (`switchCurrentBookSource`): Retry plays it. A chapter sleep timer and a reader's
+  then swapped in (`switchCurrentBookSource`): Retry plays it. After a choice Retry finds it as this
+  device's newest save, but for the start of the book, which no save holds: that one it loads itself
+  (fe#734). A chapter sleep timer and a reader's
   followed place count from the shown place too. Once the
   engine has played on, its moves and its end are the book's, as for any book: a server length
   can overestimate the audio (ffprobe's bitrate estimate for a header-less VBR file), and the
