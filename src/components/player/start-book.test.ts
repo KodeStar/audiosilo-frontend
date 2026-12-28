@@ -70,7 +70,7 @@ import type { DownloadEntry } from '@/downloads/types';
 import { resetProfilesForTests, useProfiles } from '@/stores/profiles';
 
 import { engineTick, nativeTick, tickNatively } from '@/playback/engine-ticks';
-import { overtaken, pausePressed, playPressed } from '@/playback/latest-press';
+import { overtaken, pausePressed, playPressed, startPressed } from '@/playback/latest-press';
 import {
   FRESH_SOURCE_WAIT_MS,
   rememberRouteStart,
@@ -675,6 +675,30 @@ describe('startBookInPlace', () => {
       await expect(started).resolves.toBe(true);
     } finally {
       tickNatively(() => {});
+      jest.useRealTimers();
+    }
+  });
+
+  it('leaves a later start of the same book on its way when its own wait runs out', async () => {
+    jest.useFakeTimers();
+    try {
+      const lands: (() => void)[] = [];
+      const held = () => new Promise<void>((resolve) => lands.push(resolve));
+      mockPlayBook.mockImplementationOnce(held).mockImplementationOnce(held);
+      const first = startBookInPlace(target);
+      await asked(mockPlayBook);
+      jest.setSystemTime(Date.now() + READ_WAIT_MS - 1);
+      startPressed();
+      const again = startBookInPlace(target);
+      for (let i = 0; i < 20 && lands.length < 2; i++) await Promise.resolve();
+      expect(lands).toHaveLength(2);
+      jest.setSystemTime(Date.now() + 1);
+      engineTick();
+      expect(startUnderWay()).toBe(true);
+      lands.forEach((land) => land());
+      await expect(Promise.all([first, again])).resolves.toEqual([true, true]);
+      expect(startUnderWay()).toBe(false);
+    } finally {
       jest.useRealTimers();
     }
   });

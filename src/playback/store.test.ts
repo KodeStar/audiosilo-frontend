@@ -2466,6 +2466,26 @@ describe('the download hot-swap', () => {
     );
   });
 
+  // Its load would land beside the start's own, which owns the engine next.
+  it('waits for a start of another book, and is made once that comes to nothing', async () => {
+    await startBook(makeBook(), 0);
+    pushSnapshot(snap('playing', 10));
+    let fail!: (err: Error) => void;
+    mockLoadInitialProgress.mockImplementationOnce(
+      () => new Promise<ResumeLookup>((_, reject) => (fail = reject)),
+    );
+    const other = usePlayer.getState().playBook('c1', 2, makeBook({ rel_path: 'B/Other.m4b' }));
+    const failed = expect(other).rejects.toThrow('offline');
+    await flushMicrotasks();
+    downloadLands();
+    await flushMicrotasks();
+    expect(loadedUrls()).toEqual(['stream:2:A/Book.m4b']);
+    fail(new Error('offline'));
+    await failed;
+    await flushMicrotasks();
+    expect(loadedUrls()).toEqual(['stream:2:A/Book.m4b', 'file:///dl/0.m4b']);
+  });
+
   it('plays on when the download lands while the book plays', async () => {
     await startBook(makeBook(), 0);
     pushSnapshot(snap('playing', 10));

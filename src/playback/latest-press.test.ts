@@ -86,6 +86,12 @@ describe('the last press wins (fe#716)', () => {
       reportedByItself(() => {});
       playReported();
       expect(ends(next)).toBe('gives way');
+      // A call that began under the start holds it paused no more once it ended.
+      const during = startPressed();
+      pauseReported();
+      expect(ends(during)).toBe('loads paused');
+      reportedByItself(playReported);
+      expect(ends(during)).toBe('plays');
       // Nor does it undo a pause pressed since.
       const last = startPressed();
       pausePressed();
