@@ -135,6 +135,15 @@ export function destinationsFit(middle: number, tabs: number): boolean {
   return tabs + MIDDLE_GAP + SEARCH_ICON <= middle;
 }
 
+/** A width that belongs to `key` (the text size and words it was measured at), and its setter:
+ * under another key it is unknown (0) until measured again. */
+function useKeyedWidth(key: string): [number, (width: number) => void] {
+  const [last, setLast] = useState<{ key: string; width: number } | null>(null);
+  const record = (width: number) =>
+    setLast((was) => (was?.key === key && was.width === width ? was : { key, width }));
+  return [last?.key === key ? last.width : 0, record];
+}
+
 /** A top bar destination or icon button: a quiet card when selected, else a hover fill. */
 function topBarItemClass(selected: boolean): string {
   return cn(
@@ -181,17 +190,14 @@ export function TopBar() {
   // to the text size and language it was measured at: under another one it is unknown, so
   // the labels show again and are measured afresh.
   const scale = useFontScale();
-  const [labelled, setLabelled] = useState<{ key: string; width: number } | null>(null);
-  const labelledKey = `${scale}:${i18n.language}`;
-  const labels =
-    desktop && destinationsFit(room, labelled?.key === labelledKey ? labelled.width : 0);
+  const [labelled, setLabelled] = useKeyedWidth(`${scale}:${i18n.language}`);
+  const labels = desktop && destinationsFit(room, labelled);
   // The destinations' width as icons, and the name's, measured while each shows. The name's
   // belongs to its text size and server line, like the labels'.
   const [icons, setIcons] = useState(0);
   const server = useServerLine();
-  const [name, setName] = useState<{ key: string; width: number } | null>(null);
-  const nameKey = `${scale}:${server?.label ?? ''}`;
-  const named = name?.key !== nameKey || destinationsFit(room, icons);
+  const [name, setName] = useKeyedWidth(`${scale}:${server?.label ?? ''}`);
+  const named = name === 0 || destinationsFit(room, icons);
 
   const openSearch = () => {
     if (web) return openPalette();
@@ -225,12 +231,7 @@ export function TopBar() {
             <View
               testID="top-bar-name"
               className="gap-0.5 pl-2.5"
-              onLayout={(e) => {
-                const { width } = e.nativeEvent.layout;
-                setName((was) =>
-                  was?.key === nameKey && was.width === width ? was : { key: nameKey, width },
-                );
-              }}
+              onLayout={(e) => setName(e.nativeEvent.layout.width)}
             >
               {/* eslint-disable-next-line i18next/no-literal-string -- the product name */}
               <Text className="font-display text-base leading-[18px] web:leading-[1.125rem]">
@@ -250,7 +251,7 @@ export function TopBar() {
             setMiddle(width);
             // Nothing at all (a hidden shell) is unknown; squeezed to no width is not. The 2 px
             // are for the rounded widths: just short of the name's return it must not flicker.
-            const without = named ? 0 : (name?.width ?? 0) + 2;
+            const without = named ? 0 : name + 2;
             setRoom(width === 0 && height === 0 ? 0 : Math.max(1, width - without));
           }}
         >
@@ -261,14 +262,8 @@ export function TopBar() {
             onLayout={(e) => {
               const width = e.nativeEvent.layout.width;
               setTabs(width);
-              if (!labels) setIcons(width);
-              else {
-                setLabelled((was) =>
-                  was?.key === labelledKey && was.width === width
-                    ? was
-                    : { key: labelledKey, width },
-                );
-              }
+              if (labels) setLabelled(width);
+              else setIcons(width);
             }}
           >
             {TOP_BAR_TABS.map((d) => {
