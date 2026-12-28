@@ -5296,8 +5296,10 @@ async function createService(): Promise<PlaybackService> {
     ownLoadTakesEngine();
     // A cast hand-back is a pause even if the original start (or a Retry, which no
     // `startsInFlight` counts) is still waiting for the receiver. That attempt must never
-    // start the newly restored phone engine.
-    if ((startsInFlight > 0 || startingPlayback) && claimedStartFor(np)) {
+    // start the newly restored phone engine. A Retry is the loaded book's own, whatever start
+    // was asked for before it (`claimedStart`, another book's still looking its place up).
+    const starts = startsInFlight > 0 && claimedStartFor(np) !== null;
+    if (starts || (startingPlayback && lastPlayRequestFor(np) !== null)) {
       yieldedAttempt = playAttempts;
       clearPlaybackIntent();
       usePlayer.setState({

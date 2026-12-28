@@ -5495,6 +5495,33 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
     expect(lastLoad()).toEqual([0, 30]);
   });
 
+  it('a cast hand-back during a Retry is a pause, also with another book asked for before it', async () => {
+    await resume(30);
+    pushSnapshot(snap('playing', 40, { trackIndex: 0 }));
+    pushSnapshot(snap('error', 40, { trackIndex: 0 }));
+    // Another book is tapped, its place still being looked up when this one's Retry is pressed.
+    let looked!: (lookup: ResumeLookup) => void;
+    mockLoadInitialProgress.mockImplementationOnce(
+      () => new Promise<ResumeLookup>((resolve) => (looked = resolve)),
+    );
+    const other = usePlayer.getState().playBook('c1', 2, makeBook());
+    await flushMicrotasks();
+    (mockSvc.play as jest.Mock).mockClear();
+    // The Cast session ends before the receiver plays it: the phone has the book, paused.
+    (mockSvc.load as jest.Mock).mockImplementationOnce(async () => {
+      ownLoad!(0, 40, Promise.resolve(), ref);
+    });
+    await usePlayer.getState().retry();
+    looked({ kind: 'empty' });
+    await other;
+    await flushMicrotasks();
+    expect(mockSvc.play).not.toHaveBeenCalled();
+    expect(usePlayer.getState()).toMatchObject({
+      nowPlaying: { path: 'A/Vbr' },
+      snapshot: { state: 'paused', trackIndex: 0, position: 40 },
+    });
+  });
+
   it('a book the route switch loaded back on the phone is asked for: a run off it stops there', async () => {
     await resume(30);
     pushSnapshot(snap('playing', 50, { trackIndex: 0 })); // played on: no ask stands
