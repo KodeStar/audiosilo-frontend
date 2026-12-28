@@ -3170,7 +3170,7 @@ media GETs only.
   is saved), and the screens show the place this device last knew of the book
   (`NowPlaying.unreadPlace`), read through `atShownPlace` (`src/playback/shown-place.ts`, fe#729).
   A component that shows the live place or chapter reads it with `useShownPlayer`, never
-  `usePlayer`; a bookmark or a note made then lands there too. A move relative to the place (a skip,
+  `usePlayer` (the iOS widgets with `atShownPlace`, fe#734); a bookmark or a note made then lands there too. A move relative to the place (a skip,
   Previous/Next, the media keys) has nothing to count from there: it does nothing (`placeUnread`),
   its buttons disabled, until Retry has read the place or the listener chose one (a chapter, the
   seek bar), so it never saves over a newer place of another device's. Nor is a download that lands

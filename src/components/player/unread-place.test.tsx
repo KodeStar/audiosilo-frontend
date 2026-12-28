@@ -24,7 +24,14 @@ import type { ReactNode } from 'react';
 import { queryClient } from '@/api/provider';
 import { usePlaceIn } from '@/components/annotations/use-book-place';
 import i18n from '@/i18n';
-import { usePlayer } from '@/playback/store';
+import { selectBookKey, usePlayer } from '@/playback/store';
+import {
+  continueListeningProps,
+  sleepActivityProps,
+  sleepTiming,
+  widgetMark,
+  writeDecision,
+} from '@/widgets/widget-model';
 
 import { BookProgressLine } from './book-progress';
 import { addBookmarkHere } from './player-shortcuts';
@@ -86,6 +93,33 @@ it("counts the speed sheet's time left from there", async () => {
 it('offers the sleep timer the chapters from there on', async () => {
   await mountWithPortal(<SleepSheet visible onClose={jest.fn()} />);
   expect(screen.getByRole('button', { name: /^This chapter, Chapter 3,/ })).toBeTruthy();
+});
+
+// fe#734: the iOS widget said chapter 1 and 0% meanwhile.
+it('puts the widget there, and at a place chosen since', () => {
+  const props = () => continueListeningProps(usePlayer.getState(), i18n.t, undefined);
+  expect(props()).toMatchObject({ chapterTitle: 'Chapter 3', progress: 0.525 });
+  expect(props()?.timeLeft).toContain('31m');
+  const before = widgetMark(usePlayer.getState(), 0);
+  expect(before).toMatchObject({ chapterIndex: 2, position: 2100 });
+  const { unreadPlace: _, ...np } = usePlayer.getState().nowPlaying!;
+  usePlayer.setState({ nowPlaying: np });
+  expect(props()).toMatchObject({ chapterTitle: 'Chapter 1', progress: 0 });
+  expect(writeDecision(before, widgetMark(usePlayer.getState(), 0))).toBe('now');
+});
+
+it("counts the Live Activity's end of the chapter from there", () => {
+  const player = usePlayer.getState();
+  const timer = {
+    phase: 'running',
+    endsAt: null,
+    frozenAt: null,
+    pauseAtPosition: 3000,
+    bookKey: selectBookKey(player),
+  } as const;
+  const timing = sleepTiming(timer, player, 0);
+  expect(timing).toEqual({ endsAt: 900_000, pausedAt: 0 });
+  expect(sleepActivityProps(timing!, player, i18n.t, undefined)?.chapterTitle).toBe('Chapter 3');
 });
 
 it('bookmarks the place shown, as its button says', async () => {
