@@ -1,4 +1,4 @@
-import { type Insets, StyleSheet } from 'react-native';
+import { type Insets, Platform, StyleSheet } from 'react-native';
 
 /** Points per rem on iOS and Android (`polyfills.rem` in `uniwind.config.js`). */
 const NATIVE_REM = 14;
@@ -63,4 +63,15 @@ export function hasStop(el: unknown): boolean {
   for (let node = el as Node | null; node; node = node.parent)
     if (node.props.accessible === true) return true;
   return false;
+}
+
+/** Runs `body` as Android (`Platform.OS`), then puts the platform back. */
+export async function onAndroid(body: () => Promise<void>) {
+  const prevOS = Platform.OS;
+  Platform.OS = 'android';
+  try {
+    await body();
+  } finally {
+    Platform.OS = prevOS;
+  }
 }

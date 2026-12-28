@@ -21,7 +21,6 @@ jest.mock('expo-image', () => {
 jest.mock('@/components/library/cover-tile', () => ({ TileCaption: () => null }));
 
 /* eslint-disable import/first */
-import type { PodcastShow } from '@/api/types';
 import { BookScale } from '@/components/home/book-scale';
 import type { SmartShelf } from '@/components/home/home-model';
 import { SmartShelves } from '@/components/home/smart-shelves';
@@ -36,6 +35,7 @@ import { ListeningClock } from '@/components/you/stats/listening-clock';
 import { clockSummary } from '@/components/you/stats/stats-model';
 import { WeeklyBars } from '@/components/you/stats/weekly-bars';
 import { StoryBackground } from '@/components/you/year/story-background';
+import { podcastShow } from '@/testing/podcast-fixtures';
 import { sourcedUpcoming } from '@/testing/upcoming-fixtures';
 
 import { ProgressRing } from './progress-ring';
@@ -48,8 +48,6 @@ const smart: SmartShelf = {
   count: 1,
   covers: [{ connectionId: 'a', libraryId: 1, path: 'x', title: 'X' }],
 };
-
-const show = { library_id: 1, path: 's', title: 'Show', private: true } as unknown as PodcastShow;
 
 const upcoming = sourcedUpcoming({
   id: 'p',
@@ -67,7 +65,14 @@ const DRAWN: [name: string, el: () => ReactElement][] = [
   ['a smart shelf', () => <SmartShelves shelves={[smart]} />],
   [
     'a private show',
-    () => <ShowTile connectionId="a" show={show} width={100} onPress={jest.fn()} />,
+    () => (
+      <ShowTile
+        connectionId="a"
+        show={podcastShow({ private: true })}
+        width={100}
+        onPress={jest.fn()}
+      />
+    ),
   ],
   ['an upcoming cover', () => <UpcomingCover item={upcoming} width={100} />],
   ['a progress ring', () => <ProgressRing fraction={0.5} size={20} stroke={2} color="#000" />],

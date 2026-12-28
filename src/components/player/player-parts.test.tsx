@@ -54,7 +54,7 @@ import { useSettings } from '@/stores/settings';
 import { setFontScale } from '@/testing/font-scale';
 import { playerStoreMock } from '@/testing/player-store-mock';
 import { mountWithPortal } from '@/testing/render-overlay';
-import { expectNativeTarget, hasStop } from '@/testing/touch-target';
+import { expectNativeTarget, hasStop, onAndroid } from '@/testing/touch-target';
 
 import {
   CompanionChips,
@@ -122,13 +122,8 @@ describe('PlayerStatusLine', () => {
   });
 
   // fe#739: loose, touching it focused the whole column of controls.
-  it.each([
-    ['android', true],
-    ['ios', false],
-  ] as const)('on %s, it and the error line are stops of their own: %s', async (os, own) => {
-    const prevOS = Platform.OS;
-    Platform.OS = os;
-    try {
+  it('is a stop of its own on Android, as the error line is', () =>
+    onAndroid(async () => {
       const { snapshot } = usePlayer.getState();
       usePlayer.setState({ snapshot: { ...snapshot, state: 'error' } } as never);
       await mount(
@@ -137,12 +132,9 @@ describe('PlayerStatusLine', () => {
           <PlayerErrorLine />
         </>,
       );
-      expect(hasStop(screen.getByText(/40% of the book/))).toBe(own);
-      expect(hasStop(screen.getByText('Playback stopped. Your place is saved.'))).toBe(own);
-    } finally {
-      Platform.OS = prevOS;
-    }
-  });
+      expect(hasStop(screen.getByText(/40% of the book/))).toBe(true);
+      expect(hasStop(screen.getByText('Playback stopped. Your place is saved.'))).toBe(true);
+    }));
 
   it('becomes the Undo chip while a jump can be undone', async () => {
     useJumpUndo.setState({

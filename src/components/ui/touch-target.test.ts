@@ -1,6 +1,14 @@
 import { Platform } from 'react-native';
 
-import { minTarget, NATIVE_REM_PT, slopForPx, slopTo44, touchTarget } from './touch-target';
+import {
+  drawingPointerEvents,
+  minTarget,
+  NATIVE_REM_PT,
+  ownStop,
+  slopForPx,
+  slopTo44,
+  touchTarget,
+} from './touch-target';
 
 const prevOS = Platform.OS;
 afterEach(() => {
@@ -63,4 +71,16 @@ describe('touchTarget', () => {
       hitSlop: { top: 4, bottom: 4, left: 4, right: 4 },
     });
   });
+});
+
+// fe#739: TalkBack's exploring by touch needs both; VoiceOver and the web neither.
+it('lets drawings report the hover and gives loose words a stop on Android only', () => {
+  Platform.OS = 'android';
+  expect(drawingPointerEvents()).toBe('auto');
+  expect(ownStop()).toEqual({ accessible: true });
+  for (const os of ['ios', 'web'] as const) {
+    Platform.OS = os;
+    expect(drawingPointerEvents()).toBe('none');
+    expect(ownStop()).toEqual({});
+  }
 });
