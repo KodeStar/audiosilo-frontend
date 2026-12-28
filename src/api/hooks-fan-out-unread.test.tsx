@@ -36,8 +36,8 @@ jest.mock('@/api/provider', () => ({
   useCid: (id?: string) => id ?? 'a',
 }));
 jest.mock('@/api/reachability', () => ({
+  ...jest.requireActual('@/api/reachability'),
   noteFailure: jest.fn(),
-  useReachability: (sel: (s: object) => unknown) => sel({ online: {} }),
 }));
 jest.mock('@/playback/progress-sync', () => ({
   bookPlace: jest.fn(async () => null),

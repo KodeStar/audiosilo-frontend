@@ -2557,7 +2557,7 @@ describe("refreshing a downloaded book's chapters", () => {
       expect(useDownloads.getState().entries[key]).toBe(e);
     });
 
-    // The saved-place lists count no percent on them (`useOnSavedTimelines`).
+    // The saved-place lists count on them only while the server is away (`savedTimeline`).
     it("says a launch's seed is only a part of the book when the download ends early", async () => {
       const key = downloadKey('c1', 2, 'A/Book');
       const seeded = async (endsBefore?: string) => {

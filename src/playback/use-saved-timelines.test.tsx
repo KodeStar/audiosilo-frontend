@@ -73,7 +73,7 @@ describe('useOnSavedTimelines', () => {
     const { result } = await renderHook(() => useOnSavedTimelines(rows));
     expect(percents(result.current)).toEqual([75]);
     // As the Now card counts it.
-    expect(savedTimeline(rows[0], part).total).toBe(1000);
+    expect(savedTimeline(rows[0], part, undefined, false).total).toBe(1000);
     await setChapters('A', chapters(1010));
     expect(percents(result.current)).toEqual([74]);
   });
@@ -83,6 +83,7 @@ describe('useOnSavedTimelines', () => {
     const part = chapters(660);
     notePartChapters(part);
     await setChapters('A', part);
+    await setChapters('A', part, 'c2');
     const rows = [row('A'), { ...row('A'), connectionId: 'c2' }];
     const { result } = await renderHook(() => useOnSavedTimelines(rows));
     const online = (c1: boolean) =>

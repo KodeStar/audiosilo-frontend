@@ -42,7 +42,7 @@ import { linesFor, useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { bookSeriesNumber } from '@/lib/series-position';
 import { useOutOfReach } from '@/lib/server-away';
-import { FIGURES_WAIT_MS, useDelayed } from '@/lib/use-delayed';
+import { useHoldFigures } from '@/lib/use-delayed';
 import { useWidth } from '@/lib/use-width';
 import { fileOf } from '@/playback/book-queue';
 import { type PlacedProgress, savedTimeline } from '@/playback/progress-sync';
@@ -180,11 +180,7 @@ function NowCardBody({ at, saved, playable }: NowCardProps) {
   const outOfReach = useOutOfReach()(at.connectionId);
   const savedPlace = savedTimeline(saved, chapterData, book?.duration, outOfReach);
   const total = queue?.total || savedPlace.total;
-  // The figures wait for the chapters they are counted on: shown from the save's own length,
-  // the percent changed as they landed. Not for long, on a server slow to answer.
-  const counting = chaptersLoading && !queue;
-  const waitedEnough = useDelayed(counting, FIGURES_WAIT_MS);
-  const holdFigures = counting && !waitedEnough;
+  const holdFigures = useHoldFigures(chaptersLoading && !queue);
   // While a book is still loading the player reports 0: keep the saved place until it
   // has really moved. The saved place as Resume plays it: this device's file place read on
   // these chapters' files (`savedTimeline`).

@@ -1,18 +1,18 @@
 import { useCallback } from 'react';
 
 import { ApiError, isServerAwayError } from '@/api/client';
-import { useReachability } from '@/api/reachability';
+import { outOfReach, useReachability } from '@/api/reachability';
 import { ServerReadError } from '@/api/server-read-error';
 
 import { useDeviceOnline } from './device-online';
 
-/** Whether a connection's server can't be reached now: this device has no network, or the
- * server is marked down. Its downloads are then all there is of its books. */
+/** `outOfReach` of any connection as it is now: a server's downloads are then all there is of
+ * its books. */
 export function useOutOfReach(): (cid: string) => boolean {
   const servers = useReachability((s) => s.online);
   const deviceOnline = useDeviceOnline();
   return useCallback(
-    (cid: string) => !deviceOnline || servers[cid] === false,
+    (cid: string) => outOfReach(cid, servers, deviceOnline),
     [servers, deviceOnline],
   );
 }

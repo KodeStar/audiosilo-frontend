@@ -874,8 +874,8 @@ export function positionOn(
 export function savedTimeline(
   place: Pick<PlacedProgress, 'position' | 'duration' | 'file'> | undefined,
   chapters: Pick<ChaptersResponse, 'duration' | 'files'> | undefined,
-  bookDuration?: number,
-  outOfReach = false,
+  bookDuration: number | undefined,
+  outOfReach: boolean,
 ): { position: number; total: number } {
   const on = chapters && isPartChapters(chapters) && !outOfReach ? undefined : chapters;
   return {

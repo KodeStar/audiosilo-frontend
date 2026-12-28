@@ -3,15 +3,14 @@ import { useMemo, useSyncExternalStore } from 'react';
 
 import { queryClient } from '@/api/provider';
 import type { ChaptersResponse } from '@/api/types';
-import { isPartChapters } from '@/downloads/kept-offline';
+import { isPartChapters, notePartChapters } from '@/downloads/kept-offline';
 import { contentKey } from '@/lib/content-key';
 import { useOutOfReach } from '@/lib/server-away';
 
 import { type PlacedProgress, savedTimeline } from './progress-sync';
 
 type Row = PlacedProgress & { connectionId: string };
-/** `part`: a download's, that ends before its book does (`isPartChapters`). */
-type Timeline = Pick<ChaptersResponse, 'duration' | 'files'> & { part: boolean };
+type Timeline = Pick<ChaptersResponse, 'duration' | 'files'>;
 
 /** The timelines of the books whose chapters the query cache has held while a list is on
  * screen, by content key, read once for every list. One whose chapters left the cache keeps its
@@ -21,16 +20,15 @@ let known: ReadonlyMap<string, Timeline> | null = null;
 const listeners = new Set<() => void>();
 let stop: (() => void) | undefined;
 
-/** The timeline a cached query holds, when it is a book's chapters (`qk.chapters`). */
+/** The timeline a cached query holds, when it is a book's chapters (`qk.chapters`): a download's
+ * part of its book stays marked as one (`isPartChapters`). */
 function timelineIn(query: Query): [string, Timeline] | null {
   const [name, cid, libraryId, path] = query.queryKey;
   const data = query.state.data as ChaptersResponse | undefined;
   if (name !== 'chapters' || !data) return null;
-  const { duration, files } = data;
-  return [
-    contentKey(cid as string, libraryId as number, path as string),
-    { duration, files, part: isPartChapters(data) },
-  ];
+  const timeline = { duration: data.duration, files: data.files };
+  if (isPartChapters(data)) notePartChapters(timeline);
+  return [contentKey(cid as string, libraryId as number, path as string), timeline];
 }
 
 const cached = () =>
@@ -79,8 +77,7 @@ function subscribe(notify: () => void) {
   };
 }
 
-/** A row's place and length as Home's Now card and the player read them (`savedTimeline`): on a
- * download's part of its book only while its server is `outOfReach`, as they do. */
+/** A row's place and length as Home's Now card and the player read them (`savedTimeline`). */
 function onTimeline<R extends Row>(
   row: R,
   on: ReadonlyMap<string, Timeline>,
@@ -88,8 +85,8 @@ function onTimeline<R extends Row>(
 ): R {
   if (row.finished) return row;
   const timeline = on.get(contentKey(row.connectionId, row.library_id, row.path));
-  if (!timeline || (timeline.part && !outOfReach(row.connectionId))) return row;
-  const { position, total } = savedTimeline(row, timeline);
+  if (!timeline) return row;
+  const { position, total } = savedTimeline(row, timeline, undefined, outOfReach(row.connectionId));
   return position === row.position && total === row.duration
     ? row
     : { ...row, position, duration: total };
@@ -118,7 +115,8 @@ function placedRows<R extends Row>(rows: readonly R[], outOfReach: (cid: string)
  * (never asked for from here): a server's row can carry another length than its chapters add up
  * to, and a place saved in a download's order counts on its files, so a list said 55% beside
  * the Now card's 54%. The one place every list of saved places (`useAllProgressAll`) and every
- * tile's own (`useSavedProgress`) goes through, so they all say the same. A row nothing changed keeps its identity.
+ * tile's own (`useSavedProgress`) goes through, so they all say the same. A row nothing changed
+ * keeps its identity.
  */
 export function useOnSavedTimelines<R extends Row>(rows: readonly R[]): readonly R[] {
   const outOfReach = useOutOfReach();

@@ -24,10 +24,6 @@ jest.mock('@/lib/layout', () => ({
 }));
 // The chapters are those of a download that ends before its book does.
 let mockPart = false;
-jest.mock('@/downloads/kept-offline', () => ({
-  ...jest.requireActual('@/downloads/kept-offline'),
-  isPartChapters: () => mockPart,
-}));
 // The loaded book (none unless a test says) and its live place.
 let mockNowPlaying: object | null = null;
 let mockLive = 0;
@@ -106,41 +102,40 @@ jest.mock('@/api/hooks', () => ({
       ...(mockEpisode ? { episode: { show_path: 'Daily News' } } : {}),
     },
   }),
-  useChapters: () => ({
-    isLoading: mockChaptersLoading,
-    data: mockChaptersLoading
-      ? undefined
-      : {
-          duration: 3000,
-          files: mockFiles,
-          chapters: [
-            {
-              title: 'Prologue',
-              book_offset: 0,
-              file_index: 0,
-              file_path: 'a',
-              start: 0,
-              end: 1000,
-            },
-            {
-              title: mockSecondTitle,
-              book_offset: 1000,
-              file_index: 0,
-              file_path: 'a',
-              start: 1000,
-              end: 2000,
-            },
-            {
-              title: 'Bobbie',
-              book_offset: 2000,
-              file_index: 0,
-              file_path: 'a',
-              start: 2000,
-              end: 3000,
-            },
-          ].slice(0, mockChapterCount),
+  useChapters: () => {
+    const data = {
+      duration: 3000,
+      files: mockFiles,
+      chapters: [
+        {
+          title: 'Prologue',
+          book_offset: 0,
+          file_index: 0,
+          file_path: 'a',
+          start: 0,
+          end: 1000,
         },
-  }),
+        {
+          title: mockSecondTitle,
+          book_offset: 1000,
+          file_index: 0,
+          file_path: 'a',
+          start: 1000,
+          end: 2000,
+        },
+        {
+          title: 'Bobbie',
+          book_offset: 2000,
+          file_index: 0,
+          file_path: 'a',
+          start: 2000,
+          end: 3000,
+        },
+      ].slice(0, mockChapterCount),
+    };
+    if (mockPart) jest.requireActual('@/downloads/kept-offline').notePartChapters(data);
+    return { isLoading: mockChaptersLoading, data: mockChaptersLoading ? undefined : data };
+  },
   useBookmarks: () => ({ data: [{ position: 500 }] }),
   useBookMeta: (_lib: number, _path: string, enabled: boolean) => ({
     data: enabled

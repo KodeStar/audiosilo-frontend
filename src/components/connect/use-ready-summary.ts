@@ -18,7 +18,8 @@ import { adminConnection, adminConsoleUrl } from '@/lib/admin-console';
 import type { NamedChapter } from '@/lib/chapter-label';
 import { isPodcastLibrary } from '@/lib/library-kind';
 import { percentHeard } from '@/lib/progress-view';
-import { FIGURES_WAIT_MS, useDelayed } from '@/lib/use-delayed';
+import { useOutOfReach } from '@/lib/server-away';
+import { useHoldFigures } from '@/lib/use-delayed';
 import { savedTimeline } from '@/playback/progress-sync';
 import { useSession } from '@/stores/session';
 
@@ -94,12 +95,11 @@ export function useReadySummary(connectionId: string): ReadySummary {
   const resumeAt = useResumePosition(target, at?.position, 60);
   const chapter = useChapterAt(target, resumeAt);
   const position = resumeAt ?? 0;
-  const { total } = savedTimeline(at, chapters, book?.duration);
-  // Once its chapters are read (or won't be, or not soon): said before, the percent changed
-  // under the reader's eyes.
-  const waitedEnough = useDelayed(chaptersLoading, FIGURES_WAIT_MS);
+  const outOfReach = useOutOfReach()(connectionId);
+  const { total } = savedTimeline(at, chapters, book?.duration, outOfReach);
+  const holdFigures = useHoldFigures(chaptersLoading);
   const place: ReadyPlace | null =
-    target && book && (!chaptersLoading || waitedEnough)
+    target && book && !holdFigures
       ? {
           book: target,
           title: book.title,

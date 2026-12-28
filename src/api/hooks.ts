@@ -4316,7 +4316,7 @@ const NO_ROWS: never[] = [];
  * already fetched: a mount never refetches it (a grid mounts tiles as it scrolls), and
  * only a connection whose list was never read fetches it once. On the book's own timeline
  * (`useOnSavedTimelines`), so a tile says the percent the lists do. The tile re-renders only
- * when its own row changes.
+ * when its own row changes, or a server or the network goes or comes back.
  */
 export function useSavedProgress(
   libraryId: number,
@@ -4332,7 +4332,10 @@ export function useSavedProgress(
     refetchOnMount: false,
   });
   const row = useQueryPendingFinish(cid, libraryId, path, enabled && !!client, query) ?? query.data;
-  const rows = useMemo(() => (row ? [{ ...row, connectionId: cid }] : NO_ROWS), [row, cid]);
+  const rows = useMemo(
+    () => (enabled && row ? [{ ...row, connectionId: cid }] : NO_ROWS),
+    [enabled, row, cid],
+  );
   return useOnSavedTimelines(rows)[0];
 }
 
