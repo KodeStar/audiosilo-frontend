@@ -69,6 +69,8 @@ export type KeepAheadSlot = { book: AheadBook; state: SlotState };
 
 /** The plan's summary for the Downloads page:
  * - `off`: the setting is off; `never`: automatic downloads are off;
+ * - `unknown`: it is on, but nothing says yet what there is to keep (the first plan is still
+ *   to come, or the servers could not be read);
  * - `idle`: nothing is loaded, or nothing comes after it;
  * - `waiting` (for Wi-Fi), `no-space`, `working` (something is downloading or starting);
  * - `failed`: a download of the window stopped (the listener retries it);
@@ -78,6 +80,7 @@ export type KeepAheadSlot = { book: AheadBook; state: SlotState };
 export type KeepAheadStatus =
   | 'off'
   | 'never'
+  | 'unknown'
   | 'idle'
   | 'waiting'
   | 'no-space'

@@ -3267,6 +3267,7 @@
         "demo_account": "La démo ne lit que les épisodes déjà présents sur le serveur.",
         "too_large": "Cet épisode est trop volumineux pour votre serveur.",
         "identity_changed": "Cet épisode a changé dans son flux. Ouvrez l'émission pour le retrouver.",
+        "enclosure_missing": "L'audio de cet épisode n'est plus dans le flux.",
         "signed_out": "Vous êtes déconnecté de ce serveur. Reconnectez-vous, puis réessayez.",
         "no_access": "Ce compte n'a pas accès à cet épisode.",
         "proxy_refused": "Le proxy de connexion du serveur a refusé cet appareil. Mettez à jour les en-têtes de proxy dans Compte, puis réessayez.",

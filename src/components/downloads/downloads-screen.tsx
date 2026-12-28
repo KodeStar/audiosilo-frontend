@@ -16,9 +16,9 @@ import {
   growingBytes,
   grownSince,
   isEpisodeEntry,
+  listSignature,
   orphanDownloads,
   type ServerRef,
-  statusSignature,
   storageBar,
   visibleDownloads,
   webUnsupportedReason,
@@ -92,9 +92,9 @@ export function DownloadsScreen() {
   const scroller = useRef<ScrollViewInstance>(null);
   const reducedMotion = useReducedMotion();
 
-  // The page re-renders when a download starts, lands, fails or goes; a running row
-  // follows its own progress (`ActiveRow`).
-  const signature = useDownloads((s) => statusSignature(s.entries));
+  // The page re-renders when a download starts, lands, fails, goes or changes its place in the
+  // queue; a running row follows its own progress (`ActiveRow`).
+  const signature = useDownloads((s) => listSignature(s.entries));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- re-read on the signature
   const entries = useMemo(() => useDownloads.getState().entries, [signature]);
   const supported = useDownloads((s) => s.supported);

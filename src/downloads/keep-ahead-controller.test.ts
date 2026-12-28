@@ -34,6 +34,7 @@ jest.mock('@/downloads/store', () => ({
 import { resolveClient } from '@/api/connection-clients';
 import { qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
+import { noteSuccess, useReachability } from '@/api/reachability';
 import { engine } from '@/downloads/engine';
 import { runKeepAhead, startKeepAhead, useKeepAhead } from '@/downloads/keep-ahead-controller';
 import { SETTLE_MS } from '@/downloads/plan-runner';
@@ -288,7 +289,7 @@ describe('runKeepAhead', () => {
   it('plans nothing, quietly, when the server is unreachable', async () => {
     client.serverInfo.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await runKeepAhead();
-    expect(useKeepAhead.getState().status).toBe('idle');
+    expect(useKeepAhead.getState().status).toBe('unknown');
     expect(download).not.toHaveBeenCalled();
   });
 
@@ -485,6 +486,177 @@ describe('startKeepAhead', () => {
       await drain();
       expect(useKeepAhead.getState().status).toBe('working');
     });
+  });
+
+  // fe#732: the store asks the network rule once, as a book starts, and a next book's turn in
+  // the queue passes it by on mobile data.
+  describe('a next book started on mobile data', () => {
+    let stop: () => void;
+    const settle = async () => {
+      await jest.advanceTimersByTimeAsync(SETTLE_MS);
+      await drain();
+    };
+    const network = async (allowed: boolean) => {
+      (canAutoDownload as jest.Mock).mockResolvedValue(allowed);
+      (onNetworkChange as jest.Mock).mock.calls.at(-1)?.[0]();
+      await settle();
+    };
+    const load = async (path: string | null) => {
+      const prev = usePlayer.getState();
+      const next = { nowPlaying: path ? { connectionId: 'c1', libraryId: 1, path } : null };
+      (usePlayer.getState as jest.Mock).mockReturnValue(next);
+      (usePlayer.subscribe as jest.Mock).mock.calls.at(-1)?.[0](next, prev);
+      await settle();
+    };
+    const hold = (path: string, status: string, origin = 'keep-ahead') => {
+      entries[`c1:1:${path}`] = { status, origin, bytes: 0, totalBytes: 1, manifest: {} } as never;
+    };
+    beforeEach(async () => {
+      jest.useFakeTimers();
+      useSettings.setState({ keepAhead: 1 });
+      stop = startKeepAhead();
+      await settle();
+      await settle();
+      await network(false);
+      download.mockReset().mockResolvedValue('queued');
+      await load('B2');
+      expect(queued()).toEqual([]);
+    });
+    afterEach(() => stop());
+
+    it('is downloaded first once the rule allows it, and asked no more once it is here', async () => {
+      await network(true);
+      expect(queued()).toEqual(['B2:keep-ahead', 'B3:keep-ahead']);
+      // Its turn came on mobile data again: dropped, so asked once more.
+      await network(false);
+      await network(true);
+      expect(queued().filter((b) => b === 'B2:keep-ahead')).toHaveLength(2);
+      for (const path of ['B2', 'B3']) hold(path, 'downloaded');
+      await network(true);
+      // Gone since (its room was wanted): not fetched again.
+      delete entries['c1:1:B2'];
+      download.mockClear();
+      await network(true);
+      expect(queued()).toEqual([]);
+    });
+
+    it.each(['queued', 'downloading'])('is left alone while it is %s', async (status) => {
+      hold('B2', status);
+      await network(true);
+      expect(queued()).toEqual(['B3:keep-ahead']);
+      // Passed by after all.
+      delete entries['c1:1:B2'];
+      await network(true);
+      expect(queued()).toContain('B2:keep-ahead');
+    });
+
+    it('stays as it is on mobile data, and with automatic downloads on Never', async () => {
+      await network(false);
+      useSettings.setState({ autoDownloadNext: 'never' });
+      await network(true);
+      expect(queued()).toEqual([]);
+    });
+
+    it('does not start when the Wi-Fi goes again while its item is read', async () => {
+      (queryClient as QueryClient).clear();
+      client.item.mockClear();
+      // The page's status, then the plan, then the start.
+      (canAutoDownload as jest.Mock)
+        .mockResolvedValue(false)
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(true);
+      (onNetworkChange as jest.Mock).mock.calls.at(-1)?.[0]();
+      await settle();
+      expect(client.item).toHaveBeenCalledWith(1, 'B2', expect.anything());
+      expect(queued()).toEqual([]);
+    });
+
+    it('is not started again once the listener cancelled or removed it', async () => {
+      (isDeclined as jest.Mock).mockImplementation((_c, _l, path: string) => path === 'B2');
+      await network(true);
+      expect(queued()).toEqual(['B3:keep-ahead']);
+    });
+
+    it('is not retried after its download failed', async () => {
+      hold('B2', 'error');
+      await network(true);
+      delete entries['c1:1:B2'];
+      await network(true);
+      expect(queued()).not.toContain('B2:keep-ahead');
+    });
+
+    it('is asked about again, before the next ones, once room may have come free', async () => {
+      const refuse = (paths: string[]) =>
+        download.mockImplementation(async (_c, _l, item: Book) =>
+          paths.includes(item.rel_path) ? 'no-space' : 'queued',
+        );
+      hold('Full', 'downloaded'); // the marks for room outlive a test, for this registry
+      refuse(['B2', 'B3']);
+      await network(true);
+      expect(queued()).toEqual(['B2:keep-ahead', 'B3:keep-ahead']);
+      // Nothing freed room: neither is asked about.
+      download.mockClear();
+      await network(true);
+      expect(queued()).toEqual([]);
+      hold('Other', 'downloaded');
+      refuse([]);
+      await network(true);
+      expect(queued()).toEqual(['B2:keep-ahead', 'B3:keep-ahead']);
+    });
+
+    it('is not started again once cancelled or removed, room or not', async () => {
+      hold('Full 2', 'downloaded');
+      download.mockResolvedValue('no-space');
+      await network(true);
+      expect(queued()).toContain('B2:keep-ahead');
+      (isDeclined as jest.Mock).mockImplementation((_c, _l, path: string) => path === 'B2');
+      hold('Other', 'downloaded');
+      download.mockClear();
+      await network(true);
+      expect(queued()).toEqual(['B3:keep-ahead']);
+    });
+
+    it('is left alone once another book plays', async () => {
+      await load(null);
+      await load('B5');
+      await network(true);
+      expect(queued()).toEqual([]);
+    });
+
+    it('is still asked about when the same book is loaded again', async () => {
+      await load(null);
+      await load('B2');
+      await network(true);
+      expect(queued()).toContain('B2:keep-ahead');
+    });
+
+    it('is left alone once it is finished', async () => {
+      progress = [{ library_id: 1, path: 'B2', finished: true }];
+      (queryClient as QueryClient).clear();
+      await network(true);
+      expect(queued()).toEqual(['B3:keep-ahead']);
+    });
+  });
+
+  // Another Wi-Fi or a VPN reads as the same network (`onNetworkChange` says nothing).
+  it('plans again once the server of the loaded book answers after it was down', async () => {
+    jest.useFakeTimers();
+    client.serverInfo.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const stop = startKeepAhead();
+    const back = async (cid: string) => {
+      useReachability.setState({ online: { [cid]: false } });
+      noteSuccess(cid);
+      await jest.advanceTimersByTimeAsync(SETTLE_MS);
+      await drain();
+    };
+    await jest.advanceTimersByTimeAsync(SETTLE_MS);
+    await drain();
+    expect(useKeepAhead.getState().status).toBe('unknown');
+    await back('c2');
+    expect(queued()).toEqual([]);
+    await back('c1');
+    expect(queued()).toEqual(['B2:keep-ahead', 'B3:keep-ahead']);
+    stop();
   });
 
   it("plans again when the launch's offline check says this browser keeps nothing", async () => {

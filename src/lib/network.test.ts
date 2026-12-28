@@ -70,18 +70,48 @@ describe('canAutoDownload', () => {
   });
 });
 
+const wifi = { isConnected: true, type: Network.NetworkStateType.WIFI };
+const cellular = { isConnected: true, type: Network.NetworkStateType.CELLULAR };
+/** The device on `os` with network events: `report` sends one to the last listener. */
+function watched(os: typeof Platform.OS) {
+  Platform.OS = os;
+  const remove = jest.fn();
+  const add = jest.fn((_fn: (s: Network.NetworkState) => void) => ({ remove }));
+  (Network as unknown as { addNetworkStateListener: unknown }).addNetworkStateListener = add;
+  return { remove, report: (s: Network.NetworkState) => add.mock.calls.at(-1)?.[0](s) };
+}
+
 describe('onNetworkChange', () => {
   it('subscribes to the native network events and unsubscribes', () => {
-    const remove = jest.fn();
-    const add = jest.fn(() => ({ remove }));
-    (Network as unknown as { addNetworkStateListener: unknown }).addNetworkStateListener = add;
-    Platform.OS = 'ios';
+    const { report, remove } = watched('ios');
+    mockGetState.mockReturnValueOnce(new Promise(() => {}));
     const listener = jest.fn();
     const off = onNetworkChange(listener);
-    (add.mock.calls[0] as unknown as [() => void])[0]();
-    expect(listener).toHaveBeenCalled();
+    // Before the first read answers, whether it changed can't be told: it may have.
+    report(wifi);
+    expect(listener).toHaveBeenCalledTimes(1);
     off();
     expect(remove).toHaveBeenCalled();
+  });
+
+  // fe#721: Android reports the network again about every 3 s.
+  it('says nothing of the same network reported again', async () => {
+    const { report } = watched('android');
+    mockGetState.mockResolvedValueOnce(wifi);
+    const listener = jest.fn();
+    onNetworkChange(listener);
+    await Promise.resolve();
+    await Promise.resolve();
+    report({ ...wifi });
+    report({ ...wifi });
+    expect(listener).not.toHaveBeenCalled();
+    const none = { isConnected: false, type: Network.NetworkStateType.NONE };
+    for (const next of [none, cellular, wifi, { ...wifi, isInternetReachable: true }]) {
+      listener.mockClear();
+      report(next);
+      report({ ...next });
+      expect(listener).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('subscribes to nothing on the web', () => {
@@ -92,18 +122,12 @@ describe('onNetworkChange', () => {
 
 describe('watchLanBack', () => {
   it('calls back only when Wi-Fi or Ethernet comes back after it was gone', async () => {
-    const remove = jest.fn();
-    const add = jest.fn(() => ({ remove }));
-    (Network as unknown as { addNetworkStateListener: unknown }).addNetworkStateListener = add;
-    Platform.OS = 'android';
-    const wifi = { isConnected: true, type: Network.NetworkStateType.WIFI };
-    const cellular = { isConnected: true, type: Network.NetworkStateType.CELLULAR };
+    const { report: fire, remove } = watched('android');
     mockGetState.mockResolvedValueOnce(wifi);
     const back = jest.fn();
     const off = watchLanBack(back);
     await Promise.resolve();
     await Promise.resolve();
-    const fire = (add.mock.calls[0] as unknown as [(s: unknown) => void])[0];
     fire(wifi);
     expect(back).not.toHaveBeenCalled();
     fire(cellular);

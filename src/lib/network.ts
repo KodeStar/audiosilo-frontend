@@ -32,22 +32,51 @@ export async function canAutoDownload(mode: AutoDownloadMode): Promise<boolean> 
 const isLanType = (type: Network.NetworkStateType | undefined): boolean =>
   type === Network.NetworkStateType.WIFI || type === Network.NetworkStateType.ETHERNET;
 
-/** Calls `listener` whenever the device's network changes (native: Wi-Fi coming back);
- * returns the unsubscribe. The web reports nothing, and a platform without network
- * events subscribes to nothing. */
-export function onNetworkChange(listener: () => void): () => void {
+/** What makes two network reports the same one: Android reports its network again every few
+ * seconds, changed or not (the signal's strength moved). */
+export const networkKey = (
+  s: Pick<Network.NetworkState, 'isConnected' | 'type' | 'isInternetReachable'>,
+): string => `${s.type}|${s.isConnected}|${s.isInternetReachable}`;
+
+/** Calls `changed` each time `read` of the device's network says something else than before
+ * (`was`: undefined for a report that beats the first read). Returns the stop; the web, and a
+ * platform without network events, report nothing. */
+function watchNetwork<T>(
+  read: (s: Network.NetworkState) => T,
+  changed: (now: T, was: T | undefined) => void,
+): () => void {
   if (Platform.OS === 'web') return () => undefined;
+  let was: T | undefined;
   try {
-    const sub = Network.addNetworkStateListener(() => listener());
+    const sub = Network.addNetworkStateListener((s) => {
+      const now = read(s);
+      if (now === was) return;
+      const before = was;
+      was = now;
+      changed(now, before);
+    });
+    void Promise.resolve(Network.getNetworkStateAsync()).then(
+      (s) => {
+        was ??= read(s);
+      },
+      () => undefined,
+    );
     return () => sub.remove();
   } catch {
     return () => undefined;
   }
 }
 
+/** Calls `listener` whenever the device's network changes (native: Wi-Fi coming back, or a
+ * Wi-Fi that now reaches the internet); returns the unsubscribe. Another network of the same
+ * kind (a second Wi-Fi, a VPN over it) can read the same and say nothing: a caller that needs
+ * its server listens for it too (`onReconnect`). */
+export function onNetworkChange(listener: () => void): () => void {
+  return watchNetwork(networkKey, () => listener());
+}
+
 /** Wi-Fi or Ethernet connected (a Cast device is on the local network). */
-const onLan = (s: Network.NetworkState | undefined): boolean =>
-  s?.isConnected === true && isLanType(s.type);
+const onLan = (s: Network.NetworkState): boolean => s.isConnected === true && isLanType(s.type);
 
 /**
  * Calls `fn` each time the device is back on a local network (Wi-Fi or Ethernet connected after
@@ -56,24 +85,9 @@ const onLan = (s: Network.NetworkState | undefined): boolean =>
  * Returns the stop; the web reports nothing.
  */
 export function watchLanBack(fn: () => void): () => void {
-  if (Platform.OS === 'web') return () => undefined;
-  let was: boolean | undefined;
-  try {
-    const sub = Network.addNetworkStateListener((s) => {
-      const now = onLan(s);
-      if (was === false && now) fn();
-      was = now;
-    });
-    void Promise.resolve(Network.getNetworkStateAsync()).then(
-      (s) => {
-        was ??= onLan(s);
-      },
-      () => undefined,
-    );
-    return () => sub.remove();
-  } catch {
-    return () => undefined;
-  }
+  return watchNetwork(onLan, (now, was) => {
+    if (was === false && now) fn();
+  });
 }
 
 /** Is the device on a local network now (Wi-Fi or Ethernet connected)? False when it can't

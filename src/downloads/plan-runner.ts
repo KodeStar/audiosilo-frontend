@@ -61,12 +61,12 @@ const unavailable = new Set<string>();
 const tooBig = new Map<DownloadOrigin, { registry: string; keys: ReadonlySet<string> }>();
 
 /** The books turned away for room for `origin`, while the registry is as it was then. */
-function tooBigFor(origin: DownloadOrigin): ReadonlySet<string> {
+export function tooBigFor(origin: DownloadOrigin): ReadonlySet<string> {
   const marks = tooBig.get(origin);
   return marks?.registry === registrySignature() ? marks.keys : new Set();
 }
 
-function markTooBig(origin: DownloadOrigin, key: string) {
+export function markTooBig(origin: DownloadOrigin, key: string) {
   const keys = new Set([...tooBigFor(origin), key]);
   tooBig.set(origin, { registry: registrySignature(), keys });
 }
@@ -76,7 +76,7 @@ function markTooBig(origin: DownloadOrigin, key: string) {
  * Resolves what the downloads store did with it, the network rule's answer when it no longer
  * lets it start, or `gone` for a latest episode its server let go of since the list said it was
  * there: the lists now say so, which plans again without it. */
-async function startOne(
+export async function startOne(
   book: AheadBook,
   origin: DownloadOrigin,
   current: () => boolean,

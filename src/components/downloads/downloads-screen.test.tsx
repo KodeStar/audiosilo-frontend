@@ -247,6 +247,22 @@ describe('DownloadsScreen', () => {
     expect(mockPress).toHaveBeenCalledWith('(library)');
   });
 
+  // The store moves a waiting next book to the front as it is started, its status the same.
+  it('moves a waiting next book up as it is started, with the page open', async () => {
+    const waiting = (title: string, origin: DownloadEntry['origin'], savedAt: string) => {
+      const [key, e] = entry(title, 'queued', { origin });
+      return [key, { ...e, manifest: { ...e.manifest, savedAt } }] as [string, DownloadEntry];
+    };
+    const next = waiting('Next', 'keep-ahead', '2026-10-01');
+    const started = waiting('Started', 'auto', '2026-10-02');
+    setEntries(next, started);
+    await mount();
+    const listed = () => screen.getAllByText(/^(Next|Started)$/).map((n) => n.props.children);
+    expect(listed()).toEqual(['Started', 'Next']);
+    await act(() => setEntries(waiting('Next', 'auto', '2026-10-03'), started));
+    expect(listed()).toEqual(['Next', 'Started']);
+  });
+
   it('lists a running, a waiting and a failed download, with honest failure copy', async () => {
     setEntries(
       entry('Running', 'downloading', { progress: 0.4, bytes: 400, totalBytes: 1000 }),

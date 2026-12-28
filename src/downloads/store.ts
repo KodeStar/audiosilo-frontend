@@ -97,6 +97,7 @@ import {
   type DownloadOrigin,
   type DownloadOutcome,
   type DownloadStatus,
+  inProgress,
   isPlannedAhead,
   makesWay,
   type StorageEstimate,
@@ -613,13 +614,17 @@ function queueBook(
   if (existing && existing.status !== 'error') {
     // One planned ahead that the listener asks for is theirs from now on: never pruned, nor
     // turned away at its turn (`turnedAway`). (Another tab's running one is that tab's to save.)
-    // A next book still waiting that they start goes as the book they started (`turnOf`).
+    // A next book still waiting that they start goes as the book they started (`turnOf`), before
+    // those started earlier.
     const taken =
       origin === 'listener'
         ? isPlannedAhead(existing.origin)
         : origin === 'auto' && existing.origin === 'keep-ahead' && existing.status === 'queued';
     if (taken && !away[key]) {
-      patchEntry(key, { origin });
+      patchEntry(
+        key,
+        origin === 'auto' ? { origin, manifest: goesNext(key, existing) } : { origin },
+      );
       void persist();
     }
     return done('exists'); // queued/downloading/done
@@ -694,6 +699,16 @@ function begin(
     const retry = owed || (fetchFailed && origin === 'listener');
     awaitEpisode(key, connectionId, libraryId, book, chapterData, origin, retry);
   } else enqueue(key, connectionId, libraryId, book, chapterData, origin);
+}
+
+/** Move the waiting `key` to the front of the queue, as a book started now joins it
+ * (`enqueue`). Returns its manifest, saved now: the Downloads page orders by that. */
+function goesNext(key: string, { manifest }: DownloadEntry): DownloadManifest {
+  const idx = queue.indexOf(key);
+  if (idx < 0) return manifest;
+  queue.splice(idx, 1);
+  queue.unshift(key);
+  return { ...manifest, savedAt: new Date().toISOString() };
 }
 
 /** Put a book's entry in the registry as `queued` (saved at once): its manifest from `book`
@@ -1642,10 +1657,6 @@ export function followStoredRegistry(raw: string | null): void {
   }
   followStored(parsed);
 }
-
-/** Whether a download is on its way (waiting its turn or its server, or transferring). */
-const inProgress = (e: DownloadEntry | undefined): e is DownloadEntry =>
-  e?.status === 'queued' || e?.status === 'downloading';
 
 /** `record` without `keys` (the same object when it holds none of them). */
 function without<T>(record: Record<string, T>, keys: readonly string[]): Record<string, T> {

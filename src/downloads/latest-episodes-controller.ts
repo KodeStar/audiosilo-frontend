@@ -14,6 +14,7 @@ import {
   qk,
 } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
+import { onReconnect } from '@/api/reachability';
 import type { PodcastEpisode, PodcastEpisodePage, PodcastShow, Progress } from '@/api/types';
 import { isOffScreen, onAppStateEdge } from '@/lib/app-activity';
 import { contentKey, contentKeyOf } from '@/lib/content-key';
@@ -27,7 +28,7 @@ import { readLocalPlaces, resumeLookupOf } from '@/playback/progress-sync';
 import { selectBookKey, usePlayer } from '@/playback/store';
 import { activeProfile, profileConnectionIds, useProfiles } from '@/stores/profiles';
 import { useSession } from '@/stores/session';
-import { followKeepEpisodes, useSettings } from '@/stores/settings';
+import { useSettings } from '@/stores/settings';
 
 import type { KeepAheadStatus } from './keep-ahead';
 import {
@@ -206,7 +207,8 @@ export async function runLatestEpisodes(active = () => true): Promise<void> {
   const people = peopleSignature();
   // Until the registry and the people on this device have been read, everything looks
   // missing, or everyone's: wait for them.
-  if (!supported || !hydrated || !useProfiles.getState().hydrated) return publish('idle');
+  if (!hydrated || !useProfiles.getState().hydrated) return publish('unknown');
+  if (!supported) return publish('idle');
   if (activeProfile()?.kids) return publish('idle');
   const settings = settingsSignature();
   const current = () =>
@@ -215,10 +217,13 @@ export async function runLatestEpisodes(active = () => true): Promise<void> {
   if (!current()) return;
   if (network === 'never') return publish('never');
   try {
+    // Null: nothing to follow there; undefined: it could not be read.
     const answers = await Promise.all(
-      profileConnectionIds().map((cid) => readFollowed(cid).catch(() => null)),
+      profileConnectionIds().map((cid) => readFollowed(cid).catch(() => undefined)),
     );
-    const read = answers.filter((a): a is Followed => a !== null);
+    const read = answers.filter((a): a is Followed => !!a);
+    const unread =
+      answers.includes(undefined) || read.some((r) => r.shows.some((s) => s.episodes === null));
     const placeAtStart = await placesIn(read);
     const shows = latestByShow(
       read.flatMap((r) => r.shows),
@@ -232,7 +237,8 @@ export async function runLatestEpisodes(active = () => true): Promise<void> {
       window: latestWindow(shows, placeAtStart),
       origin: 'episodes',
       current,
-      publish,
+      // Nothing to keep is only true of lists that were read.
+      publish: (status) => publish(status === 'idle' && unread ? 'unknown' : status),
     });
     if (!plan) return;
     // The starts can take long (each reads its item from its server), and one of
@@ -256,7 +262,7 @@ export async function runLatestEpisodes(active = () => true): Promise<void> {
       await useDownloads.getState().prune(e.connectionId, e.libraryId, e.path);
     }
   } catch {
-    if (current()) publish('idle');
+    if (current()) publish('unknown');
   }
 }
 
@@ -282,9 +288,9 @@ const inOneTab = tabLock('audiosilo-latest-episodes');
  * Plan whenever an input changes: the two settings, the person listening, the downloads
  * registry, the followed shows or an episode list read again (or marked to be: a follow or an
  * unfollow, with nothing on screen that reads them), an item finished, the network (native:
- * Wi-Fi coming back), and the app coming back in front. All but the settings are
- * watched only while the settings let it work. Returns a teardown. Not started by the car's
- * stack: a car session starts what it needs to play.
+ * Wi-Fi coming back), a server answering again after it was down, and the app coming back in
+ * front. All but the settings are watched only while the settings let it work. Returns a
+ * teardown. Not started by the car's stack: a car session starts what it needs to play.
  */
 export const startLatestEpisodes = sharedStart(runLatestEpisodesController);
 
@@ -324,6 +330,11 @@ function runLatestEpisodesController(): () => void {
         }
       }),
       onNetworkChange(schedule),
+      // Another Wi-Fi or a VPN can look like the same network there: a server answering again
+      // says it.
+      onReconnect((cid) => {
+        if (profileConnectionIds().includes(cid)) schedule();
+      }),
       onAppStateEdge(isOffScreen, (away) => {
         if (!away) schedule();
       }),
@@ -340,7 +351,6 @@ function runLatestEpisodesController(): () => void {
     }
   };
   let last = settingsSignature();
-  const unfollowTabs = followKeepEpisodes();
   const unsubscribe = useSettings.subscribe(() => {
     if (settingsSignature() === last) return;
     last = settingsSignature();
@@ -350,7 +360,6 @@ function runLatestEpisodesController(): () => void {
 
   return () => {
     stop();
-    unfollowTabs();
     unsubscribe();
     for (const off of inputs) off();
   };

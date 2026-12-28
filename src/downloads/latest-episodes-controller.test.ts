@@ -16,13 +16,28 @@ jest.mock('@/api/provider', () => {
   };
 });
 jest.mock('@/api/connection-clients', () => ({ resolveClient: jest.fn() }));
-const mockNetworkListeners = new Set<() => void>();
-jest.mock('@/lib/network', () => ({
-  canAutoDownload: jest.fn(async () => true),
-  onNetworkChange: (fn: () => void) => {
+// The device's network, as expo-network reports it (`onNetworkChange` is the real one).
+type Net = { type: string; isConnected: boolean; isInternetReachable: boolean };
+const WIFI: Net = { type: 'WIFI', isConnected: true, isInternetReachable: true };
+const CELLULAR: Net = { ...WIFI, type: 'CELLULAR' };
+let mockNet = WIFI;
+const mockNetworkListeners = new Set<(s: Net) => void>();
+jest.mock('expo-network', () => ({
+  ...jest.requireActual('expo-network'),
+  getNetworkStateAsync: async () => mockNet,
+  addNetworkStateListener: (fn: (s: Net) => void) => {
     mockNetworkListeners.add(fn);
-    return () => mockNetworkListeners.delete(fn);
+    return { remove: () => mockNetworkListeners.delete(fn) };
   },
+}));
+/** The device reports `net`, whether or not it changed. */
+const reportNetwork = (net: Net) => {
+  mockNet = net;
+  mockNetworkListeners.forEach((fn) => fn(net));
+};
+jest.mock('@/lib/network', () => ({
+  ...jest.requireActual('@/lib/network'),
+  canAutoDownload: jest.fn(async () => true),
 }));
 const mockAppListeners = new Set<(away: boolean) => void>();
 jest.mock('@/lib/app-activity', () => ({
@@ -87,6 +102,7 @@ jest.mock('@/downloads/store', () => {
 import { resolveClient } from '@/api/connection-clients';
 import { qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
+import { noteSuccess, useReachability } from '@/api/reachability';
 import { engine } from '@/downloads/engine';
 import {
   runLatestEpisodes,
@@ -206,6 +222,7 @@ beforeEach(() => {
     return true;
   });
   useDownloads.setState({ entries: {}, supported: true, hydrated: true, download, prune });
+  mockNet = WIFI;
   mockLoaded = null;
   mockMirror = {};
   mockPending = [];
@@ -247,6 +264,27 @@ describe('runLatestEpisodes', () => {
     useDownloads.setState({ supported: true, hydrated: false });
     await runLatestEpisodes();
     expect(requests()).toBe(0);
+  });
+
+  // fe#721: no episodes is said only of lists that were read.
+  it('says nothing is there to keep only once it has read what is', async () => {
+    const said = async () => {
+      (queryClient as QueryClient).clear();
+      await runLatestEpisodes();
+      return useLatestEpisodes.getState().status;
+    };
+    servers.c1.episodes = [];
+    expect(await said()).toBe('idle');
+    clients.c1.podcastEpisodes.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    expect(await said()).toBe('unknown');
+    servers.c1.down = true;
+    expect(await said()).toBe('unknown');
+    servers.c1.down = false;
+    mockPeople = { ...mockPeople, hydrated: false };
+    expect(await said()).toBe('unknown');
+    mockPeople = { ...mockPeople, hydrated: true };
+    useDownloads.setState({ hydrated: false });
+    expect(await said()).toBe('unknown');
   });
 
   it('waits for Wi-Fi with what it has kept', async () => {
@@ -619,6 +657,17 @@ describe('startLatestEpisodes', () => {
     expect(useLatestEpisodes.getState().status).toBe('off');
   });
 
+  // fe#721: Android reports the network again about every 3 s, changed or not, and each report
+  // put the plan off once more.
+  it('makes its first plan on time while the device keeps reporting the same network', async () => {
+    stop = startLatestEpisodes();
+    for (let i = 0; i < 2; i++) {
+      reportNetwork(WIFI);
+      await jest.advanceTimersByTimeAsync(3000);
+    }
+    expect(queued()).toEqual(['c1:Show/3.mp3:episodes']);
+  });
+
   // The list is a few minutes old: its item, read before the start, knows better.
   it('takes the next one for an episode its server let go of since the list', async () => {
     setEntries(entry('c1', 'Show/1.mp3'));
@@ -681,7 +730,14 @@ describe('startLatestEpisodes', () => {
       void qc.setQueryData(qk.allProgress('c1'), [{ ...row, finished }]);
     expect(await planned(places(false))).toBe(false);
     expect(await planned(places(true))).toBe(true);
-    expect(await planned(() => mockNetworkListeners.forEach((fn) => fn()))).toBe(true);
+    expect(await planned(() => reportNetwork(CELLULAR))).toBe(true);
+    // Another Wi-Fi or a VPN reads as the same network: the server back says it.
+    const back = (cid: string) => () => {
+      useReachability.setState({ online: { [cid]: false } });
+      noteSuccess(cid);
+    };
+    expect(await planned(back('c1'))).toBe(true);
+    expect(await planned(back('c9'))).toBe(false);
     expect(await planned(() => mockAppListeners.forEach((fn) => fn(true)))).toBe(false);
     expect(await planned(() => mockAppListeners.forEach((fn) => fn(false)))).toBe(true);
     const listening = (ids: string[]) => () => {

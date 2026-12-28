@@ -11,6 +11,7 @@ import {
   queueQuery,
 } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
+import { onReconnect } from '@/api/reachability';
 import { contentKeyOf } from '@/lib/content-key';
 import { onNetworkChange } from '@/lib/network';
 import { bookTitle } from '@/lib/paths';
@@ -29,13 +30,17 @@ import {
 } from './keep-ahead';
 import {
   carryOutPlan,
+  markTooBig,
   networkGate,
   onRegistryChange,
   planLoop,
   planWindow,
   registrySignature,
+  startOne,
+  tooBigFor,
 } from './plan-runner';
-import { useDownloads } from './store';
+import { isDeclined, useDownloads } from './store';
+import { inProgress } from './types';
 
 /**
  * "Keep the next books ready", acting on the pure plan (`keep-ahead.ts`) through the runner
@@ -55,6 +60,9 @@ import { useDownloads } from './store';
  * the book changes before planning. With the setting off (the default) nothing here
  * downloads anything, so the app behaves as before.
  *
+ * One exception: a next book it had planned, started where the network rule held its download
+ * back, is asked for again here (`askStarted`).
+ *
  * Framework-free, started once from `src/app/_layout.tsx` like `startAutoSleep`.
  */
 
@@ -72,6 +80,50 @@ const publish = (status: KeepAheadStatus, slots: KeepAheadSlot[] = []) =>
 /** The books planned last, and the loaded book they come after (`currentSignature`). */
 let planned: { after: string; window: readonly AheadBook[] } | null = null;
 let restated = 0;
+
+/** The loaded book, when it was a planned next book, until its download is settled
+ * (`askStarted`). */
+let started: AheadBook | null = null;
+
+/** Another book was loaded: was it one of the next books? The same one loaded again, or
+ * nothing, leaves the answer as it is. */
+function noteStarted(): void {
+  const key = currentSignature();
+  if (!key || (started && contentKeyOf(started) === key)) return;
+  started = planned?.window.find((b) => contentKeyOf(b) === key) ?? null;
+}
+
+/**
+ * Get the next book the listener started on mobile data, now the network rule allows it
+ * (fe#732): the store asked the rule only as it started. It stays a `keep-ahead` download, so
+ * its turn asks the rule again, and one passed by is asked for here once more. One turned away
+ * for room is asked for again once the registry changes, like the next books and before them.
+ * Any other end settles it: here, failed, finished, cancelled, removed, or one this device can't
+ * keep.
+ */
+async function askStarted(
+  finished: ReadonlySet<string>,
+  currentPlan: () => boolean,
+): Promise<void> {
+  const book = started;
+  const key = book && contentKeyOf(book);
+  if (!book || key !== currentSignature()) return;
+  const settled = () => {
+    if (started === book) started = null;
+  };
+  const held = useDownloads.getState().entries[key];
+  if (inProgress(held) && held.origin === 'keep-ahead') return;
+  if (held || finished.has(key) || isDeclined(book.connectionId, book.libraryId, book.path))
+    return settled();
+  if (tooBigFor('keep-ahead').has(key)) return;
+  try {
+    const outcome = await startOne(book, 'keep-ahead', currentPlan);
+    if (outcome === 'transcoded') settled();
+    else if (outcome === 'no-space') markTooBig('keep-ahead', key);
+  } catch {
+    // Its item didn't load: the next plan asks again.
+  }
+}
 
 /**
  * Say what keeping the books planned last means now, at once: a setting or the network changed,
@@ -182,7 +234,8 @@ export async function runKeepAhead(active = () => true): Promise<void> {
 
   if (count === 0) return publish('off');
   // Until the registry has loaded, everything looks missing: wait for it.
-  if (!downloads.supported || !downloads.hydrated) return publish('idle');
+  if (!downloads.hydrated) return publish('unknown');
+  if (!downloads.supported) return publish('idle');
   const bookAtStart = currentSignature();
   const settingsAtStart = settingsSignature();
   const currentPlan = () =>
@@ -209,6 +262,7 @@ export async function runKeepAhead(active = () => true): Promise<void> {
       finishedKeys(client, current.connectionId),
     ]);
     if (!currentPlan()) return;
+    if (network === 'allowed') await askStarted(finished, currentPlan);
     // The series only fills what the queue leaves.
     const fromQueue = aheadWindow({ count, current, queue, series: [], finished });
     const series =
@@ -234,7 +288,7 @@ export async function runKeepAhead(active = () => true): Promise<void> {
       publish,
     });
   } catch {
-    if (currentPlan()) publish('idle');
+    if (currentPlan()) publish('unknown');
   }
 }
 
@@ -251,9 +305,10 @@ function settingsSignature(): string {
 /**
  * Plan whenever an input changes: the loaded book, the two settings, the downloads
  * registry (a book finished downloading or was removed), the Up next queue (any read or
- * write of it), or the network (native: Wi-Fi coming back). Each change re-arms one
- * `SETTLE_MS` timer; a change during a run plans again once it ends. What the Downloads page
- * says follows a setting or the network at once (`restateKeepAhead`). Returns a teardown.
+ * write of it), the network (native: Wi-Fi coming back), or the book's server answering
+ * again after it was down. Each change re-arms one `SETTLE_MS` timer; a change during a run
+ * plans again once it ends. What the Downloads page says follows a setting or the network at
+ * once (`restateKeepAhead`). Returns a teardown.
  * Shared (`sharedStart`): the root layout starts it, and so does the car's stack, so a book
  * started only from the car still gets the next ones ready (fe#158).
  */
@@ -275,10 +330,16 @@ function runKeepAheadController(): () => void {
     inputs = !on
       ? []
       : [
-          watch(currentSignature, (fn) =>
-            usePlayer.subscribe((s, prev) => {
-              if (s.nowPlaying !== prev.nowPlaying) fn();
-            }),
+          watch(
+            currentSignature,
+            (fn) =>
+              usePlayer.subscribe((s, prev) => {
+                if (s.nowPlaying !== prev.nowPlaying) fn();
+              }),
+            () => {
+              noteStarted();
+              schedule();
+            },
           ),
           watch(registrySignature, onRegistryChange),
           queryClient.getQueryCache().subscribe((event) => {
@@ -290,6 +351,11 @@ function runKeepAheadController(): () => void {
               schedule();
           }),
           onNetworkChange(replan),
+          // Another Wi-Fi or a VPN can look like the same network there: its server answering
+          // again says it.
+          onReconnect((cid) => {
+            if (cid === usePlayer.getState().nowPlaying?.connectionId) schedule();
+          }),
         ];
   };
   const keepingAhead = () => useSettings.getState().keepAhead > 0;

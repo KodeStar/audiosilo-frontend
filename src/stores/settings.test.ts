@@ -1,7 +1,7 @@
 import type AsyncStorageType from '@react-native-async-storage/async-storage';
 
 import type {
-  followKeepEpisodes as FollowKeepEpisodes,
+  followDownloadSettings as FollowDownloadSettings,
   useSettings as UseSettings,
 } from '@/stores/settings';
 import { fakeBrowser } from '@/testing/fake-browser';
@@ -13,7 +13,7 @@ const KEY = 'audiosilo.settings';
 // gets a fresh module registry - and with it a fresh store and an empty storage mock.
 let AsyncStorage: typeof AsyncStorageType;
 let useSettings: typeof UseSettings;
-let followKeepEpisodes: typeof FollowKeepEpisodes;
+let followDownloadSettings: typeof FollowDownloadSettings;
 // `os` sets the fresh registry's Platform.OS before the store module (and its DEFAULTS)
 // loads; the jest preset's own platform otherwise.
 function load(os?: string) {
@@ -21,7 +21,7 @@ function load(os?: string) {
   /* eslint-disable @typescript-eslint/no-require-imports */
   if (os) require('react-native').Platform.OS = os;
   AsyncStorage = require('@react-native-async-storage/async-storage').default;
-  ({ useSettings, followKeepEpisodes } =
+  ({ useSettings, followDownloadSettings } =
     require('@/stores/settings') as typeof import('@/stores/settings'));
   /* eslint-enable @typescript-eslint/no-require-imports */
 }
@@ -246,13 +246,14 @@ describe('settings store', () => {
     expect(useSettings.getState().keepEpisodes).toBe(5);
   });
 
-  // Two tabs share their downloads: with a number each, one fetches what the other removes.
-  it('takes the number of episodes another tab chose, and nothing else', async () => {
+  // Two tabs share their downloads: with a number each, one fetches what the other removes, and
+  // with Never in one the other still fetched (fe#719).
+  it('takes the download settings another tab chose, and nothing else', async () => {
     const browser = fakeBrowser();
     const [here, there] = [browser.tab(), browser.tab()];
     await useSettings.getState().hydrate();
     useSettings.getState().setKeepEpisodes(5);
-    const stop = followKeepEpisodes(here);
+    const stop = followDownloadSettings(here);
     const save = async (doc: unknown) => {
       there.localStorage.setItem(KEY, typeof doc === 'string' ? doc : JSON.stringify(doc));
       await Promise.resolve();
@@ -264,8 +265,78 @@ describe('settings store', () => {
     expect(await save({ skipForward: 60 })).toBe(1);
     expect(await save('{')).toBe(1);
     expect(await save({ keepEpisodes: 0 })).toBe(0);
+    const mode = async (doc: object) => {
+      await save(doc);
+      return useSettings.getState().autoDownloadNext;
+    };
+    useSettings.getState().setAutoDownloadNext('always');
+    expect(await mode({ keepEpisodes: 0, autoDownloadNext: 'never' })).toBe('never');
+    // Neither an older build's document nor a value that is no choice turns them back on.
+    expect(await mode({ autoDownloadNext: 'always' })).toBe('never');
+    expect(await mode({ keepEpisodes: 0, autoDownloadNext: 'sometimes' })).toBe('never');
+    expect(await mode({ keepEpisodes: 0 })).toBe('never');
+    // This tab's next save keeps it.
+    useSettings.getState().setSkipForward(45);
+    await Promise.resolve();
+    expect(JSON.parse((await AsyncStorage.getItem(KEY))!)).toMatchObject({
+      autoDownloadNext: 'never',
+    });
+    expect(await mode({ keepEpisodes: 0, autoDownloadNext: 'wifi' })).toBe('wifi');
     stop();
     expect(await save({ keepEpisodes: 3 })).toBe(0);
+  });
+
+  // Turned off in one tab, another went on downloading, and its next save turned them back on.
+  it('follows the next books and the episodes on start across tabs, and saves them as they are', async () => {
+    const browser = fakeBrowser();
+    const [here, there] = [browser.tab(), browser.tab()];
+    await useSettings.getState().hydrate();
+    useSettings.getState().setKeepAhead(2);
+    useSettings.getState().setAutoDownloadEpisodes(true);
+    const stop = followDownloadSettings(here);
+    const save = async (doc: object) => {
+      there.localStorage.setItem(KEY, JSON.stringify(doc));
+      await Promise.resolve();
+      const { keepAhead, autoDownloadEpisodes } = useSettings.getState();
+      return { keepAhead, autoDownloadEpisodes };
+    };
+    const off = { keepAhead: 0, autoDownloadEpisodes: false };
+    expect(await save({ keepEpisodes: 0, ...off })).toEqual(off);
+    useSettings.getState().setSkipForward(45);
+    await Promise.resolve();
+    expect(JSON.parse((await AsyncStorage.getItem(KEY))!)).toMatchObject(off);
+    // Anything that is no choice is off, as it is when a tab loads.
+    expect(await save({ keepEpisodes: 0, keepAhead: 9, autoDownloadEpisodes: 'yes' })).toEqual(off);
+    const on = { keepAhead: 3, autoDownloadEpisodes: true };
+    expect(await save({ keepEpisodes: 0, ...on })).toEqual(on);
+    // An older build's document says nothing of them.
+    expect(await save(off)).toEqual(on);
+    stop();
+    expect(await save({ keepEpisodes: 0, ...off })).toEqual(on);
+  });
+
+  // Its services load after the first paint: a choice made elsewhere since it read its settings
+  // was never heard, and its next save undid it in every tab.
+  it('takes what another tab chose before this one was listening', async () => {
+    load('web');
+    const stored = JSON.stringify({ keepEpisodes: 1, autoDownloadNext: 'never', skipForward: 45 });
+    const real = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: { getItem: (key: string) => (key === KEY ? stored : null) },
+    });
+    try {
+      useSettings.setState({ keepEpisodes: 3, autoDownloadNext: 'wifi' });
+      followDownloadSettings(fakeBrowser().tab())();
+      expect(useSettings.getState()).toMatchObject({
+        keepEpisodes: 1,
+        autoDownloadNext: 'never',
+        skipForward: 30,
+      });
+    } finally {
+      if (real) Object.defineProperty(globalThis, 'localStorage', real);
+      else delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
   });
 
   it('persists and round-trips Smart Speed and Voice Boost', async () => {

@@ -29,6 +29,7 @@ describe('fetchReasonKey', () => {
       'demo_account',
       'too_large',
       'identity_changed',
+      'enclosure_missing',
       'signed_out',
       'no_access',
       'proxy_refused',

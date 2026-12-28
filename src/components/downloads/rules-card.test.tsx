@@ -97,6 +97,22 @@ describe('RulesCard', () => {
       expect(screen.getByText('Keep the next books ready')).toBeTruthy();
     });
 
+    // fe#721: for a few seconds after launch it said no followed show had episodes, though
+    // some were already kept.
+    it.each(['off', 'never', 'unknown'])('says nothing before a plan (%s)', async (status) => {
+      useSettings.setState({ keepEpisodes: 3 });
+      mockEpisodesStatus = status;
+      await render(<RulesCard />);
+      expect(screen.getByText('Keep the latest episodes')).toBeTruthy();
+      expect(screen.queryByText(/^Starts once the shows you follow/)).toBeNull();
+      expect(screen.queryByText('Turn on automatic downloads to use this.')).toBeNull();
+      await act(() => {
+        mockEpisodesStatus = 'idle';
+        useSettings.setState({ keepEpisodes: 1 });
+      });
+      expect(screen.getByText(/^Starts once the shows you follow/)).toBeTruthy();
+    });
+
     it('says what it is doing, and what it needs while automatic downloads are off', async () => {
       useSettings.setState({ keepEpisodes: 3 });
       mockEpisodesStatus = 'ready';

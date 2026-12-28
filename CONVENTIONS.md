@@ -6879,9 +6879,21 @@ are asked, at most 10,000 rows.
   planner plans it again once Wi-Fi is back or the setting is on. The book you start and the listener's own are
   never asked, nor a waiting next book they start or ask for (it takes that origin). After held
   reads, the controller checks the loaded book and settings before publishing slots or downloading.
-  A book change schedules a plan for the new book. A setting or the network that changes also says
-  at once what the books planned last mean now (`restateKeepAhead`, no reads, starts nothing): the
-  plan it asks for can be held for the network, and the page went on saying "downloading" (fe#468).
+  A book change schedules a plan for the new book. The store asks the rule for the book you start
+  once, as it starts, so a next book started on mobile data stayed undownloaded: while it is still
+  the loaded book, the first plan the rule allows gets it before the next ones (`askStarted`,
+  fe#732). It stays a `keep-ahead` download, so its turn asks the rule again; one turned away for
+  room is asked for again when the registry changes, like the next books; one cancelled, removed,
+  failed or finished is not asked for. A book it had not planned never is.
+  A setting or the network that changes also says at once what the books planned last mean now
+  (`restateKeepAhead`, no reads, starts nothing): the plan it asks for can be held for the network,
+  and the page went on saying "downloading" (fe#468).
+  Both planners plan on `onNetworkChange`, which speaks only when the type, the connection or
+  whether it reaches the internet changed: Android reports the same network again about every 3 s,
+  and each report put the 4 s settle off again, for up to 40 s after launch (fe#721). Another
+  Wi-Fi or a VPN can read as the same network, so both also plan once a server that was down
+  answers again (`onReconnect`). Until a plan has read what there is to keep, the status is
+  `unknown` and its line says nothing.
 - **Keep the latest episodes** (`keepEpisodes`: Off / 1 / 3 / 5 per show, per device, default Off,
   fe#279; the rules card and Settings, only under `useDownloadsOffered`). Each followed show's newest
   N episodes that are ON their server are kept here; the app never asks a server to fetch one for it
@@ -6911,9 +6923,11 @@ are asked, at most 10,000 rows.
   - The starts can take long (each reads its item, asked once and never held for the network: the
     run holds every other tab's plan back), so what goes is decided on the listener's places read
     again after them (`withPlacesNow`); a server that can't give them keeps everything.
-  - **Tabs of the web player share the downloads**, so they must not undo each other: the number is
-    followed across tabs (`followKeepEpisodes`, the one setting that is), one tab plans at a time
-    (`inOneTab`), a kept episode newer than this tab's list has the list read again (`keepsLater`),
+  - **Tabs of the web player share the downloads**, so they must not undo each other: the number,
+    `autoDownloadNext`, `keepAhead` and `autoDownloadEpisodes` are followed across tabs
+    (`followDownloadSettings`, a root service; the only settings that are; fe#719: off in one tab
+    is off in all; it takes what is stored as it starts, as a tab loads its settings before its
+    services), one tab plans at a time (`inOneTab`), a kept episode newer than this tab's list has the list read again (`keepsLater`),
     and listening still to be sent (`pending`, a span another tab has open) counts as a place.
   - Per connection: another server's episodes, one that could not be read, and another person's
     (only the active profile's connections are planned, none in kids mode) are left alone. A show
@@ -6921,8 +6935,8 @@ are asked, at most 10,000 rows.
   - Off, or with `autoDownloadNext: 'never'`, it asks nothing, arms no timer, watches only the
     settings and removes nothing. It never polls: it plans on the settings, the person listening,
     the registry, `/me/podcasts` or an episode list read again or marked to be (a follow made with no
-    screen up that reads them), a finish in the progress list, the network and the app coming back
-    in front (which marks the whole cache stale: a show's list younger than five minutes is still
+    screen up that reads them), a finish in the progress list, the network, a server answering
+    again after it was down and the app coming back in front (which marks the whole cache stale: a show's list younger than five minutes is still
     taken as it is unless another list of the show says something new, `newestEpisodes`).
 - **The session decline mark**: cancelling or removing a download marks it declined until the app
   restarts (`isDeclined`, memory only; in every open tab of the web player, `tellTabs`); automatic
@@ -6932,10 +6946,12 @@ are asked, at most 10,000 rows.
   reserve (`roomLeft`). Callers just ask with their origin; the listener's own download is never
   held back. It resolves what it did (`DownloadOutcome`). **Whose goes first** is `turnOf`
   (`types.ts`), read as each turn comes (`takeNext`) and by the Downloads page's list: the book you
-  start (a next book still waiting becomes that when it is started), the listener's own, the next
-  books, the latest episodes. For lack of room, what was planned ahead (`isPlannedAhead`) and still
-  waits makes way for an automatic download that goes before it (`makesWay`): it steps aside,
-  unmarked. A plan therefore doesn't count those bytes
+  start, the one started last first (a next book still waiting becomes that when it is started,
+  `goesNext`), then the listener's own, the next books and the latest episodes, each in the order
+  asked. An open page follows a change of that order by `listSignature`, not `statusSignature`: the
+  download still waits, only its origin and time change. For lack of room, what was planned ahead
+  (`isPlannedAhead`) and still waits makes way for an automatic download that goes before it
+  (`makesWay`): it steps aside, unmarked. A plan therefore doesn't count those bytes
   (`pendingFor`), so waiting episodes never make the next book read `no-space`. A planner plans
   again at once around a book the store turned away (`unavailable`: web transcode, one set for every
   planner; `tooBig`: no room until the registry changes, each planner its own, since what makes way

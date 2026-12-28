@@ -3267,6 +3267,7 @@
         "demo_account": "A demonstração só toca episódios que já estão no servidor.",
         "too_large": "Este episódio é demasiado grande para o seu servidor.",
         "identity_changed": "Este episódio mudou no feed. Abra o programa para encontrá-lo de novo.",
+        "enclosure_missing": "O áudio deste episódio já não está no feed.",
         "signed_out": "A tua sessão neste servidor terminou. Inicia sessão de novo e tenta outra vez.",
         "no_access": "Esta conta não tem acesso a este episódio.",
         "proxy_refused": "O proxy de início de sessão do servidor recusou este dispositivo. Atualiza os cabeçalhos de proxy em Conta e tenta outra vez.",
