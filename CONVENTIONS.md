@@ -3221,15 +3221,18 @@ media GETs only.
   pause. Android's audio taken for good by another app reads as one too: its engine says only
   that it stopped wanting to play. A start whose book is on its way into the engine is past
   this ("a press during a start's load", `startOnItsWay`), and so is an episode's fetch, under
-  which the loaded book plays on. `playBook` clears the loaded book's state as it begins
-  (`switchBook`), so a play of that book first gives it back (`leaveLoaded`,
-  `takeBackLoaded`): its failed lookup, its pick-up check, its next span's reason, its saves.
-  Add what a start clears there too, and tell of a press before the snapshot shows the book
-  playing, as `takeBackLoaded` reads it. A move made in the book since stands (`keepMovesSince`,
-  by `localMoves`), never the other tab's place from before it. A start whose place can't be read
+  which the loaded book plays on. **The loaded book stays whole until the new one takes its
+  place** (fe#723): `playBook` only claims the player as it begins (`claimPlayer`,
+  `claimedStart`), and takes the old book down (`leaveLoaded`: its last save, its span, its save
+  loop, `switchBook`) in the turn that swaps `nowPlaying`, so its place and its listening are kept
+  up to where its sound stops, and a start that comes to nothing (its reads fail, a press on the
+  loaded book) leaves it playing and saved. `lastPlayRequest` is the loaded book's start,
+  `claimedStart` the latest one asked. No await between `leaveLoaded` and that swap, and nothing
+  of the new book set before it. A start whose place can't be read
   shows its error before it empties the engine, whose reports are not heard meanwhile
-  (`emptiedFor`): a press from there is that book's. A Retry of a failed lookup leaves the book the same way
-  (`resumeLookupFailed` stands until `switchBook`), so a second press looks the place up again.
+  (`emptiedFor`): a press from there is that book's. A Retry of a failed lookup is a start like
+  any other: `resumeLookupFailed` stands until `leaveLoaded`, so a second press looks the place up
+  again. A `stop` unloads the book it stops also while another one is still looked up.
 - **Never navigate while the app is in the background.** `/player` and `/finished` are
   root `fullScreenModal`s and iOS cannot present one from the background (a book that
   ended locked with auto-play on came back to a black screen until a relaunch). Code
@@ -4270,8 +4273,8 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
   `StartHow.wanted` false, so the start stops before its load, or `playBook` loads it paused,
   or loads nothing once another start took the player (`replaced`) or native played another
   play in its place (`replaced: true` on the event, `StartHow.superseded`, fe#350: the last
-  tap wins; the car then takes the engine's book back, `checkLoadedBook`'s `gaveWay`, which
-  its switch let go of; the service's `giveWayTo` also says so, late, for a play whose wait
+  tap wins; the engine's book is read again then, `checkServiceChange`, as the start kept every
+  check off it; the service's `giveWayTo` also says so, late, for a play whose wait
   had run out when the next play is made before its load, and never calls a play off for a
   second tap on its own row, whose request joins the start under way); an episode's fetch it
   was handed to ends with it, starting nothing (`requestEpisodeFetch`'s `wanted`); natively

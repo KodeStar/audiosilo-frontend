@@ -32,7 +32,6 @@ let lastPause = 0;
 let pauseUnnamed = false;
 /** The player paused the loaded book itself, to play it on (`pausedByItself`). */
 let heldByItself = false;
-let onPlay: (() => void) | null = null;
 
 /** A book was asked to start. Taken at the press, before anything is read, and handed on with
  * the start. */
@@ -49,7 +48,6 @@ export const noPress = (): StartPress => presses;
 export function playPressed(): void {
   lastPlay = ++presses;
   heldByItself = false;
-  onPlay?.();
 }
 
 /** The listener paused, or the sleep timer they set did. */
@@ -112,9 +110,3 @@ export const playerTakenAfter = (press: StartPress): boolean => reachedStart > p
 
 /** Whether the listener paused after `press`, with nothing played on since. */
 export const pausedAfter = (press: StartPress): boolean => lastPause > press;
-
-/** Be told of each play press as it is made (one listener: the store, which gives the loaded
- * book back what a start on its way took from it). */
-export function onPlayPressed(listener: () => void): void {
-  onPlay = listener;
-}

@@ -1195,17 +1195,10 @@ export async function handleCarPlayRequest(id: string): Promise<void> {
   } catch (err) {
     console.warn('[car] the book could not start', err);
   }
-  // Gave way to a play native made in its place (fe#350): the store takes the engine's book
-  // back (`checkLoadedBook`), which this start's switch let go of (its saves' server, its
-  // save loop, its listening span). Called off while its place was looked up, the store
-  // still names that book (the switch never set another), so it is adopted all the same;
-  // nothing is adopted when the engine holds the book that gave way (called off during its
-  // own load: it stays loaded, paused). A check already running read the store before the
-  // switch: it ends first, and this one is never joined to it.
-  if (started && superseded()) {
-    while (checking) await checking;
-    await checkLoadedBook(ref);
-  }
+  // Gave way to a play native made in its place (fe#350): the engine may hold a book the store
+  // does not (this start's own reads kept every check off it), so it is read now. The loaded book
+  // playing on is the store's own, which this start never let go of.
+  if (started && superseded()) checkServiceChange();
 }
 
 // --- Bookmarks ------------------------------------------------------------------------------
@@ -1434,12 +1427,9 @@ let checkAgain = false;
  * it, or it kept playing while JS restarted), adopt it. Never while a book the store started
  * is still loading (the service then still reports the previous one), and never when the
  * store changed its book while the service was asked (a book finished or stopped: the
- * service is about to drop the one it reported, which must not come back). `gaveWay`: a car
- * start of that book gave way to the engine's (`handleCarPlayRequest`, fe#350); its switch let
- * the store's book go, so the engine's book is adopted even when the store names it, unless
- * it is the one that gave way.
+ * service is about to drop the one it reported, which must not come back).
  */
-function checkLoadedBook(gaveWay?: BookRef): Promise<void> {
+function checkLoadedBook(): Promise<void> {
   if (Platform.OS !== 'android') return Promise.resolve();
   checking ??= (async () => {
     try {
@@ -1465,7 +1455,7 @@ function checkLoadedBook(gaveWay?: BookRef): Promise<void> {
       }
       const named = !!player.nowPlaying && contentKeyOf(player.nowPlaying) === contentKeyOf(loaded);
       // The store's own book: nothing to adopt.
-      if (named && (!gaveWay || contentKeyOf(gaveWay) === contentKeyOf(loaded))) return;
+      if (named) return;
       // Read again once the book's source is read (the engine plays on meanwhile).
       if (await player.adoptLoaded(loaded, () => carNative.getLoadedBook())) {
         request(true);

@@ -215,6 +215,27 @@ describe.each<Held>(['item', 'place'])('a start still reading its %s', (held) =>
     await expect(q.start).rejects.toThrow('offline');
   });
 
+  it('leaves the loaded book playing and saved when it fails', async () => {
+    await loadP('playing');
+    const q = await startQ(held);
+    q.answer(new Error('offline'));
+    await expect(q.start).rejects.toThrow('offline');
+    expect(loaded()).toBe('P');
+    expect(store().snapshot.state).toBe('playing');
+    // Its save loop still runs, and a pause still counts as one.
+    mockSave.mockClear();
+    const later = Date.now() + 2 * 60_000;
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => later);
+    try {
+      report('playing', 55);
+      await flush();
+      expect(mockSave).toHaveBeenCalledTimes(1);
+      expect(mockSave.mock.calls[0][1]).toMatchObject({ path: 'P', position: 55 });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('plays when nothing was pressed since', async () => {
     await loadP();
     const q = await startQ(held);
@@ -482,7 +503,7 @@ describe('a press outside the app', () => {
   });
 });
 
-describe('the loaded book given back', () => {
+describe('the loaded book under a start that comes to nothing', () => {
   it('asks for a newer place on its next play, as before the start left it', async () => {
     const now = jest.spyOn(Date, 'now');
     const pickedUp = jest.fn();

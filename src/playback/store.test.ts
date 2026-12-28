@@ -2101,6 +2101,25 @@ describe('a stop whose save is still out when a start is made', () => {
     expect(usePlayer.getState().nowPlaying).toBeNull();
   });
 
+  // Else the stopped book would sound on, with nothing saving it, until the other one loads, and
+  // for good when that start fails.
+  it('unloads the book while another one is still looked up, which then loads', async () => {
+    const { stopping, save } = await stopHeld();
+    let looked: (r: ResumeLookup) => void = () => {};
+    mockLoadInitialProgress.mockImplementationOnce(
+      () => new Promise<ResumeLookup>((resolve) => (looked = resolve)),
+    );
+    const starting = usePlayer.getState().playBook('c1', 2, makeBook({ rel_path: 'B/Other.m4b' }));
+    await flushMicrotasks();
+    save();
+    await stopping;
+    expect(mockSvc.reset).toHaveBeenCalled();
+    expect(usePlayer.getState().nowPlaying).toBeNull();
+    looked({ kind: 'empty' });
+    await starting;
+    expect(usePlayer.getState().nowPlaying?.path).toBe('B/Other.m4b');
+  });
+
   it('still unloads the book when nothing was started meanwhile', async () => {
     const { stopping, save } = await stopHeld();
     save();
@@ -2151,12 +2170,16 @@ describe('connection scoping', () => {
       playing();
       mockSaveProgress.mockClear();
       const { resume, starting } = await startOnOtherServer();
-      expect(mockSaveProgress).toHaveBeenCalledWith(
-        fakeClient,
-        expect.objectContaining({ connectionId: 'c1', path: 'A/Book.m4b', position: 40 }),
-      );
+      // It sounds on while the next one is looked up: the place saved is where it stops.
+      pushSnapshot(snap('playing', 43));
+      expect(mockSaveProgress).not.toHaveBeenCalled();
       resume({ kind: 'empty' });
       await starting;
+      expect(
+        mockSaveProgress.mock.calls.filter(
+          ([, s]) => (s as { path: string }).path === 'A/Book.m4b',
+        ),
+      ).toEqual([[fakeClient, expect.objectContaining({ connectionId: 'c1', position: 43 })]]);
     });
 
     it("a save before the next book is loaded (a lock-screen pause) is the previous book's, to its server", async () => {
