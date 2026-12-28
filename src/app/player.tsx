@@ -65,6 +65,8 @@ type Asked = {
   /** Another book was loaded at the press: its player shows meanwhile, so a start that fails
    * says so in a toast. */
   overAnother: boolean;
+  /** The book's own path once it is read: the route can name it by one of its files. */
+  path?: string;
 };
 
 export default function PlayerScreen() {
@@ -160,7 +162,7 @@ export default function PlayerScreen() {
       onOvertaken(asked.press, () => {
         if (pressRef.current !== asked || !playedAfter(asked.press)) return;
         const player = usePlayer.getState();
-        const isHere = selectIsLoaded({ connectionId: cid, libraryId, path });
+        const isHere = selectIsLoaded({ connectionId: cid, libraryId, path: asked.path ?? path });
         if (!player.nowPlaying || isHere(player)) return;
         asked.start?.end(false);
         pressRef.current = null;
@@ -256,6 +258,7 @@ export default function PlayerScreen() {
     // playBook every render (hammering getProgress + restarting playback).
     const asked = pressRef.current;
     if (!asked) return;
+    asked.path = book.rel_path;
     if (routePlaying) {
       asked.start?.end(true);
       startedKeyRef.current = key; // this target is handled; don't auto-start it again

@@ -581,6 +581,22 @@ describe('the player route', () => {
     });
   });
 
+  // A link by one of the book's own files (a stale Up next entry, fe#147): the store has the book
+  // under its own path.
+  it("keeps its book when that is played again, also on a link by a part's path", async () => {
+    routeTo({});
+    mockParams.path = 'Author/Book/part-1.m4b';
+    rememberRouteStart('c:1:Author/Book/part-1.m4b');
+    await render(<PlayerScreen />);
+    expect(mockPlayBook).toHaveBeenCalledTimes(1);
+    await act(async () => setNowPlaying(THIS_BOOK));
+    await act(async () => {
+      pausePressed();
+      playPressed();
+    });
+    expect(mockSetParams).not.toHaveBeenCalled();
+  });
+
   // The dock opens the loaded book's player while a start of another one is on its way.
   it('a route that shows the loaded book ends no start', async () => {
     const other = startPressed();
