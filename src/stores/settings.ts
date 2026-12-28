@@ -315,9 +315,10 @@ export const useSettings = create<SettingsState>()((set, get) => {
 const AUTO_DOWNLOAD_MODES: readonly AutoDownloadMode[] = ['never', 'wifi', 'always'];
 
 /**
- * Web: take `autoDownloadNext` and `keepEpisodes` as another tab stored them. The tabs share
- * their downloads: Never in one must stop the others (fe#719), and two keeping different numbers
- * of episodes would undo each other. A document that doesn't name `keepEpisodes` (a tab still on
+ * Web: take the automatic download settings (`autoDownloadNext`, `autoDownloadEpisodes`,
+ * `keepAhead`, `keepEpisodes`) as another tab stored them. The tabs share their downloads: one
+ * turned off in a tab must stop in the others (fe#719), and two keeping different numbers of
+ * episodes would undo each other. A document that doesn't name `keepEpisodes` (a tab still on
  * an older build) changes nothing. What is stored as it starts is taken too: this tab read its
  * settings before its services loaded, and a choice made elsewhere in between would be undone
  * everywhere by its next save. Returns the unsubscribe; the other settings are each tab's until
@@ -332,12 +333,16 @@ export function followDownloadSettings(env?: TabChannelEnv): () => void {
       return;
     }
     if (!isRecord(doc) || !('keepEpisodes' in doc)) return;
-    const keepEpisodes = toKeepEpisodes(doc.keepEpisodes);
     const now = useSettings.getState();
-    const autoDownloadNext =
-      AUTO_DOWNLOAD_MODES.find((m) => m === doc.autoDownloadNext) ?? now.autoDownloadNext;
-    if (keepEpisodes !== now.keepEpisodes || autoDownloadNext !== now.autoDownloadNext)
-      useSettings.setState({ keepEpisodes, autoDownloadNext });
+    const next = {
+      autoDownloadNext:
+        AUTO_DOWNLOAD_MODES.find((m) => m === doc.autoDownloadNext) ?? now.autoDownloadNext,
+      autoDownloadEpisodes: doc.autoDownloadEpisodes === true,
+      keepAhead: toKeepAhead(doc.keepAhead),
+      keepEpisodes: toKeepEpisodes(doc.keepEpisodes),
+    };
+    if ((Object.keys(next) as (keyof typeof next)[]).some((k) => next[k] !== now[k]))
+      useSettings.setState(next);
   };
   const stop = onStoredChange(SETTINGS_KEY, take, env);
   take(storedNow());

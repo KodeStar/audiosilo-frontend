@@ -286,6 +286,35 @@ describe('settings store', () => {
     expect(await save({ keepEpisodes: 3 })).toBe(0);
   });
 
+  // Turned off in one tab, another went on downloading, and its next save turned them back on.
+  it('follows the next books and the episodes on start across tabs, and saves them as they are', async () => {
+    const browser = fakeBrowser();
+    const [here, there] = [browser.tab(), browser.tab()];
+    await useSettings.getState().hydrate();
+    useSettings.getState().setKeepAhead(2);
+    useSettings.getState().setAutoDownloadEpisodes(true);
+    const stop = followDownloadSettings(here);
+    const save = async (doc: object) => {
+      there.localStorage.setItem(KEY, JSON.stringify(doc));
+      await Promise.resolve();
+      const { keepAhead, autoDownloadEpisodes } = useSettings.getState();
+      return { keepAhead, autoDownloadEpisodes };
+    };
+    const off = { keepAhead: 0, autoDownloadEpisodes: false };
+    expect(await save({ keepEpisodes: 0, ...off })).toEqual(off);
+    useSettings.getState().setSkipForward(45);
+    await Promise.resolve();
+    expect(JSON.parse((await AsyncStorage.getItem(KEY))!)).toMatchObject(off);
+    // Anything that is no choice is off, as it is when a tab loads.
+    expect(await save({ keepEpisodes: 0, keepAhead: 9, autoDownloadEpisodes: 'yes' })).toEqual(off);
+    const on = { keepAhead: 3, autoDownloadEpisodes: true };
+    expect(await save({ keepEpisodes: 0, ...on })).toEqual(on);
+    // An older build's document says nothing of them.
+    expect(await save(off)).toEqual(on);
+    stop();
+    expect(await save({ keepEpisodes: 0, ...off })).toEqual(on);
+  });
+
   // Its services load after the first paint: a choice made elsewhere since it read its settings
   // was never heard, and its next save undid it in every tab.
   it('takes what another tab chose before this one was listening', async () => {
