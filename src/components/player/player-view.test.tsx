@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import type { ReactElement } from 'react';
+import { Platform } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import type { PageScroll } from './page-scroll';
@@ -97,6 +98,7 @@ jest.mock('@/components/library/cover-wash', () => ({ CoverWash: () => null }));
 
 /* eslint-disable import/first */
 import { playerStoreMock } from '@/testing/player-store-mock';
+import { hasStop } from '@/testing/touch-target';
 
 import { useJumpUndo } from '@/playback/jump-undo';
 
@@ -166,6 +168,22 @@ describe('PlayerView', () => {
     expect(screen.getByText('actions+upnext')).toBeTruthy();
     expect(screen.getByText('chips')).toBeTruthy();
     expect(screen.queryByText(/^companion /)).toBeNull();
+  });
+
+  // fe#739: loose, touching the line focused the whole column of controls.
+  it.each([
+    ['android', true],
+    ['ios', false],
+  ] as const)('on %s, the title and author are a stop of their own: %s', async (os, own) => {
+    mockLayout = 'phone';
+    const prevOS = Platform.OS;
+    Platform.OS = os;
+    try {
+      await mount(<PlayerView onClose={jest.fn()} />);
+      expect(hasStop(screen.getByText("Caliban's War · James S. A. Corey"))).toBe(own);
+    } finally {
+      Platform.OS = prevOS;
+    }
   });
 
   it('fits the transport to the laid-out column after browser text or padding changes', async () => {

@@ -65,3 +65,29 @@ export function touchTarget(height: number, width?: number): TouchTarget {
   const h = slopTo44(width);
   return { hitSlop: { top: v, bottom: v, left: h, right: h } };
 }
+
+/**
+ * `pointerEvents` for what is only drawn inside a control or a chart read as one image: a
+ * slider's bars and thumb, a tile's fan of covers, a progress ring. Nothing there takes a
+ * touch of its own, so `none`, but not on Android (fe#724, fe#739): exploring by touch,
+ * TalkBack focuses what reports the hover, and a `none` view under the finger reports nothing
+ * while the control around it leaves the report to its child, so touching the drawing focused
+ * nothing. The control gets the press either way: the drawing is inside it.
+ *
+ * Keep a plain `none` on a layer that is NOT inside the control under it (an edge fade, a
+ * tooltip, a tick laid over a track): there it would take the control's touches on Android,
+ * and the hover already falls through to the control.
+ */
+export function drawingPointerEvents(): 'none' | 'auto' {
+  return Platform.OS === 'android' ? 'auto' : 'none';
+}
+
+/**
+ * Props for plain words that stand among controls in a scrolled page (the full player's times
+ * row, its status line). On Android they become a stop of their own: else TalkBack, exploring by
+ * touch, focuses the whole block of controls around them and reads out every loose word in it
+ * (fe#739). On a view, its words are one stop. Nothing elsewhere: VoiceOver reads each text.
+ */
+export function ownStop(): { accessible?: boolean } {
+  return Platform.OS === 'android' ? { accessible: true } : {};
+}

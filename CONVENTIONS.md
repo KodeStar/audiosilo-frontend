@@ -6424,11 +6424,19 @@ tokens, type and components; its section 17 maps them onto these files.
     Trigger, and the alert's focus-in only to its own Cancel part, neither of which callers
     use). A new full-page root that can sit
     behind a sheet, or that opens a Dialog, Select or menu of its own, spreads the props too.
-  - **Exploring by touch on Android** (fe#724): a `pointerEvents="none"` view under the finger
-    keeps TalkBack from focusing the control around it (Android's `ViewGroup` leaves the hover
-    report to its child, which React Native never hands it). So what is drawn inside a slider (the
-    bars, playhead, pins, thumb) takes `drawingPointerEvents()` (`use-slider-control.ts`), never a
-    plain `none`; the slider's gestures get the touch either way.
+  - **Exploring by touch on Android** (fe#724, fe#739): a `pointerEvents="none"` view under the
+    finger keeps TalkBack from focusing the control around it (Android's `ViewGroup` leaves the
+    hover report to its child, which React Native never hands it). So what is only drawn INSIDE a
+    control, or inside a chart read as one image (a slider's bars and thumb, a tile's covers and
+    badges, a progress ring, a story's ground), takes `drawingPointerEvents()`
+    (`touch-target.ts`), never a plain `none`; the control gets the press either way. A layer
+    BESIDE the control it lies over (an edge fade, a tooltip, a dock's bookmark tick, a card's
+    foot) keeps `none`: `auto` would take that control's touches, and the hover falls through to
+    it already. So does what has no control around it (a page's wash, a loading spinner, a hidden
+    measuring copy). `<Text>` has no `pointerEvents` on Android: nothing to do there.
+    Plain words among controls in a scrolled page make TalkBack focus the whole block around them
+    and read every loose word in it: the full player's titles, status line, times row and grace
+    card spread `ownStop()` (`touch-target.ts`), one stop each on Android.
   - **Toasts** (`toast.tsx`, `toastDuration`): with a screen reader on
     (`src/lib/screen-reader.ts`), a toast with an action stays until dismissed and a
     plain one stays three times as long; on the web pointer hover and focus pause it.

@@ -7,6 +7,7 @@ import { useOptionalApi } from '@/api/provider';
 import { coverSizeFor } from '@/components/library/book-cover';
 import { GhostCover } from '@/components/library/ghost-cover';
 import { CoverImage } from '@/components/ui/cover-image';
+import { drawingPointerEvents } from '@/components/ui/touch-target';
 import { fnv1a } from '@/lib/fnv1a';
 import { railPositionLabel } from '@/lib/series-position';
 import type { SourcedUpcomingItem } from '@/lib/upcoming';
@@ -36,20 +37,29 @@ export function UpcomingCover({ item, width }: { item: SourcedUpcomingItem; widt
       : null;
   // The URI that failed (not a flag), so a recycled tile's next item starts afresh.
   const [failed, setFailed] = useState<string | null>(null);
+  // Hidden from assistive tech: the tile or row around it carries the name and the same words,
+  // and the ghost, a stop of its own, took a touch on the cover from that button (fe#739).
   const ghost = (
-    <GhostCover
-      title={item.work.title}
-      position={railPositionLabel(item.series.position)}
-      width={width}
-      note={t('upcoming.fromServer', { server: item.connectionName })}
-    />
+    <View
+      aria-hidden
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={{ width, height: width }}
+    >
+      <GhostCover
+        title={item.work.title}
+        position={railPositionLabel(item.series.position)}
+        width={width}
+        note={t('upcoming.fromServer', { server: item.connectionName })}
+      />
+    </View>
   );
   if (!uri || failed === uri) return ghost;
   return (
     <View style={{ width, height: width }}>
       {ghost}
       <View
-        pointerEvents="none"
+        pointerEvents={drawingPointerEvents()}
         aria-hidden
         className="absolute inset-0 overflow-hidden rounded-cover"
       >

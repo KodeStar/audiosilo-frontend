@@ -19,6 +19,7 @@ import { AnimatedPressable } from '@/components/ui/animated-pressable';
 import { Icon } from '@/components/ui/icon';
 import { Spinner } from '@/components/ui/spinner';
 import { Text } from '@/components/ui/text';
+import { ownStop } from '@/components/ui/touch-target';
 import { useBehindModalProps } from '@/components/ui/modal-layer';
 import { chapterLabel } from '@/lib/chapter-label';
 import { useLayout } from '@/lib/layout';
@@ -127,11 +128,22 @@ function PlayerTitles({ phone, onChapters }: { phone: boolean; onChapters: () =>
           <Icon name="chevron-down" size={18} color={themed.mutedForeground} />
         </AnimatedPressable>
       ) : (
-        <Text variant="display" accessibilityRole="header" className={titleClass} numberOfLines={2}>
+        <Text
+          {...ownStop()}
+          variant="display"
+          accessibilityRole="header"
+          className={titleClass}
+          numberOfLines={2}
+        >
           {heading}
         </Text>
       )}
-      <Text variant="muted" className="text-center" numberOfLines={linesFor(1, large)}>
+      <Text
+        {...ownStop()}
+        variant="muted"
+        className="text-center"
+        numberOfLines={linesFor(1, large)}
+      >
         {author ? `${title} · ${author}` : title}
       </Text>
     </View>

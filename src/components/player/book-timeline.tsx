@@ -11,7 +11,8 @@ import {
 } from '@/components/home/now-card-model';
 import { Icon } from '@/components/ui/icon';
 import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
-import { drawingPointerEvents, useSliderControl } from '@/components/ui/use-slider-control';
+import { drawingPointerEvents } from '@/components/ui/touch-target';
+import { useSliderControl } from '@/components/ui/use-slider-control';
 import { chapterLabel } from '@/lib/chapter-label';
 import { formatClock } from '@/lib/format';
 import { percentHeard } from '@/lib/progress-view';

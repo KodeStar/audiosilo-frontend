@@ -5,6 +5,7 @@ import { Platform, ScrollView, View, type ScrollViewInstance } from 'react-nativ
 import type { ListeningDay } from '@/api/types';
 import { HORIZONTAL_SCROLLER } from '@/components/ui/horizontal-scroller';
 import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
+import { drawingPointerEvents } from '@/components/ui/touch-target';
 import { formatDurationOrZero, formatServerShortDay } from '@/lib/format';
 import { isLargeText, useFontScale } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
@@ -92,7 +93,7 @@ export function ListeningCalendar({
       <CalendarCells grid={grid} cell={cell} top={monthsRow} />
       {grid.today ? (
         <View
-          pointerEvents="none"
+          pointerEvents={drawingPointerEvents()}
           className="absolute rounded-[5px] border-2 border-foreground"
           style={{
             left: grid.today.c * pitch - 3,
@@ -208,7 +209,11 @@ const CalendarCells = memo(function CalendarCells({
   top: number;
 }) {
   return (
-    <View pointerEvents="none" className="absolute flex-row" style={{ top, gap: GAP }}>
+    <View
+      pointerEvents={drawingPointerEvents()}
+      className="absolute flex-row"
+      style={{ top, gap: GAP }}
+    >
       {grid.columns.map((col, c) => (
         <View key={c} style={{ gap: GAP }}>
           {col.map((d, r) => (

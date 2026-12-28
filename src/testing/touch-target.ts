@@ -55,3 +55,12 @@ export function expectNativeTarget(el: { props: Record<string, unknown> }) {
   expect(height).toBeGreaterThanOrEqual(44);
   if (width !== null) expect(width).toBeGreaterThanOrEqual(44);
 }
+
+type Node = { props: Record<string, unknown>; parent: Node | null };
+/** Whether a screen reader can stop on `el`, or on a view it is part of (`ownStop`): loose words
+ * in a scrolled page make TalkBack focus the whole block around them (fe#739). */
+export function hasStop(el: unknown): boolean {
+  for (let node = el as Node | null; node; node = node.parent)
+    if (node.props.accessible === true) return true;
+  return false;
+}
