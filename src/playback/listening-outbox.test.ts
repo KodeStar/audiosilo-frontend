@@ -24,9 +24,14 @@ jest.mock('@/stores/session', () => ({ onConnectionRemoved: jest.fn(() => () => 
 // The queues each register a replay for a proxy's refusals ending (captured below).
 jest.mock('@/api/proxy-refusal', () => ({ onProxyRefusalsOver: jest.fn(() => () => {}) }));
 let mockCaps: Record<string, unknown> | undefined;
+let mockVersion: string | undefined;
+/** Author/Book's chapters as the query cache holds them. */
+let mockChapters: { data: object; dataUpdatedAt: number } | undefined;
 jest.mock('@/api/hooks', () => ({
   cachedCapability: (_cid: string, flag: string) => (mockCaps ? !!mockCaps[flag] : undefined),
+  cachedServerVersion: () => mockVersion,
   qk: {
+    chapters: (cid: string, lib: number, path: string) => ['chapters', cid, lib, path],
     progress: (cid: string, lib: number, path: string) => ['progress', cid, lib, path],
     historyAll: (cid: string) => ['history', cid],
     server: (cid: string) => ['server', cid],
@@ -36,6 +41,8 @@ jest.mock('@/api/provider', () => ({
   queryClient: {
     setQueryData: jest.fn(),
     invalidateQueries: jest.fn(async () => {}),
+    getQueryState: (key: unknown[]) =>
+      key.join() === 'chapters,c1,3,Author/Book' ? mockChapters : undefined,
   },
 }));
 // Each connection's kept `/server` answer (its own tests: server-snapshots.test.ts): this
@@ -52,7 +59,11 @@ import { onProxyRefusalsOver } from '@/api/proxy-refusal';
 import { forgetRateLimit, noteRateLimit, rateLimited } from '@/api/rate-limit';
 import * as reachability from '@/api/reachability';
 import { keepServerAnswer, keepServerFlag } from '@/api/server-snapshots';
-import { setDownloadEndCheck, setDownloadLengthCheck } from '@/downloads/kept-offline';
+import {
+  notePartChapters,
+  setDownloadEndCheck,
+  setDownloadLengthCheck,
+} from '@/downloads/kept-offline';
 import { setConnectionAliases } from '@/lib/connection-id';
 import { PROGRESS_MIRROR_KEY } from '@/lib/storage-keys';
 import { onConnectionRemoved } from '@/stores/session';
@@ -192,6 +203,8 @@ beforeEach(async () => {
   await AsyncStorage.clear();
   resetOutboxForTests();
   mockCaps = { listening_sync: true };
+  mockVersion = undefined;
+  mockChapters = undefined;
   (reachability.isReachable as jest.Mock).mockReturnValue(true);
   jest.clearAllMocks();
 });
@@ -1284,6 +1297,165 @@ describe('flushOutbox', () => {
       expect(out[0].event).not.toHaveProperty('duration');
       // One refused again at the length it would be sent with stays on the list.
       expect((await syncStateOf('c1')).failed?.map((f) => f.event.id)).toEqual(['b']);
+    });
+
+    it('leaves on the list one refused again while it was being queued', async () => {
+      const again = { ...refused('a'), at: new Date(Date.now() + 1000).toISOString() };
+      const list = (f: object) =>
+        AsyncStorage.setItem(SYNC, JSON.stringify({ c1: { failed: [f] } }));
+      await list(refused('a'));
+      // Asked between the list's read and its write.
+      setDownloadLengthCheck(async () => {
+        await list(again);
+        return 4561;
+      });
+      await resendMismatched();
+      expect((await syncStateOf('c1')).failed).toEqual([again]);
+    });
+  });
+
+  // fe#737: server#776 accepts most of them since 2.8.0, and nothing sent them again.
+  describe('a listen refused for its length over a complete download', () => {
+    const minutesAgo = (n: number) => Date.now() - n * 60_000;
+    /** On the list since an hour ago, as an app before v2.8.0 left it. */
+    const refusedBefore = () =>
+      AsyncStorage.setItem(
+        SYNC,
+        JSON.stringify({
+          c1: {
+            failed: [
+              {
+                event: listen('a'),
+                reason: 'duration_mismatch',
+                at: new Date(minutesAgo(60)).toISOString(),
+              },
+            ],
+          },
+        }),
+      );
+    const refuse = () =>
+      client(async (body) =>
+        answer(body, () => ({ status: 'rejected', reason: 'duration_mismatch' })),
+      );
+    const failed = async () => (await syncStateOf('c1')).failed ?? [];
+    /** What a launch or the foreground sends of it: the events of each request. */
+    const sentBy = async (c: ReturnType<typeof client>) => {
+      c.syncListening.mockClear();
+      await flushAllOutboxes();
+      return sent(c).map((b) => b.events);
+    };
+    const chaptersRead = (duration: number, minutes: number) =>
+      (mockChapters = { data: { duration }, dataUpdatedAt: minutesAgo(minutes) });
+
+    it('is sent once more, as it is, once its server allows more, and is gone when taken', async () => {
+      await refusedBefore();
+      const c = client(async (body) => answer(body));
+      // Not known yet, then as old as the one that refused it.
+      expect(await sentBy(c)).toEqual([]);
+      mockVersion = '2.7.1';
+      expect(await sentBy(c)).toEqual([]);
+      expect(await failed()).toHaveLength(1);
+      mockVersion = '2.8.0';
+      expect(await sentBy(c)).toEqual([[listen('a')]]);
+      expect(await failed()).toEqual([]);
+      expect(await outboxEvents('c1')).toEqual([]);
+    });
+
+    it.each(['2.8.0', 'dev-7dd76bb'])('refused again by %s, it stays on the list', async (v) => {
+      await refusedBefore();
+      const c = refuse();
+      mockVersion = v;
+      expect(await sentBy(c)).toHaveLength(1);
+      expect(await failed()).toMatchObject([{ event: { id: 'a' }, by: { version: v } }]);
+      expect(await sentBy(c)).toEqual([]);
+      // As it does after a relaunch.
+      resetOutboxForTests();
+      expect(await sentBy(c)).toEqual([]);
+      expect(await failed()).toHaveLength(1);
+      // The next update may take it.
+      mockVersion = '2.8.1';
+      expect(await sentBy(c)).toHaveLength(1);
+      expect(await sentBy(c)).toEqual([]);
+    });
+
+    it('is not sent again when that server refused it first', async () => {
+      mockVersion = '2.8.0';
+      const c = refuse();
+      await appendEvents('c1', [listen('a')]);
+      expect(await sentBy(c)).toHaveLength(1);
+      expect(await sentBy(c)).toEqual([]);
+      expect(await failed()).toHaveLength(1);
+    });
+
+    // Another tab's copy of the server's facts can be older than the one it was sent again by.
+    it('remembers what it was sent again for, whichever tab hears the refusal', async () => {
+      await refusedBefore();
+      mockVersion = '2.8.0';
+      await resendMismatched();
+      mockVersion = '2.7.1';
+      expect(await sentBy(refuse())).toHaveLength(1);
+      mockVersion = '2.8.0';
+      expect(await sentBy(refuse())).toEqual([]);
+    });
+
+    // Off the list with storage refusing the outbox, a kill before the send lost it.
+    it('stays on the list too while storage will not hold it in the outbox', async () => {
+      await refusedBefore();
+      mockVersion = '2.8.0';
+      const setItem = jest.mocked(AsyncStorage.setItem);
+      const write = setItem.getMockImplementation()!;
+      setItem.mockImplementation(async (key, value) => {
+        if (key === OUTBOX) throw new Error('quota');
+        return write(key, value);
+      });
+      try {
+        await resendMismatched();
+      } finally {
+        setItem.mockImplementation(write);
+      }
+      expect((await failed()).map((f) => f.event.id)).toEqual(['a']);
+      // Killed there and opened again: sent, once.
+      resetOutboxForTests();
+      const c = client(async (body) => answer(body));
+      expect(await sentBy(c)).toEqual([[listen('a')]]);
+      expect(await failed()).toEqual([]);
+      expect(await sentBy(c)).toEqual([]);
+    });
+
+    it('is not queued for a connection removed meanwhile', async () => {
+      await refusedBefore();
+      mockVersion = '2.8.0';
+      // Asked between the list's read and the outbox's write.
+      setDownloadLengthCheck(async () => {
+        await Promise.all(purges.map((purge) => purge('c1')));
+        return undefined;
+      });
+      try {
+        await resendMismatched();
+      } finally {
+        setDownloadLengthCheck(async () => undefined);
+      }
+      expect(await outboxEvents()).toEqual([]);
+      expect(JSON.parse((await AsyncStorage.getItem(SYNC))!)).toEqual({});
+    });
+
+    it("is sent once more when the book's chapters were read again since, with another length", async () => {
+      await refusedBefore();
+      const c = refuse();
+      mockVersion = '2.7.1';
+      // Read before it was refused, then a download's own part of the book.
+      chaptersRead(61180, 90);
+      expect(await sentBy(c)).toEqual([]);
+      notePartChapters(chaptersRead(30000, 1).data);
+      expect(await sentBy(c)).toEqual([]);
+      chaptersRead(61190, 1);
+      expect(await sentBy(c)).toEqual([[listen('a')]]);
+      expect(await failed()).toMatchObject([{ by: { version: '2.7.1', length: 61190 } }]);
+      // Read again, the same; then another length.
+      chaptersRead(61190, -1);
+      expect(await sentBy(c)).toEqual([]);
+      chaptersRead(61200, -1);
+      expect(await sentBy(c)).toHaveLength(1);
     });
   });
 

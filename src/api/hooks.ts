@@ -283,6 +283,10 @@ export function cachedCapability(cid: string, flag: keyof Capabilities): boolean
   return caps ? !!caps[flag] : undefined;
 }
 
+/** A connection's server version as the cache holds it, without asking (`cachedCapability`). */
+export const cachedServerVersion = (cid: string): string | undefined =>
+  queryClient.getQueryData<ServerInfo>(qk.server(cid))?.version;
+
 /** How long a `/next` answer stays fresh where it is only a suggestion (Home's Next in
  * your series, keep-ahead's plan): the series doesn't move while you listen. */
 const NEXT_BOOK_STALE_MS = 10 * 60_000;
@@ -4304,12 +4308,15 @@ export function useProgressLookup(): {
   return { progressOf, loadingOf };
 }
 
+const NO_ROWS: never[] = [];
+
 /**
  * One book's saved progress from its connection's cached progress list, for a tile
  * that marks itself (a progress bar, a finished flag). It reads the list other screens
  * already fetched: a mount never refetches it (a grid mounts tiles as it scrolls), and
- * only a connection whose list was never read fetches it once. The tile re-renders only
- * when its own row changes.
+ * only a connection whose list was never read fetches it once. On the book's own timeline
+ * (`useOnSavedTimelines`), so a tile says the percent the lists do. The tile re-renders only
+ * when its own row changes, or a server or the network goes or comes back.
  */
 export function useSavedProgress(
   libraryId: number,
@@ -4324,7 +4331,12 @@ export function useSavedProgress(
     select: (rows) => progressIndex(rows).get(`${libraryId}\n${path}`),
     refetchOnMount: false,
   });
-  return useQueryPendingFinish(cid, libraryId, path, enabled && !!client, query) ?? query.data;
+  const row = useQueryPendingFinish(cid, libraryId, path, enabled && !!client, query) ?? query.data;
+  const rows = useMemo(
+    () => (enabled && row ? [{ ...row, connectionId: cid }] : NO_ROWS),
+    [enabled, row, cid],
+  );
+  return useOnSavedTimelines(rows)[0];
 }
 
 /**

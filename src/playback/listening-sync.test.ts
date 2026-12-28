@@ -25,6 +25,10 @@ jest.mock('@/api/connection-clients', () => ({
     };
   },
 }));
+jest.mock('@/api/provider', () => {
+  const { QueryClient } = jest.requireActual('@tanstack/react-query');
+  return { queryClient: new QueryClient() };
+});
 let mockReconnect: ((cid: string) => void) | null = null;
 jest.mock('@/api/reachability', () => ({
   onReconnect: (cb: (cid: string) => void) => {
@@ -36,6 +40,8 @@ jest.mock('@/api/reachability', () => ({
 }));
 
 /* eslint-disable import/first */
+import { queryClient } from '@/api/provider';
+
 import { startListeningSync } from './listening-sync';
 /* eslint-enable import/first */
 
@@ -62,6 +68,7 @@ beforeEach(() => {
 afterEach(() => {
   release();
   endNetworkCheck();
+  queryClient.clear();
   jest.restoreAllMocks();
 });
 
@@ -96,5 +103,28 @@ it("cuts the span on leaving; on coming back, sends only after the address runne
   expect(mockFlushAll).not.toHaveBeenCalled();
   endNetworkCheck();
   await settle();
+  expect(mockFlushAll).toHaveBeenCalledTimes(1);
+});
+
+// fe#737: a web tab left open through a server's update kept what the old one refused waiting.
+it('sends every outbox when a server answers with another version, and only then', async () => {
+  const answer = async (version: string) => {
+    queryClient.setQueryData(['server', 'c1'], { version, capabilities: {} });
+    // The cache tells its listeners in a task of its own.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
+  };
+  release();
+  queryClient.setQueryData(['server', 'c1'], { version: '2.7.1' });
+  release = startListeningSync();
+  mockFlushAll.mockClear();
+  await answer('2.7.1');
+  expect(mockFlushAll).not.toHaveBeenCalled();
+  await answer('2.8.0');
+  await answer('2.8.0');
+  expect(mockFlushAll).toHaveBeenCalledTimes(1);
+  release();
+  release = () => {};
+  await answer('2.9.0');
   expect(mockFlushAll).toHaveBeenCalledTimes(1);
 });

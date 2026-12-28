@@ -136,6 +136,20 @@ function stopRun(key: string) {
 // book someone just removed is never fetched again behind their back; the listener
 // downloading it again clears the mark. Session-only on purpose: memory, not storage.
 const declined = new Set<string>();
+const declineListeners = new Set<() => void>();
+
+/** Mark a book declined, and tell the planners: nothing in the registry changes when the
+ * book was only planned (a "Waiting for Wi-Fi" row, fe#732). */
+function decline(key: string) {
+  declined.add(key);
+  for (const listener of declineListeners) listener();
+}
+
+/** Hear of each book declined, here or in another tab; returns the unsubscribe. */
+export function onDeclined(listener: () => void): () => void {
+  declineListeners.add(listener);
+  return () => void declineListeners.delete(listener);
+}
 
 // How often each book was cancelled or removed this session: a `download` that waited (for
 // the launch's read and offline check, or for the book's item) gives up on a book the
@@ -330,7 +344,7 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
   cancel: (connectionId, libraryId, path) => {
     const key = downloadKey(connectionId, libraryId, path);
     noteStopped(key);
-    declined.add(key);
+    decline(key);
     // An entry the launch is still reading would come back from its merge, its files gone
     // (fe#153): the stop waits for the read, as `remove` does. Marked stopped at once, so a
     // download waiting for the read gives up on the book.
@@ -348,7 +362,7 @@ export const useDownloads = create<DownloadsState>()((set, get) => ({
     noteStopped(key);
     // An entry the launch is still reading would come back from its merge, its files gone.
     if (hydrating) await hydrating;
-    declined.add(key);
+    decline(key);
     if (tellTabs(key, { connectionId, libraryId, path })) return;
     await dropDownload(key, connectionId, libraryId, path);
   },
@@ -1867,7 +1881,7 @@ function stoppedElsewhere(stopped: BookRef): void {
   const { entries, elsewhere } = useDownloads.getState();
   const key = downloadKey(connectionId, libraryId, path);
   noteStopped(key);
-  declined.add(key);
+  decline(key);
   if (!inProgress(entries[key]) || elsewhere[key]) return;
   void dropDownload(key, connectionId, libraryId, path).catch(() => {});
 }

@@ -1736,8 +1736,11 @@ reader follows the narration in the book with it.
   CFI's `/6/N` step against the sections' own CFIs, else `view.resolveCFI`); a span in no section
   is `unresolved`. A 50 ms tick reads `PositionClock` (1 Hz samples, moved on at the speed while
   playing, never over 3 s past the last) and finds the sentence by binary search (`spanAt`, held
-  2 s across a short gap). Ranges resolve lazily per section document; a CFI naming nothing is
-  skipped (`bad`), never breaking the loop. A tap finds its sentence by CFI order (`findInOrder`
+  2 s across a short gap; a sentence counts as started `START_SLACK`, 0.05 s, before its time: a
+  player sought to its start reports up to a millisecond or an audio frame less, and the sentence
+  before was lit for as long as it stayed paused, fe#732; `START_SLACK_S` in
+  `src/reader/readalong-map.ts` is the same, held by a test). Ranges resolve lazily per section
+  document; a CFI naming nothing is skipped (`bad`), never breaking the loop. A tap finds its sentence by CFI order (`findInOrder`
   on the caret's CFI), seeks to its start and follows; samples far from the tap are ignored for
   `SEEK_GRACE_MS`. A person's move (page, scroll, snap, navigation; never a relayout's `anchor`,
   nor one that stays on the page shown, such as a tap's snap) that takes the sentence (between
@@ -1802,7 +1805,9 @@ reader follows the narration in the book with it.
   that file's two starts, and never leaves it (one read on into the next file ends there); files
   are matched by path, in one Unicode spelling (`pathKey`). The book's side is
   `useBookAudio`: the player's queue while the book is loaded (the place followed is on its
-  starts), else the item's `files`. The map as it is when every start is within 0.05 s, it has
+  starts), else the item's `files`. When every start is within 0.05 s only a file's first
+  sentence is touched: rounded to 0.01 s it can come just before its file, and a tap on it went
+  to the end of the file before (fe#732), so it starts with the file. The map as it is when it has
   no lengths, its files are not the book's (a Cast queue or a download short of the last), or two
   of the book's files share a start (a length unknown). Shifted once per map and audio (a `WeakMap`),
   before the map leaves `useBookReadalong`, so the Text tab, Follow narration and a tapped
@@ -2472,10 +2477,13 @@ share one storage read. **A saved place has one percent**: those lists come on e
 timeline (`savedTimeline`: the cached chapters' files and total, `useOnSavedTimelines`, never
 asking for them), so Up next, Home's tiles, Downloads and the palette say what the Now card
 says; never divide a row's raw `position` by another length. The chapters a launch seeds from a
-download that ends before its book does are no timeline (`isPartChapters`). A screen that reads the chapters
-itself (the Now card, the "Your library is ready" place) holds its figures until they are in, so no
-other percent shows first. A cover tile's own bar (`useSavedProgress`) still reads the row. The Now
-card reads a loaded book on the player's own
+download that ends before its book does (`isPartChapters`) count only while the book's server can't
+be reached (`useOutOfReach`), as on the book's page and in the queue played then: online they said
+94% of a book 75% heard until the server's chapters came. A screen that reads the chapters
+itself (the Now card, the "Your library is ready" place) holds its figures until they are in
+(`useHoldFigures`), so no other percent shows first, but for `FIGURES_WAIT_MS` at most, on a
+server slow to answer. A cover tile's and a recording row's own place (`useSavedProgress`) comes
+the same way. The Now card reads a loaded book on the player's own
 queue (its chapters and total; never its synthetic slices), so Home's percent is the
 player's after an offline run and after a server reorder. With
 no server answer it reads this device's records alone (the mirror and the offline queue)
@@ -3165,11 +3173,13 @@ media GETs only.
   is saved), and the screens show the place this device last knew of the book
   (`NowPlaying.unreadPlace`), read through `atShownPlace` (`src/playback/shown-place.ts`, fe#729).
   A component that shows the live place or chapter reads it with `useShownPlayer`, never
-  `usePlayer`; a bookmark or a note made then lands there too. A move relative to the place (a skip,
-  Previous/Next, the media keys) has nothing to count from there: it does nothing (`placeUnread`),
+  `usePlayer` (the iOS widgets with `atShownPlace`, fe#734); a bookmark or a note made then lands
+  there too. A move relative to the place (a skip, Previous/Next, the media keys) has nothing to count from there: it does nothing (`placeUnread`),
   its buttons disabled, until Retry has read the place or the listener chose one (a chapter, the
   seek bar), so it never saves over a newer place of another device's. Nor is a download that lands
-  then swapped in (`switchCurrentBookSource`): Retry plays it. A chapter sleep timer and a reader's
+  then swapped in (`switchCurrentBookSource`): Retry plays it. After a choice Retry finds it as this
+  device's newest save, but for the start of the book, which no save holds: that one it loads itself
+  (fe#734). A chapter sleep timer and a reader's
   followed place count from the shown place too. Once the
   engine has played on, its moves and its end are the book's, as for any book: a server length
   can overestimate the audio (ffprobe's bitrate estimate for a header-less VBR file), and the
@@ -3766,8 +3776,16 @@ media GETs only.
     chance (`lastChance`) still tries them. An event older than 90 days goes to the list as `too_old` unsent (the server's
     own bound, `syncRejectAge`, so the list's wording is true of both), so none holds its
     book pending forever. Every status but `rejected` removes
-    the event; `rejected` moves it to the list. Triggers: the launch (after `recoverOpenSpan`),
-    a reconnect, the foreground, each closed span, the connection signed in again
+    the event; `rejected` moves it to the list. **One refused `duration_mismatch`** goes back to
+    the outbox on every `flushAllOutboxes` (`resendMismatched`), as it was made, once the server
+    is 2.8.0 or later (it lets a book of many files be off by more, server#776) or the book's
+    chapters were read again since with another length (fe#737). Once for each server version and
+    each length: the entry keeps what it was refused by (`by`), and carries it through the outbox
+    when it is sent again. Never at the new length, which would pass another edition's places for
+    this one's (only a download that ends early is, below). It leaves the list only once storage
+    holds it in the outbox, and not for a connection removed meanwhile. Triggers: the launch (after `recoverOpenSpan`),
+    a reconnect, the foreground, a server's `/server` naming another version (`onServerUpdated` in
+    `listening-sync.ts`: a web tab left open through an update), each closed span, the connection signed in again
     (`onSignedInAgain` in `connection-clients.ts`: a new token, or its reconnect flag cleared; a
     session revoked during an outage kept its events waiting, fe#602); the web `pagehide` sends what waits (up to
     ~60 KB, the closes still queued behind a lock too: a lease's timer never fires on a page
@@ -6976,7 +6994,9 @@ are asked, at most 10,000 rows.
     taken as it is unless another list of the show says something new, `newestEpisodes`).
 - **The session decline mark**: cancelling or removing a download marks it declined until the app
   restarts (`isDeclined`, memory only; in every open tab of the web player, `tellTabs`); automatic
-  downloads skip it, a listener's download lifts it.
+  downloads skip it, a listener's download lifts it. The next books hear of it (`onDeclined`), as a
+  book only planned (a "Waiting for Wi-Fi" row) is in no registry: its row goes at once
+  (`dropDeclined`, fe#732), before the next plan.
 - **One choke point**: `useDownloads.download(..., origin)` applies the automatic rules itself for
   the `auto` (the book you start), `keep-ahead` and `episodes` origins: the decline mark and the
   reserve (`roomLeft`). Callers just ask with their origin; the listener's own download is never
