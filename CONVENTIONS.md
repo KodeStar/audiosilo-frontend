@@ -7421,7 +7421,8 @@ under their empty state).
   header's bottom edge published by `PlayerView`, `setPlayerHeader`): there the toast and the
   controls both grow, and one at the bottom covered the play button (fe#724). Scrolling brings the
   transport row up under the header, so the toast goes to the side of the row with more room
-  (fe#740): `TransportSide`, mounted only on a phone under large text, works it out from the row's
+  (fe#740): `TransportSide`, always around the row (a wrapper that came and went would drop the
+  keyboard focus on it) but `on` only on a phone under large text, works it out from the row's
   place in the page (`useOffsetInPage`) less the scroll and publishes only the answer
   (`playerTransportHigh`), so a scroll writes and renders nothing until the side changes. Not
   while one of the player's sheets is open (`usePlayerSheets`): there it covered the sheet's title

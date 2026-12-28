@@ -156,17 +156,27 @@ function PlayerTitles({ phone, onChapters }: { phone: boolean; onChapters: () =>
 }
 
 /**
- * Around the transport row on a phone under large text, where the toasts sit below the header:
- * says when the page is scrolled so far that there is more room under the row than over it, so
- * they go to the bottom instead of over the play button (`ShellToastHost`, fe#740).
+ * Around the transport row. `on` (a phone under large text, where the toasts sit below the
+ * header), it says when the page is scrolled so far that there is more room under the row than
+ * over it, so they go to the bottom instead of over the play button (`ShellToastHost`, fe#740).
+ * One tree whether on or not: a wrapper that came and went with the text size or the layout
+ * would mount the row again, and drop the keyboard focus on it.
  */
-function TransportSide({ page, children }: { page: PageScroll; children: ReactNode }) {
+function TransportSide({
+  page,
+  on,
+  children,
+}: {
+  page: PageScroll;
+  on: boolean;
+  children: ReactNode;
+}) {
   const self = useRef<ViewInstance>(null);
   const { bottom: inset } = useSafeAreaInsets();
   const [height, setHeight] = useState(0);
-  const { top, measure } = useOffsetInPage(page, self);
+  const { top, measure } = useOffsetInPage(page, self, on);
   useEffect(() => {
-    if (top === null || height === 0) return;
+    if (!on || top === null || height === 0) return;
     const publish = () => {
       const { y, height: visible } = page.get();
       const over = top - y;
@@ -175,8 +185,11 @@ function TransportSide({ page, children }: { page: PageScroll; children: ReactNo
     };
     publish();
     return page.subscribe(publish);
-  }, [page, top, height, inset]);
-  useEffect(() => () => setPlayerTransportHigh(false), []);
+  }, [on, page, top, height, inset]);
+  useEffect(() => {
+    if (!on) return;
+    return () => setPlayerTransportHigh(false);
+  }, [on]);
   return (
     <View
       ref={self}
@@ -284,7 +297,6 @@ export function PlayerView({ onClose }: { onClose: () => void }) {
   const controlsScale = controlScale(transportSize, fontScale, room);
   const wash = playerWash(book?.cover_color, themed.mutedForeground, themed.brand);
 
-  const transport = <TransportControls size={transportSize} room={room} className="py-1" />;
   const main = (
     <PlayerColumn maxWidth={columnMax} fill={phone}>
       {phone ? (
@@ -332,11 +344,9 @@ export function PlayerView({ onClose }: { onClose: () => void }) {
           />
           <PlayerBookTimeline pins={pins} onTip={setTimelineTip} />
         </View>
-        {phone && isLargeText(fontScale) ? (
-          <TransportSide page={pageScroll}>{transport}</TransportSide>
-        ) : (
-          transport
-        )}
+        <TransportSide page={pageScroll} on={phone && isLargeText(fontScale)}>
+          <TransportControls size={transportSize} room={room} className="py-1" />
+        </TransportSide>
         <PlayerErrorLine />
         <PlayerActions wide={!phone} upNext={!desktop} />
         {phone ? <CompanionChips /> : null}

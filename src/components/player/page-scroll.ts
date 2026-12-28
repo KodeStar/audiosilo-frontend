@@ -50,12 +50,14 @@ export function usePageScroll(): PageScroll | null {
 /**
  * How far down the page's content `view` starts, or null until measured; `measure` is its
  * `onLayout`. Measured again when the page lays out again, since a view that only moved with
- * what is above it gets no layout event of its own.
+ * what is above it gets no layout event of its own. `on` false measures nothing (a caller that
+ * stays mounted while it has no use for the place); turned on, it measures at once.
  */
-export function useOffsetInPage(page: PageScroll, view: RefObject<ViewInstance | null>) {
+export function useOffsetInPage(page: PageScroll, view: RefObject<ViewInstance | null>, on = true) {
   const [top, setTop] = useState<number | null>(null);
   // Both measured in the same pass, so a scroll moves them alike and the difference holds.
   const measure = useCallback(() => {
+    if (!on) return;
     const self = view.current;
     const origin = page.origin();
     if (!self || !origin) return;
@@ -72,7 +74,7 @@ export function useOffsetInPage(page: PageScroll, view: RefObject<ViewInstance |
       selfY = y;
       done();
     });
-  }, [page, view]);
+  }, [page, view, on]);
   const layoutOf = () => page.get().layout;
   const layout = useSyncExternalStore(page.subscribe, layoutOf, layoutOf);
   // Before the paint (the new architecture reads layout synchronously here): a list that

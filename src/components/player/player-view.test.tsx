@@ -143,9 +143,12 @@ const METRICS = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
   insets: { top: 0, left: 0, right: 0, bottom: 0 },
 };
+const inSafeArea = (ui: ReactElement) => (
+  <SafeAreaProvider initialMetrics={METRICS}>{ui}</SafeAreaProvider>
+);
 async function mount(ui: ReactElement) {
   await act(async () => {
-    render(<SafeAreaProvider initialMetrics={METRICS}>{ui}</SafeAreaProvider>);
+    render(inSafeArea(ui));
   });
 }
 
@@ -302,12 +305,39 @@ describe('PlayerView', () => {
       expect(high()).toBe(false);
       await scrollTo(400 - 255);
       expect(high()).toBe(true);
+      // Off, it measures nothing as the page lays out; on again, it knows its place at once.
       await setFontScale(1);
       expect(high()).toBe(false);
+      nativeMethods.measureInWindow.mockClear();
+      await fireEvent(screen.getByTestId('player-page'), 'layout', {
+        nativeEvent: { layout: { width: 390, height: 600, x: 0, y: 118 } },
+      });
+      expect(nativeMethods.measureInWindow).not.toHaveBeenCalled();
+      await setFontScale(2);
+      expect(high()).toBe(true);
       await screen.unmount();
       expect(high()).toBe(false);
     } finally {
       nativeMethods.measureInWindow.mockReset();
+      await setFontScale(1);
+    }
+  });
+
+  // Mounted again, the row would drop the keyboard focus on one of its buttons.
+  it('keeps its transport row mounted as the text turns large or the page a tablet', async () => {
+    mockLayout = 'phone';
+    try {
+      await mount(<PlayerView onClose={jest.fn()} />);
+      const row = screen.getByTestId('transport');
+      // By `===`: a failed `toBe` would print both trees.
+      const kept = () => screen.getByTestId('transport') === row;
+      await setFontScale(2);
+      expect(kept()).toBe(true);
+      mockLayout = 'tablet';
+      await screen.rerender(inSafeArea(<PlayerView onClose={jest.fn()} />));
+      expect(screen.getByTestId('player-tablet')).toBeTruthy();
+      expect(kept()).toBe(true);
+    } finally {
       await setFontScale(1);
     }
   });
