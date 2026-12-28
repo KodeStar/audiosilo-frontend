@@ -1,5 +1,6 @@
 import {
   noPress,
+  onOvertaken,
   overtaken,
   pausedAfter,
   pausedByItself,
@@ -98,5 +99,21 @@ describe('the last press wins (fe#716)', () => {
     const again = startPressed();
     playReported();
     expect(ends(again)).toBe('gives way');
+  });
+
+  it('tells who asked, once, as a later press ends a start, and not a pause', () => {
+    const start = startPressed();
+    const told = jest.fn();
+    onOvertaken(start, told);
+    pausePressed();
+    expect(told).not.toHaveBeenCalled();
+    startPressed();
+    expect(told).toHaveBeenCalledTimes(1);
+    playPressed();
+    expect(told).toHaveBeenCalledTimes(1);
+    const off = onOvertaken(startPressed(), told);
+    off();
+    playPressed();
+    expect(told).toHaveBeenCalledTimes(1);
   });
 });

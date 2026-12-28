@@ -32,11 +32,14 @@ let lastPause = 0;
 let pauseUnnamed = false;
 /** The player paused the loaded book itself, to play it on (`pausedByItself`). */
 let heldByItself = false;
+/** Who is told as a later press ends a start (`onOvertaken`), with that start's press. */
+const waiting = new Map<() => void, StartPress>();
 
 /** A book was asked to start. Taken at the press, before anything is read, and handed on with
  * the start. */
 export function startPressed(): StartPress {
   lastStart = ++presses;
+  tellOvertaken();
   return lastStart;
 }
 
@@ -48,6 +51,7 @@ export const noPress = (): StartPress => presses;
 export function playPressed(): void {
   lastPlay = ++presses;
   heldByItself = false;
+  tellOvertaken();
 }
 
 /** The listener paused, or the sleep timer they set did. */
@@ -97,6 +101,21 @@ export const startedAfter = (press: StartPress): boolean => lastStart > press;
 /** Whether a start pressed at `press` is over: the listener played the loaded book, or asked for
  * another start, after it. */
 export const overtaken = (press: StartPress): boolean => playedAfter(press) || startedAfter(press);
+
+/** Be told, once, as a later press ends the start pressed at `press` (`overtaken`), while its own
+ * reads still go on. Returns the unsubscribe. */
+export function onOvertaken(press: StartPress, tell: () => void): () => void {
+  waiting.set(tell, press);
+  return () => void waiting.delete(tell);
+}
+
+function tellOvertaken() {
+  for (const [tell, press] of waiting) {
+    if (!overtaken(press)) continue;
+    waiting.delete(tell);
+    tell();
+  }
+}
 
 /** A start not overtaken reached the store (`playBook`): it takes the player from those pressed
  * before it that are still reading there (`playerTakenAfter`). */

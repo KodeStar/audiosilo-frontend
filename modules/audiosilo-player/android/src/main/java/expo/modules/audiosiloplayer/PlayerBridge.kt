@@ -43,6 +43,11 @@ interface PlayerEventSink {
    * timed out is told again, [replaced], when another play is made before its load. */
   fun carPlayCancel(id: String, replaced: Boolean)
 
+  /** The car asked for [book], which the player holds: the service answered from its own queue,
+   * and the book plays on. JS hears of the tap from here alone (one that played already changes
+   * nothing in the player), and a start still on its way there ends: the last press wins. */
+  fun carPlayLoaded(book: BookRef)
+
   /** True while JS listens for bookmarks (else the service stores them as pending). */
   val observingBookmarks: Boolean
 

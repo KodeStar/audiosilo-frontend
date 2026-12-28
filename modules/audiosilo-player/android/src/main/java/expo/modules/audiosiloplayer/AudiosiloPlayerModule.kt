@@ -172,6 +172,8 @@ class AudiosiloPlayerModule : Module() {
       sendEvent("onCarPlayCancel", mapOf("id" to id, "replaced" to replaced))
     }
 
+    override fun carPlayLoaded(book: BookRef) = sendEvent("onCarPlayLoaded", book.toEvent())
+
     override val observingBookmarks: Boolean get() = this@AudiosiloPlayerModule.observingBookmarks
     override val observingCar: Boolean get() = this@AudiosiloPlayerModule.observingCar
   }
@@ -193,6 +195,7 @@ class AudiosiloPlayerModule : Module() {
       "onCarConnection",
       "onCarPlayRequest",
       "onCarPlayCancel",
+      "onCarPlayLoaded",
     )
 
     OnCreate {
@@ -406,6 +409,12 @@ class AudiosiloPlayerModule : Module() {
     AsyncFunction("setCarSnapshot") { json: String ->
       CarSnapshotStore.write(context, json)
       handler.post { PlayerBridge.service?.onSnapshotChanged() }
+    }
+
+    // JS ended the start of the car play [id] for a later press of the listener's: the service
+    // waits for its load no more, and the car hears of no failure.
+    AsyncFunction("endCarPlay") { id: String ->
+      handler.post { PlayerBridge.service?.endCarPlay(id) }
     }
 
     // The book the SERVICE has loaded (the car started it, or JS restarted while the

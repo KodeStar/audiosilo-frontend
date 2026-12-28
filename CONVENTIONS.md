@@ -2527,9 +2527,10 @@ media GETs only.
   book?)` (the chapter clips drive both lock screens; `book`, a `BookRef`, names the queue so an
   engine that outlives the JS can say later which book it holds), `setConfig` (auto-rewind, skip
   lengths, `smartSpeed`, `voiceBoost`, `headphoneKeys`), `setCarSnapshot(json)`, `getLoadedBook()` (Android; iOS
-  null) and `consumePendingBookmarks()` (Android; iOS `[]`); events `onRemoteMove`,
+  null) and `consumePendingBookmarks()` (Android; iOS `[]`), `endCarPlay(id)` (Android, optional: an older
+  binary has none); events `onRemoteMove`,
   `onRateChange`, `onRemoteBookmark`, `onCarConnection`, `onCarPlayRequest`,
-  `onCarPlayCancel` (Android), `onProgress.silenceSaved` and `onProgress.trackIndex` (the file
+  `onCarPlayCancel` and `onCarPlayLoaded` (Android), `onProgress.silenceSaved` and `onProgress.trackIndex` (the file
   the tick is in, both platforms: Media3 reports a new item's place before its item change, so
   `TimelineMap.sample` names the file, and the service takes the tick under it, never the old
   file's place or length). `onProgress.duration` is the engine's own measure of the FILE
@@ -3210,7 +3211,7 @@ media GETs only.
   since** (`pausedAfter`) wins too: the book loads paused, as one pressed off while it loads
   (`pressDuringStart`), and an episode still to fetch is not fetched. Counted: the store's
   `toggle` and `retry`, a play of the loaded book while it plays already (a chapter row, the
-  car, a story, an Up next entry whose old path is the loaded book: `playPressed`), Android's `onPlayAsked`, the web's Media Session, and on iOS and
+  car's tap Android's service answered itself, `onCarPlayLoaded`, a story, an Up next entry whose old path is the loaded book: `playPressed`), Android's `onPlayAsked`, the web's Media Session, and on iOS and
   a Cast receiver, which never say who asked, a `playing` the store did not ask for. Not
   counted: Android's focus back after a moment (its engine never stopped wanting to play), an
   iOS or Cast play after a pause reported since the start (it can be a call ending), the sleep
@@ -4279,7 +4280,9 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
   second tap on its own row, whose request joins the start under way); an episode's fetch it
   was handed to ends with it, starting nothing (`requestEpisodeFetch`'s `wanted`); natively
   its late load never completes the play that took its place (`PlayerBridge.completesCarPlay`);
-  a new request for the item takes the mark off) and **bookmarks**: `carNative.onBookmark` (the module's
+  a new request for the item takes the mark off; the other way round, a later press here that ends
+  the start (`onOvertaken`) ends native's wait at once, `endCarPlay`, or the car said "unavailable"
+  over the book it was pressed for, fe#723) and **bookmarks**: `carNative.onBookmark` (the module's
   `onRemoteBookmark`, carrying the engine's own book) adds one through the framework-free
   `addBookmark` (no label, so the `annotations` gate has nothing to hold back) at the engine's
   place on the book the engine names, else the loaded one; Android's bookmarks pressed with no
@@ -4346,7 +4349,9 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
   the app's own, never `content`: the provider does not serve it, and the car and the lock
   screen show the session's bitmap, as they did with the https URL. An item never carries a
   server URL as its artwork, whoever built it (`MediaItems.artworkUriOf`).
-  `playFromCar`: the book already loaded plays on; a downloaded book starts from its
+  `playFromCar`: the book already loaded plays on, and JS is told of the tap (`onCarPlayLoaded`: a
+  book that played already changes nothing in the player, so a start still looked up there went on
+  and took the car's book away, fe#723); a downloaded book starts from its
   spec **only when no JS runtime exists** (with JS running, JS may hold another book as
   `nowPlaying`, and swapping the engine under it would save one book's place as another's);
   anything else emits `onCarPlayRequest` and completes with the module's next `load` (10 s, then

@@ -95,6 +95,17 @@ export const carNative: CarNative = {
     return () => sub.remove();
   },
 
+  onLoadedPlayed(handler) {
+    if (!available || Platform.OS !== 'android') return () => undefined;
+    const sub = AudiosiloPlayer.addListener('onCarPlayLoaded', () => handler());
+    return () => sub.remove();
+  },
+
+  async endPlayRequest(id) {
+    if (!has(AudiosiloPlayer.endCarPlay)) return;
+    await AudiosiloPlayer.endCarPlay!(id).catch(() => undefined);
+  },
+
   onBookmark(handler) {
     if (!available) return () => undefined;
     const sub = AudiosiloPlayer.addListener('onRemoteBookmark', (e) => {

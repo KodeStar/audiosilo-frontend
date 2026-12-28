@@ -59,6 +59,10 @@ declare class AudiosiloPlayerModule extends NativeModule<AudiosiloPlayerModuleEv
   /** Both platforms: hand native the car snapshot (JSON) for CarPlay / Android Auto. Native
    * keeps the last one on disk so the car shows it at once next time. Absent on older binaries. */
   setCarSnapshot?(json: string): Promise<void>;
+  /** Android: JS ended the start of the car play `id` (`onCarPlayRequest`) for a later press, so
+   * the service stops waiting for its load and the car shows no failure. Absent on iOS and on
+   * older binaries. */
+  endCarPlay?(id: string): Promise<void>;
   /** Android: the book the service has loaded, else null (iOS: always null). Absent on
    * older binaries. */
   getLoadedBook?(): Promise<LoadedBook | null>;
