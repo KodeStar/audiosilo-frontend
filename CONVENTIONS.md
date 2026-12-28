@@ -7420,10 +7420,11 @@ under their empty state).
   header's bottom edge published by `PlayerView`, `setPlayerHeader`): there the toast and the
   controls both grow, and one at the bottom covered the play button (fe#724). Scrolling brings the
   transport row up under the header, so the toast goes to the side of the row with more room
-  (fe#740): the row's place in the page (`useOffsetInPage`) less the scroll, published by
-  `PlayerView` only on a phone under large text (`setPlayerTransport`), and worked out in the
-  host's selector, so a scroll renders nothing until the side changes. Not while one of the
-  player's sheets is open (`usePlayerSheets`): there it covered the sheet's title row and Close.
+  (fe#740): `TransportSide`, mounted only on a phone under large text, works it out from the row's
+  place in the page (`useOffsetInPage`) less the scroll and publishes only the answer
+  (`playerTransportHigh`), so a scroll writes and renders nothing until the side changes. Not
+  while one of the player's sheets is open (`usePlayerSheets`): there it covered the sheet's title
+  row and Close.
   The web mini player sits on its tab bar through a `100%` bottom offset, no measured height. The
   accessory renders nothing on tablet/desktop (iOS mounts both placements behind the hidden bar).
 - **The device's online signal** (`src/lib/device-online.ts`): `useDeviceOnline()` / `watchDeviceOnline()`

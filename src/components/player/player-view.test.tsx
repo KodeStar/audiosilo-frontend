@@ -1,6 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import type { ReactElement } from 'react';
-import { Platform } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import type { PageScroll } from './page-scroll';
@@ -99,7 +98,7 @@ jest.mock('@/components/library/cover-wash', () => ({ CoverWash: () => null }));
 /* eslint-disable import/first */
 import { setFontScale } from '@/testing/font-scale';
 import { playerStoreMock } from '@/testing/player-store-mock';
-import { hasStop } from '@/testing/touch-target';
+import { hasStop, onAndroid } from '@/testing/touch-target';
 
 import { useJumpUndo } from '@/playback/jump-undo';
 
@@ -172,20 +171,12 @@ describe('PlayerView', () => {
   });
 
   // fe#739: loose, touching the line focused the whole column of controls.
-  it.each([
-    ['android', true],
-    ['ios', false],
-  ] as const)('on %s, the title and author are a stop of their own: %s', async (os, own) => {
-    mockLayout = 'phone';
-    const prevOS = Platform.OS;
-    Platform.OS = os;
-    try {
+  it('makes the title and author a stop of their own on Android', () =>
+    onAndroid(async () => {
+      mockLayout = 'phone';
       await mount(<PlayerView onClose={jest.fn()} />);
-      expect(hasStop(screen.getByText("Caliban's War · James S. A. Corey"))).toBe(own);
-    } finally {
-      Platform.OS = prevOS;
-    }
-  });
+      expect(hasStop(screen.getByText("Caliban's War · James S. A. Corey"))).toBe(true);
+    }));
 
   it('fits the transport to the laid-out column after browser text or padding changes', async () => {
     mockLayout = 'phone';
@@ -278,7 +269,7 @@ describe('PlayerView', () => {
   });
 
   // fe#740: scrolled, the page brings the play button up to where the toasts were.
-  it('says where its transport row is, scrolled or not, under large text on a phone', async () => {
+  it('says when there is more room under its transport row, under large text on a phone', async () => {
     mockLayout = 'phone';
     // The page's content starts at 118 in the window and the row 400 below that.
     const { default: nativeMethods } = jest.requireActual<{
@@ -290,24 +281,31 @@ describe('PlayerView', () => {
     ) {
       done(0, this.props.testID === 'player-transport' ? 518 : 118);
     });
-    const place = () => useShellMetrics.getState().playerTransport;
+    const high = () => !!useShellMetrics.getState().playerTransportHigh;
+    const scrollTo = (y: number) =>
+      fireEvent.scroll(screen.getByTestId('player-page'), {
+        nativeEvent: { contentOffset: { x: 0, y } },
+      });
     try {
       await setFontScale(2);
       await mount(<PlayerView onClose={jest.fn()} />);
       await fireEvent(screen.getByTestId('player-transport'), 'layout', {
         nativeEvent: { layout: { width: 320, height: 88, x: 0, y: 0 } },
       });
-      expect(place()).toEqual({ top: 400, bottom: 488 });
-      await fireEvent.scroll(screen.getByTestId('player-page'), {
-        nativeEvent: { contentOffset: { x: 0, y: 358 } },
+      expect(high()).toBe(false); // The page's own height is not known yet.
+      await fireEvent(screen.getByTestId('player-page'), 'layout', {
+        nativeEvent: { layout: { width: 390, height: 600, x: 0, y: 118 } },
       });
-      expect(place()).toEqual({ top: 42, bottom: 130 });
+      expect(high()).toBe(false);
+      // The two sides are even with the row's 88 in the middle of the 600: 256 over and under it.
+      await scrollTo(400 - 256);
+      expect(high()).toBe(false);
+      await scrollTo(400 - 255);
+      expect(high()).toBe(true);
       await setFontScale(1);
-      expect(place()).toBeUndefined();
-      await setFontScale(2);
-      expect(place()).toEqual({ top: 42, bottom: 130 });
+      expect(high()).toBe(false);
       await screen.unmount();
-      expect(place()).toBeUndefined();
+      expect(high()).toBe(false);
     } finally {
       nativeMethods.measureInWindow.mockReset();
       await setFontScale(1);

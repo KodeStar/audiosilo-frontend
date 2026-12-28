@@ -26,15 +26,10 @@ type ShellMetrics = {
   /** The full player's header's bottom edge, from the window's top, while the player is
    * mounted: under large text a phone's toasts sit below it (`toastTopOffset`). */
   playerHeader?: number;
-  /** Where the full player's transport row is, on a phone under large text (the only place
-   * the toasts ask): they go to the side of it with more room. It follows the page's scroll,
-   * so select what you derive from it, never the object. */
-  playerTransport?: TransportPlace;
+  /** Whether the full player's transport row is scrolled so far up that there is more room for
+   * a toast under it than over it (`TransportSide`, on a phone under large text). */
+  playerTransportHigh?: boolean;
 };
-
-/** The transport row's top and bottom edges, from the player header's bottom edge (the top
- * of the page's visible part); negative once scrolled above it. */
-export type TransportPlace = { top: number; bottom: number };
 
 export const useShellMetrics = create<ShellMetrics>(() => ({ edges: {} }));
 
@@ -52,11 +47,11 @@ export function setPlayerHeader(bottom: number | undefined) {
   }
 }
 
-/** Records where the full player's transport row is, or withdraws it (`undefined`). */
-export function setPlayerTransport(place: TransportPlace | undefined) {
-  const last = useShellMetrics.getState().playerTransport;
-  if (last?.top === place?.top && last?.bottom === place?.bottom) return;
-  useShellMetrics.setState({ playerTransport: place });
+/** Records whether the full player's transport row is high up its page. */
+export function setPlayerTransportHigh(high: boolean) {
+  if (useShellMetrics.getState().playerTransportHigh !== high) {
+    useShellMetrics.setState({ playerTransportHigh: high });
+  }
 }
 
 /** Publishes one piece's top edge, or withdraws it (`undefined`). */
