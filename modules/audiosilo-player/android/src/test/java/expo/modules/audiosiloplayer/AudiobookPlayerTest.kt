@@ -10,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -27,6 +28,7 @@ class AudiobookPlayerTest {
     /** The lengths the engine has read (null = none yet). */
     var timeline: Timeline? = null
     val calls = ArrayList<String>()
+    var refuses = false
     var queue = listOf(MediaItem.Builder().setMediaId("old").build())
 
     val player: Player = Proxy.newProxyInstance(
@@ -44,6 +46,7 @@ class AudiobookPlayerTest {
         }
         "getMediaItemAt" -> queue[args!![0] as Int]
         "setMediaItems" -> {
+          if (refuses) throw IllegalStateException("refused")
           calls.add("set")
           queue = (args!![0] as List<*>).filterIsInstance<MediaItem>()
           items = queue.size
@@ -154,6 +157,14 @@ class AudiobookPlayerTest {
     player.setMediaItems(next, 0, 7000L)
     assertEquals(listOf("stop", "set", "prepare"), engine.calls)
     assertEquals(next, engine.queue)
+  }
+
+  @Test fun aSetThatThrowsLeavesTheOldQueuePrepared() {
+    val engine = Engine().apply { refuses = true }
+    val player = AudiobookPlayer(engine.player, Hooks)
+    val next = mutableListOf(MediaItem.Builder().setMediaId("next").build())
+    assertThrows(IllegalStateException::class.java) { player.setMediaItems(next, 0, 7000L) }
+    assertEquals(listOf("stop", "prepare"), engine.calls)
   }
 
   @Test fun anIdleResumptionNeedsNoStopAndAnAbsorbedSetDoesNothing() {

@@ -259,15 +259,19 @@ class AudiobookPlayer(
   }
 
   /** Car and resumption loads can replace a prepared queue directly through Media3.
-   * Release the old extractors first, then restore the prepared state. The app controller
+   * Release the old extractors first, then restore the prepared state, also when the set throws
+   * (fe#468: the queue it held is then still there, and stayed stopped). The app controller
    * already stopped its queue and will prepare it itself. */
   private inline fun replaceQueue(items: List<MediaItem>, setItems: () -> Unit) {
     val prepared = items.isNotEmpty() && mediaItemCount > 0 && super.getPlaybackState() != Player.STATE_IDLE
     pausedAt = 0L
     if (prepared) super.stop()
-    setItems()
-    updatePlaylistTitle()
-    if (prepared) super.prepare()
+    try {
+      setItems()
+      updatePlaylistTitle()
+    } finally {
+      if (prepared) super.prepare()
+    }
   }
 
   /** Run [block] as the service's own move: it is never reported as a remote move or rate. */

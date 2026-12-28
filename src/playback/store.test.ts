@@ -5934,6 +5934,8 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
     pushSnapshot(snap('error', 40, { trackIndex: 0 }));
     (mockSvc.load as jest.Mock).mockRejectedValueOnce(new Error('not connected'));
     await expect(usePlayer.getState().toggle()).rejects.toThrow('not connected');
+    // At once, not with the stall watchdog (fe#717).
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', position: 40 });
     jest.advanceTimersByTime(60_000);
     await flushMicrotasks();
     const { snapshot, loadingBook } = usePlayer.getState();

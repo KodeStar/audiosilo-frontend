@@ -1101,6 +1101,36 @@ describe('with listening_sync', () => {
       await settle();
       expect((mockSvc.load as jest.Mock).mock.calls[0].slice(1, 3)).toEqual([0, 188.003]);
     });
+
+    // fe#717: the refused load had already made the engine the store's, so its next report, of no
+    // book, showed the emptied queue's place.
+    it.each([false, true])(
+      'keeps it once a reload over it is refused (paused meanwhile: %s)',
+      async (paused) => {
+        await usePlayer.getState().playBook('c1', 2, phoneBook, phoneChapters, 188.003);
+        engineBook = own;
+        pushSnapshot(phoneTick('playing', 188.003));
+        pushSnapshot(phoneTick('paused', 188.003));
+        engineBook = null;
+        pushSnapshot(snap('idle', 2, 45));
+        await settle();
+        let refuse!: (err: Error) => void;
+        (mockSvc.load as jest.Mock).mockImplementationOnce(
+          () => new Promise((_, reject) => (refuse = reject)),
+        );
+        const pressed = expect(usePlayer.getState().toggle()).rejects.toThrow('not connected');
+        await settle();
+        if (paused) await usePlayer.getState().pause();
+        refuse(new Error('not connected'));
+        await pressed;
+        pushSnapshot(snap('idle', 2, 45));
+        await settle();
+        expect(usePlayer.getState()).toMatchObject({
+          nowPlaying: { path: own.path },
+          snapshot: { state: paused ? 'paused' : 'error', trackIndex: 0, position: 188.003 },
+        });
+      },
+    );
   });
 
   it('the 15 s tick cuts the span while reachable; the next one continues', async () => {

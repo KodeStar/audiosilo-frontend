@@ -3073,7 +3073,10 @@ media GETs only.
   at the seek discontinuity its own call reported (`MoveLandings`); a seek the controller
   never reported within a second rejects, as a refused one does, and so does one that threw
   (logged, never rethrown on the main thread) or one made while the controller is not
-  connected (`ERR_NO_CONTROLLER`; a `load` then too, `connectedOrRefuse`), so a press that
+  connected (`ERR_NO_CONTROLLER`; a `load` connects first, also after the service went
+  (`onDisconnected` drops the controller), and is refused when it can't, `connectedOrRefuse`: a
+  `retry` shows its error at once then, and the emptied engine's reports stay held,
+  `namedQueue`, fe#717), so a press that
   fires a move or a play (`toggle`, `retry`) and forgets it wraps it in `quietly`
   (`src/lib/quietly.ts`) instead, leaving no unhandled rejection. No old-binary fallback: the
   app has no `expo-updates`, so a JS bundle only ever runs on the binary it shipped with, and a

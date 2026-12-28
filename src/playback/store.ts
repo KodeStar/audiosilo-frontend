@@ -6061,6 +6061,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       loaded = moved;
       at = swap;
     }
+    const named = namedQueue;
     ownLoadTakesEngine();
     const movesBeforeLoad = localMoves;
     // A seek: its transient zero is no move to the start (`pendingSeek`).
@@ -6080,11 +6081,23 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         true,
       );
     } catch (err) {
-      // Only a reload onto the stream for a gone download holds its error here; any other
-      // reload's rejection is the caller's, as it always was.
-      if (!toStream) throw err;
-      failedStreamLoad(svc, loaded, at, movesBeforeLoad);
-      return;
+      if (toStream) {
+        failedStreamLoad(svc, loaded, at, movesBeforeLoad);
+        return;
+      }
+      // Refused (Android's `ERR_NO_CONTROLLER`): the engine holds what it held, nothing if it was
+      // emptied, and a report of that is still no place of this book's.
+      if (get().nowPlaying === loaded) namedQueue ??= named;
+      // Nothing is on its way to play: said now, not by the watchdog in a few seconds. The engine
+      // is paused as after a stall, unfenced (a play it reports from here is a new one), but not
+      // when it plays another book (the car's).
+      if (get().nowPlaying === loaded && playAttempts === attempt && wantsPlayback) {
+        clearPlaybackIntent();
+        set({ snapshot: { ...get().snapshot, state: 'error' } });
+        haltAndPersist();
+        if (!engineHoldsAnother()) quietly(svc.pause());
+      }
+      throw err;
     }
     // A stop or another book stands. A source swap of this book committed meanwhile (a
     // download a Cast route remembers, or a gapless web swap) does not play by itself: the
