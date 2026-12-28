@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { locate } from '@/playback/book-queue';
 
 import {
@@ -8,6 +11,7 @@ import {
   MAX_READALONG_CFI_BYTES,
   parseReadalongMap,
   readerMapOf,
+  START_SLACK_S,
   timeAtCfi,
 } from './readalong-map';
 import type { BookAudio } from './book-audio';
@@ -282,6 +286,10 @@ describe('cfiAt', () => {
     expect(cfiAt(map, 9.5)).toBe('epubcfi(/6/2!/4/2)');
     // A player at a sentence's start can say a millisecond less.
     expect(cfiAt(map, 11.999)).toBe('epubcfi(/6/4!/4/4)');
+  });
+  it('starts a sentence as early as the reader document lights it', () => {
+    const reader = readFileSync(join(__dirname, '../../reader/src/readalong.js'), 'utf8');
+    expect(reader).toContain(`export const START_SLACK = ${START_SLACK_S};`);
   });
   it('names nothing before the first sentence', () => {
     expect(cfiAt(map, 1)).toBeUndefined();

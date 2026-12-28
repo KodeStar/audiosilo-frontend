@@ -1738,8 +1738,9 @@ reader follows the narration in the book with it.
   playing, never over 3 s past the last) and finds the sentence by binary search (`spanAt`, held
   2 s across a short gap; a sentence counts as started `START_SLACK`, 0.05 s, before its time: a
   player sought to its start reports up to a millisecond or an audio frame less, and the sentence
-  before was lit for as long as it stayed paused, fe#732). Ranges resolve lazily per section document; a CFI naming nothing is
-  skipped (`bad`), never breaking the loop. A tap finds its sentence by CFI order (`findInOrder`
+  before was lit for as long as it stayed paused, fe#732; `START_SLACK_S` in
+  `src/reader/readalong-map.ts` is the same, held by a test). Ranges resolve lazily per section
+  document; a CFI naming nothing is skipped (`bad`), never breaking the loop. A tap finds its sentence by CFI order (`findInOrder`
   on the caret's CFI), seeks to its start and follows; samples far from the tap are ignored for
   `SEEK_GRACE_MS`. A person's move (page, scroll, snap, navigation; never a relayout's `anchor`,
   nor one that stays on the page shown, such as a tap's snap) that takes the sentence (between
@@ -2479,9 +2480,10 @@ says; never divide a row's raw `position` by another length. The chapters a laun
 download that ends before its book does (`isPartChapters`) count only while the book's server can't
 be reached (`useOutOfReach`), as on the book's page and in the queue played then: online they said
 94% of a book 75% heard until the server's chapters came. A screen that reads the chapters
-itself (the Now card, the "Your library is ready" place) holds its figures until they are in, so no
-other percent shows first, but for `FIGURES_WAIT_MS` at most, on a server slow to answer. A cover tile's and a recording row's own place (`useSavedProgress`) comes the same way. The Now
-card reads a loaded book on the player's own
+itself (the Now card, the "Your library is ready" place) holds its figures until they are in
+(`useHoldFigures`), so no other percent shows first, but for `FIGURES_WAIT_MS` at most, on a
+server slow to answer. A cover tile's and a recording row's own place (`useSavedProgress`) comes
+the same way. The Now card reads a loaded book on the player's own
 queue (its chapters and total; never its synthetic slices), so Home's percent is the
 player's after an offline run and after a server reorder. With
 no server answer it reads this device's records alone (the mirror and the offline queue)
@@ -3170,8 +3172,8 @@ media GETs only.
   is saved), and the screens show the place this device last knew of the book
   (`NowPlaying.unreadPlace`), read through `atShownPlace` (`src/playback/shown-place.ts`, fe#729).
   A component that shows the live place or chapter reads it with `useShownPlayer`, never
-  `usePlayer` (the iOS widgets with `atShownPlace`, fe#734); a bookmark or a note made then lands there too. A move relative to the place (a skip,
-  Previous/Next, the media keys) has nothing to count from there: it does nothing (`placeUnread`),
+  `usePlayer` (the iOS widgets with `atShownPlace`, fe#734); a bookmark or a note made then lands
+  there too. A move relative to the place (a skip, Previous/Next, the media keys) has nothing to count from there: it does nothing (`placeUnread`),
   its buttons disabled, until Retry has read the place or the listener chose one (a chapter, the
   seek bar), so it never saves over a newer place of another device's. Nor is a download that lands
   then swapped in (`switchCurrentBookSource`): Retry plays it. After a choice Retry finds it as this

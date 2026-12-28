@@ -102,9 +102,12 @@ export function hasSpans(map: Pick<ReadalongMap, 'sections'>): boolean {
 }
 
 /** A file start this close (seconds) to the map's moves nothing: the times are rounded to
- * 0.01, and nobody sees a highlight this late. Nor does a place this little short of a
- * sentence's start come before it (`cfiAt`, as the reader document's `START_SLACK`). */
+ * 0.01, and nobody sees a highlight this late. */
 const MIN_SHIFT_S = 0.05;
+
+/** A sentence counts as started this long (seconds) before its time, as in the reader document
+ * (its `START_SLACK`, reader/src/readalong.js, which says why): it opens on the one it lights. */
+export const START_SLACK_S = 0.05;
 
 /** Where each audio file of a map is in the book as it is played: its start in the map, and
  * its start and length there. */
@@ -215,7 +218,7 @@ export function cfiAt(map: ReaderReadalongMap, t: number): string | undefined {
   let best: ReadalongSpan | undefined;
   for (const section of map.sections) {
     for (const span of section.spans) {
-      if (span.start <= t + MIN_SHIFT_S && (!best || span.start > best.start)) best = span;
+      if (span.start <= t + START_SLACK_S && (!best || span.start > best.start)) best = span;
     }
   }
   return best?.cfi;
