@@ -7724,7 +7724,7 @@ export const selectIsTransportLive = (s: PlayerState): boolean =>
 export const selectIsEnded = (s: PlayerState): boolean => s.snapshot.state === 'ended';
 
 /** The loaded book's length for a percent heard: the queue's, but a partial queue's is the
- * book's on its server when known, as its saves send, so the player's
- * percent is Home's. */
+ * book's on its server when known, as its saves send. Home and the lists count on the
+ * download's own length while the server is away, so their percent can be higher then. */
 export const selectBookLength = (s: PlayerState): number =>
   s.nowPlaying ? bookLengthOf(s.nowPlaying.queue) : 0;

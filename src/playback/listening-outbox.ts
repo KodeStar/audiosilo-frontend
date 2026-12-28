@@ -1574,7 +1574,7 @@ export async function resendMismatched(): Promise<void> {
   }
 }
 
-/** Send every connection's outbox (a launch, the foreground). */
+/** Send every connection's outbox (a launch, the foreground, a server seen at another version). */
 export async function flushAllOutboxes(): Promise<void> {
   if (!sessionReady()) return;
   const recovered = recovery !== null;
