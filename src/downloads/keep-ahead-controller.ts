@@ -30,12 +30,14 @@ import {
 } from './keep-ahead';
 import {
   carryOutPlan,
+  markTooBig,
   networkGate,
   onRegistryChange,
   planLoop,
   planWindow,
   registrySignature,
   startOne,
+  tooBigFor,
 } from './plan-runner';
 import { isDeclined, useDownloads } from './store';
 import { inProgress } from './types';
@@ -94,8 +96,10 @@ function noteStarted(): void {
 /**
  * Get the next book the listener started on mobile data, now the network rule allows it
  * (fe#732): the store asked the rule only as it started. It stays a `keep-ahead` download, so
- * its turn asks the rule again, and one passed by is asked for here once more. Any other end
- * settles it: here, failed, finished, cancelled, removed, or turned away by the store.
+ * its turn asks the rule again, and one passed by is asked for here once more. One turned away
+ * for room is asked for again once the registry changes, like the next books and before them.
+ * Any other end settles it: here, failed, finished, cancelled, removed, or one this device can't
+ * keep.
  */
 async function askStarted(
   finished: ReadonlySet<string>,
@@ -111,9 +115,11 @@ async function askStarted(
   if (inProgress(held) && held.origin === 'keep-ahead') return;
   if (held || finished.has(key) || isDeclined(book.connectionId, book.libraryId, book.path))
     return settled();
+  if (tooBigFor('keep-ahead').has(key)) return;
   try {
     const outcome = await startOne(book, 'keep-ahead', currentPlan);
-    if (outcome === 'transcoded' || outcome === 'no-space') settled();
+    if (outcome === 'transcoded') settled();
+    else if (outcome === 'no-space') markTooBig('keep-ahead', key);
   } catch {
     // Its item didn't load: the next plan asks again.
   }

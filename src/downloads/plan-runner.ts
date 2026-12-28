@@ -61,12 +61,12 @@ const unavailable = new Set<string>();
 const tooBig = new Map<DownloadOrigin, { registry: string; keys: ReadonlySet<string> }>();
 
 /** The books turned away for room for `origin`, while the registry is as it was then. */
-function tooBigFor(origin: DownloadOrigin): ReadonlySet<string> {
+export function tooBigFor(origin: DownloadOrigin): ReadonlySet<string> {
   const marks = tooBig.get(origin);
   return marks?.registry === registrySignature() ? marks.keys : new Set();
 }
 
-function markTooBig(origin: DownloadOrigin, key: string) {
+export function markTooBig(origin: DownloadOrigin, key: string) {
   const keys = new Set([...tooBigFor(origin), key]);
   tooBig.set(origin, { registry: registrySignature(), keys });
 }

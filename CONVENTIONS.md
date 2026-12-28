@@ -6882,8 +6882,9 @@ are asked, at most 10,000 rows.
   A book change schedules a plan for the new book. The store asks the rule for the book you start
   once, as it starts, so a next book started on mobile data stayed undownloaded: while it is still
   the loaded book, the first plan the rule allows gets it before the next ones (`askStarted`,
-  fe#732). It stays a `keep-ahead` download, so its turn asks the rule again; one cancelled,
-  removed, failed or finished is not asked for. A book it had not planned never is.
+  fe#732). It stays a `keep-ahead` download, so its turn asks the rule again; one turned away for
+  room is asked for again when the registry changes, like the next books; one cancelled, removed,
+  failed or finished is not asked for. A book it had not planned never is.
   A setting or the network that changes also says at once what the books planned last mean now
   (`restateKeepAhead`, no reads, starts nothing): the plan it asks for can be held for the network,
   and the page went on saying "downloading" (fe#468).

@@ -585,6 +585,37 @@ describe('startKeepAhead', () => {
       expect(queued()).not.toContain('B2:keep-ahead');
     });
 
+    it('is asked about again, before the next ones, once room may have come free', async () => {
+      const refuse = (paths: string[]) =>
+        download.mockImplementation(async (_c, _l, item: Book) =>
+          paths.includes(item.rel_path) ? 'no-space' : 'queued',
+        );
+      hold('Full', 'downloaded'); // the marks for room outlive a test, for this registry
+      refuse(['B2', 'B3']);
+      await network(true);
+      expect(queued()).toEqual(['B2:keep-ahead', 'B3:keep-ahead']);
+      // Nothing freed room: neither is asked about.
+      download.mockClear();
+      await network(true);
+      expect(queued()).toEqual([]);
+      hold('Other', 'downloaded');
+      refuse([]);
+      await network(true);
+      expect(queued()).toEqual(['B2:keep-ahead', 'B3:keep-ahead']);
+    });
+
+    it('is not started again once cancelled or removed, room or not', async () => {
+      hold('Full 2', 'downloaded');
+      download.mockResolvedValue('no-space');
+      await network(true);
+      expect(queued()).toContain('B2:keep-ahead');
+      (isDeclined as jest.Mock).mockImplementation((_c, _l, path: string) => path === 'B2');
+      hold('Other', 'downloaded');
+      download.mockClear();
+      await network(true);
+      expect(queued()).toEqual(['B3:keep-ahead']);
+    });
+
     it('is left alone once another book plays', async () => {
       await load(null);
       await load('B5');
