@@ -324,6 +324,34 @@ describe('TopBar', () => {
     await act(async () => useReachability.setState({ online: {} }));
   });
 
+  // The web measures a moment after it saw the change (react-native-web's `onLayout`), by when
+  // the name may have gone: taken as the middle beside it, the room it left brought it back
+  // over the icons, and with the middle as wide as before nothing measured it again.
+  it('reads a late measure of the middle against the name as it is by then', async () => {
+    mockLayout = 'tablet';
+    await render(<TopBar />);
+    await layout('top-bar-name', 180);
+    await layout('top-bar-tabs', 182);
+    const early = screen.getByTestId('top-bar-middle').props.onLayout;
+    await layout('top-bar-middle', 235);
+    expect(screen.queryByText('AudioSilo')).toBeNull();
+    await act(async () =>
+      early({ nativeEvent: { layout: { x: 0, y: 0, width: 235 + 180, height: 38 } } }),
+    );
+    expect(screen.queryByText('AudioSilo')).toBeNull();
+  });
+
+  // Under a short server line the name is as wide as "AudioSilo": another line changes no
+  // width, and a view that keeps its width is never laid out again.
+  it('measures the name afresh for another server line of the same width', async () => {
+    mockLayout = 'tablet';
+    await render(<TopBar />);
+    const before = screen.getByTestId('top-bar-name');
+    await act(async () => useReachability.setState({ online: { c2: false } }));
+    expect(screen.getByTestId('top-bar-name') === before).toBe(false);
+    await act(async () => useReachability.setState({ online: {} }));
+  });
+
   it('opens the command palette from the omnisearch on web', async () => {
     const prevOS = Platform.OS;
     Platform.OS = 'web';

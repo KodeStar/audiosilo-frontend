@@ -17,6 +17,7 @@ import { useDeviceOnline } from '@/lib/device-online';
 import { useLayout } from '@/lib/layout';
 import { openSettings } from '@/lib/open';
 import { useFontScale } from '@/lib/text-scale';
+import { useLatestRef } from '@/lib/use-latest';
 import { cn } from '@/lib/utils';
 import { useSearchStore } from '@/stores/search';
 import { useProfileConnections } from '@/stores/profiles';
@@ -196,8 +197,13 @@ export function TopBar() {
   // belongs to its text size and server line, like the labels'.
   const [icons, setIcons] = useState(0);
   const server = useServerLine();
-  const [name, setName] = useKeyedWidth(`${scale}:${server?.label ?? ''}`);
+  const nameKey = `${scale}:${server?.label ?? ''}`;
+  const [name, setName] = useKeyedWidth(nameKey);
   const named = name === 0 || destinationsFit(room, icons);
+  // What is on screen as a width arrives: the web measures a moment after it saw the change
+  // (react-native-web's `onLayout`), by when a later render may have dropped the labels or the
+  // name. Read as the older render's, the room the name left would bring it back for good.
+  const shown = useLatestRef({ labels, named, name });
 
   const openSearch = () => {
     if (web) return openPalette();
@@ -228,7 +234,10 @@ export function TopBar() {
           </View>
           {named ? (
             // Its gap to the mark is its own padding, so its measured width is all it takes.
+            // Mounted again for another server line: one of the same width (a short one, under
+            // "AudioSilo") would get no layout event, and the name's width stay unknown.
             <View
+              key={nameKey}
               testID="top-bar-name"
               className="gap-0.5 pl-2.5"
               onLayout={(e) => setName(e.nativeEvent.layout.width)}
@@ -251,7 +260,7 @@ export function TopBar() {
             setMiddle(width);
             // Nothing at all (a hidden shell) is unknown; squeezed to no width is not. The 2 px
             // are for the rounded widths: just short of the name's return it must not flicker.
-            const without = named ? 0 : name + 2;
+            const without = shown.current.named ? 0 : shown.current.name + 2;
             setRoom(width === 0 && height === 0 ? 0 : Math.max(1, width - without));
           }}
         >
@@ -262,7 +271,7 @@ export function TopBar() {
             onLayout={(e) => {
               const width = e.nativeEvent.layout.width;
               setTabs(width);
-              if (labels) setLabelled(width);
+              if (shown.current.labels) setLabelled(width);
               else setIcons(width);
             }}
           >
