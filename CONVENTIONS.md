@@ -4510,7 +4510,7 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     (`holdPlayAtEnd`): a Play by any controller but the app then starts nothing there and comes to the
     store (`onPlayAtEnd`, fe#729: Media3 answered it with the last file again before JS heard, and
     iOS had nothing left to play). iOS tells of any press there, one button toggling, so a second one
-    ends the play-on.
+    ends the play-on; Android's Play turns off nothing, the next book's start included.
     **Online again in the same session** it streams on
     (`playOnPastPart`): a Play pressed at that end, or the engine reaching it with the device
     online and the server marked reachable, asks the server's chapters (for

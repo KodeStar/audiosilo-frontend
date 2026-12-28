@@ -1493,6 +1493,34 @@ describe('adoptLoaded', () => {
         },
       );
 
+      // fe#723: the paused end shows until the engine reports the next book's load.
+      it("a Play outside the app on Android never turns off the next book's start", async () => {
+        const os = Platform.OS;
+        Platform.OS = 'android';
+        const stopTelling = onPartialDownloadEnd(jest.fn());
+        try {
+          await atPartialEnd();
+          (mockSvc.play as jest.Mock).mockClear();
+          let land!: () => void;
+          (mockSvc.load as jest.Mock).mockImplementationOnce(
+            () => new Promise<void>((resolve) => (land = resolve)),
+          );
+          const book = makeBook({ rel_path: 'S', title: 'S' });
+          const next = usePlayer.getState().playBook('c1', 2, book, undefined, 0);
+          await untilCalled(mockSvc.load as jest.Mock);
+          tellOutsidePress('playAtEnd');
+          await flushMicrotasks();
+          land();
+          await next;
+          expect(usePlayer.getState().nowPlaying?.path).toBe('S');
+          expect(mockSvc.play).toHaveBeenCalledTimes(1);
+        } finally {
+          Platform.OS = os;
+        }
+        stopTelling();
+        await usePlayer.getState().pause();
+      });
+
       // Android tells of the app's own pause a moment late: a Play pressed meanwhile stands.
       it.each(['android', 'ios'] as const)('a pause %s tells of late ends no Play', async (on) => {
         const os = Platform.OS;

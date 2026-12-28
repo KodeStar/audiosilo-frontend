@@ -5366,11 +5366,15 @@ async function createService(): Promise<PlaybackService> {
     },
     // Play at the end of a partial download, which the engine would answer with its last file
     // again (Android) or not at all (iOS): streamed on, as from the app (fe#729). iOS tells of its
-    // one play/pause button, so a second press while the server is asked ends the play-on.
+    // one play/pause button, so a second press while the server is asked ends the play-on. Android
+    // tells of a Play, which never turns off the next book's start, about to play over that end:
+    // the paused end shows until the engine reports its load.
     playAtEnd: () => {
       const { nowPlaying, snapshot, toggle } = usePlayer.getState();
       if (!nowPlaying || svc.isCasting?.()) return;
-      if (Platform.OS === 'ios' || !isTransportLiveState(snapshot.state)) quietly(toggle());
+      const plays =
+        isTransportLiveState(snapshot.state) || (!!pressableStart()?.play && wantsPlayback);
+      if (Platform.OS === 'ios' || !plays) quietly(toggle());
     },
   });
   // Native: the OS changed the speed and the engine already runs at it. Only a speed
