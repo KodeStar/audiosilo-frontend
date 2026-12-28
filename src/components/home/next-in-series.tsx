@@ -113,7 +113,12 @@ function NextCard({ item, width, server }: { item: NextItem; width: number; serv
         accessibilityLabel={[w.title, t('covers.notInLibrary'), reason].join(', ')}
         className="gap-2.5 rounded-cover"
       >
-        <GhostCover title={w.title} position={railPositionLabel(w.position)} width={width} />
+        <GhostCover
+          title={w.title}
+          position={railPositionLabel(w.position)}
+          width={width}
+          decorative
+        />
         <TileCaption title={w.title} caption={authors} />
       </AnimatedPressable>
       {tag}

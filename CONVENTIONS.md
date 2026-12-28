@@ -6433,7 +6433,8 @@ tokens, type and components; its section 17 maps them onto these files.
     BESIDE the control it lies over (an edge fade, a tooltip, a dock's bookmark tick, a card's
     foot) keeps `none`: `auto` would take that control's touches, and the hover falls through to
     it already. So does what has no control around it (a page's wash, a loading spinner, a hidden
-    measuring copy). `<Text>` has no `pointerEvents` on Android: nothing to do there.
+    measuring copy). A `GhostCover` inside a labelled button is `decorative`: else it is a stop of
+    its own and takes the touch. `<Text>` has no `pointerEvents` on Android: nothing to do there.
     Plain words among controls in a scrolled page make TalkBack focus the whole block around them
     and read every loose word in it: the full player's titles, status line, times row and grace
     card spread `ownStop()` (`touch-target.ts`), one stop each on Android.

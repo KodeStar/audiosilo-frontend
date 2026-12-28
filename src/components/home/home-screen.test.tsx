@@ -675,6 +675,8 @@ describe('HomeScreen', () => {
         name: "Book Two, Not in your library, After the book you're on",
       }),
     ).toBeTruthy();
+    // Its ghost cover is no stop of its own inside the button (fe#739).
+    expect(screen.queryByRole('image', { name: /Book Two/ })).toBeNull();
   });
 });
 
