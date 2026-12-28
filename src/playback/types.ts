@@ -158,9 +158,9 @@ export function clampVolume(volume: number): number {
 /** Whether the handler plays the book itself (see `onRemotePlay`). */
 export type RemotePlayHandler = () => boolean;
 
-/** A seek the OS media controls ask for, `relative` when counted from the engine's own place (see
- * `onRemoteSeek`). */
-export type RemoteSeekHandler = (positionInTrack: number, relative?: boolean) => void;
+/** A seek the OS media controls ask for: to second `seconds` of the playing file, or by `seconds`
+ * from the listener's place when `relative` (see `onRemoteSeek`). */
+export type RemoteSeekHandler = (seconds: number, relative?: boolean) => void;
 
 /** A native move can name the load whose file indexes it uses. */
 export type RemoteMoveHandler = (
@@ -277,12 +277,12 @@ export interface PlaybackService {
   onRemotePlay?(handler: RemotePlayHandler | null): void;
   /**
    * Route the seeks the OS media controls make on the engine itself (web: the Media
-   * Session's seekto, seekbackward and seekforward) through `handler`, a track-absolute
-   * position, instead of seeking directly. The store passes its own seek, so such a seek
-   * lowers the resume floor and saves like any deliberate one: a lock-screen scrub back
-   * past the floor's tolerance would otherwise never be saved. `relative`: the position was
-   * counted from the engine's own (seekbackward, seekforward), not chosen. Optional; the native
-   * module handles its remote commands itself.
+   * Session's seekto, seekbackward and seekforward) through `handler` instead of seeking
+   * directly. The store passes its own seek, so such a seek lowers the resume floor and saves
+   * like any deliberate one: a lock-screen scrub back past the floor's tolerance would
+   * otherwise never be saved. A seekto gives a track-absolute position; a seekbackward or
+   * seekforward gives `relative` seconds, which the store skips by as the app's own buttons
+   * do, across file edges. Optional; the native module handles its remote commands itself.
    */
   onRemoteSeek?(handler: RemoteSeekHandler | null): void;
   /**

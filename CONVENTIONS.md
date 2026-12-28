@@ -2627,7 +2627,8 @@ media GETs only.
   speed's skips or a file running on into the next. `onRateChange` (iOS's rate command, CarPlay's
   rate button, an Android controller; already applied) sets `rate` (clamped; only an out-of-range
   speed goes back to the engine) and persists. The web has neither: its Media Session seeks go
-  through the store (`onRemoteSeek`) before the element moves.
+  through the store (`onRemoteSeek`) before the element moves, its Back and Forward as seconds to
+  skip by (`skipSeconds`), so they cross file edges as the app's buttons do.
 - **The iOS engine is split into files** (`modules/audiosilo-player/ios/`, read their comments
   before touching them): `AudiosiloPlayerModule.swift` is only the Expo module definition;
   `AudioEngine.swift` is the engine (one per module, `AudioEngine.shared` for CarPlay);

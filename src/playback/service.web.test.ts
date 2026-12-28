@@ -1248,12 +1248,19 @@ describe('WebPlaybackService Media Session (transcoded tracks)', () => {
     (handlers.get('seekforward') as () => void)();
     // The store's seek lowers the resume floor and saves; the engine is not seeked behind
     // its back.
-    expect(storeSeek.mock.calls).toEqual([
-      [20, false],
-      [235, true],
-      [280, true],
-    ]);
+    expect(storeSeek.mock.calls).toEqual([[20], [-15, true], [30, true]]);
     expect(el().src).toBe(src);
+  });
+
+  it('skips inside the file itself while no store listens', async () => {
+    const svc = createPlaybackService();
+    await svc.load(transcodedTracks, 0, 10);
+    (handlers.get('seekforward') as () => void)();
+    expect(el().src).toBe(`${STREAM}&t=40`);
+    (handlers.get('seekbackward') as () => void)();
+    (handlers.get('seekbackward') as () => void)();
+    (handlers.get('seekbackward') as () => void)();
+    expect(svc.getSnapshot().position).toBe(0);
   });
 
   it('hands next and previous track to the store (fe#247), and does nothing without it', async () => {
