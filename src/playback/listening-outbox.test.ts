@@ -1398,6 +1398,23 @@ describe('flushOutbox', () => {
       expect(await sentBy(refuse())).toEqual([]);
     });
 
+    it('is not queued for a connection removed meanwhile', async () => {
+      await refusedBefore();
+      mockVersion = '2.8.0';
+      // Asked between the list's read and the outbox's write.
+      setDownloadLengthCheck(async () => {
+        await Promise.all(purges.map((purge) => purge('c1')));
+        return undefined;
+      });
+      try {
+        await resendMismatched();
+      } finally {
+        setDownloadLengthCheck(async () => undefined);
+      }
+      expect(await outboxEvents()).toEqual([]);
+      expect(JSON.parse((await AsyncStorage.getItem(SYNC))!)).toEqual({});
+    });
+
     it("is sent once more when the book's chapters were read again since, with another length", async () => {
       await refusedBefore();
       const c = refuse();

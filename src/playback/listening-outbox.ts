@@ -1539,6 +1539,7 @@ function mayBeTakenNow(connectionId: string, { event, at, by }: CouldNotSync): b
  * there until something else changes.
  */
 export async function resendMismatched(): Promise<void> {
+  const generations = captureConnectionGenerations();
   const state = await readState();
   const now = Date.now();
   for (const [connectionId, s] of Object.entries(state)) {
@@ -1560,8 +1561,11 @@ export async function resendMismatched(): Promise<void> {
     }
     if (again.length === 0) continue;
     // Queued before it leaves the list: a stop in between leaves it on both (sent again
-    // by id, a replay the server answers duplicate), never on neither.
-    await appendEntries(again);
+    // by id, a replay the server answers duplicate), never on neither. Nothing is queued
+    // or written for a connection removed meanwhile.
+    const since = generations(connectionId);
+    await appendEntries(again, since);
+    if (connectionGeneration(connectionId) !== since) continue;
     await updateState(connectionId, (st) => ({
       ...st,
       failed: (st.failed ?? []).filter((f) => taken.get(f.event.id) !== f.at),
