@@ -811,11 +811,7 @@ class AudiosiloPlayerService : MediaLibraryService() {
     // The book already loaded (the first Continue listening row, so the most common tap): it
     // plays on from where it is, as on iOS. Sent to JS, the request waited for a `load` JS
     // never makes for its own book, and the car said "unavailable" 10 s later while it played.
-    item.book?.let { playingQueue(it) }?.let {
-      giveWayTo(null)
-      tellLoadedPlays()
-      return Futures.immediateFuture(it)
-    }
+    item.book?.let { playingQueue(it) }?.let { return loadedPlaysOn(it) }
     // Natively only with no JS runtime at all: one that runs may hold another book as
     // `nowPlaying` (even with its car sync not listening yet), and swapping the engine under
     // it would map this book's place onto that one.
@@ -856,10 +852,12 @@ class AudiosiloPlayerService : MediaLibraryService() {
     return absorbed(p)
   }
 
-  /** The loaded book plays on for the car's tap or voice play: JS is told, as no change of the
-   * player's says so when it played already ([PlayerEventSink.carPlayLoaded]). */
-  private fun tellLoadedPlays() {
-    loadedBook()?.let { PlayerBridge.sink?.carPlayLoaded(it) }
+  /** The loaded book plays on, from [queue], for the car's tap or voice play: JS is told, as no
+   * change of the player's says so when it played already ([PlayerEventSink.carPlayLoaded]). */
+  private fun loadedPlaysOn(queue: MediaItemsWithStartPosition): ListenableFuture<MediaItemsWithStartPosition> {
+    giveWayTo(null)
+    if (loadedBook() != null) PlayerBridge.sink?.carPlayLoaded()
+    return Futures.immediateFuture(queue)
   }
 
   /** The player's own queue at its place, as the answer Media3 sets again: that set is absorbed
@@ -890,11 +888,7 @@ class AudiosiloPlayerService : MediaLibraryService() {
     val q = query?.trim().orEmpty()
     val match = if (q.isEmpty()) null else snapshot?.findByTitle(q)
     if (match != null) return playFromCar(match, requirePlaySpec = false)
-    playingQueue(null)?.let {
-      giveWayTo(null)
-      tellLoadedPlays()
-      return Futures.immediateFuture(it)
-    }
+    playingQueue(null)?.let { return loadedPlaysOn(it) }
     val first = snapshot?.firstContinue()
     if (first == null) {
       sendUnavailable()
@@ -992,13 +986,11 @@ class AudiosiloPlayerService : MediaLibraryService() {
   /** Fails the pending car play with [error] and tells JS to drop it ([replaced]: another
    * play took its place); false with none. */
   private fun endPendingPlay(error: String, replaced: Boolean): Boolean {
-    handler.removeCallbacks(pendingTimeout)
     val pending = pendingPlay ?: return false
-    pendingPlay = null
     calledOff = pending.book
     lateLoad = GivenUp(pending.id, pending.book, replaced)
     PlayerBridge.cancelCarPlay(pending.id, replaced)
-    pending.future.setException(IllegalStateException(error))
+    dropPendingPlay(pending, error)
     return true
   }
 

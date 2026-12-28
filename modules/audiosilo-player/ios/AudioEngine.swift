@@ -112,6 +112,8 @@ final class AudioEngine: NSObject {
   /// wait for its landing. The app's own seek holds back nothing.
   private var remoteSeekTarget: ClipTarget? { seekOut.flatMap { $0.remote ? $0.target : nil } }
   private var queueEndReported = false
+  /// The loaded queue has played out: the player holds nothing of it any more.
+  private var queueRanOut: Bool { player.currentItem == nil && !tracks.isEmpty }
   /// JS plays on from the end of the loaded queue itself (a partial download, whose rest its server
   /// holds): a press there is told (`onPlayAtEnd`), as the player has nothing left to play.
   var holdsPlayAtEnd = false
@@ -400,7 +402,7 @@ final class AudioEngine: NSObject {
   /// toggles, even when iOS's idea of our state is stale. A pending resume seek
   /// (wantsPlay) counts as "playing" so the press pauses it.
   private func togglePlayback() {
-    if holdsPlayAtEnd, player.currentItem == nil, !tracks.isEmpty {
+    if holdsPlayAtEnd, queueRanOut {
       send("onPlayAtEnd", [:])
       return
     }
@@ -736,7 +738,7 @@ final class AudioEngine: NSObject {
           // promotes a stall that doesn't recover within its grace to 'error'.
           state = "loading"
         case .paused:
-          if p.currentItem == nil && !self.tracks.isEmpty {
+          if self.queueRanOut {
             self.syncPlaybackState()
             self.reportQueueEnd()
             return
@@ -768,7 +770,7 @@ final class AudioEngine: NSObject {
             self.updateNowPlayingInfo()
             if self.remoteSeekTarget == nil { self.sendTrackChange() }
           }
-        } else if p.currentItem == nil && !self.tracks.isEmpty {
+        } else if self.queueRanOut {
           self.reportQueueEnd()
         }
       }

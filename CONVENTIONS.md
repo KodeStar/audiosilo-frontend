@@ -2527,10 +2527,10 @@ media GETs only.
   book?)` (the chapter clips drive both lock screens; `book`, a `BookRef`, names the queue so an
   engine that outlives the JS can say later which book it holds), `setConfig` (auto-rewind, skip
   lengths, `smartSpeed`, `voiceBoost`, `headphoneKeys`), `setCarSnapshot(json)`, `getLoadedBook()` (Android; iOS
-  null) and `consumePendingBookmarks()` (Android; iOS `[]`), `endCarPlay(id)` (Android), `tickIn(ms)` (Android) and `holdPlayAtEnd(held)`, all optional (an older
-  binary has none); events `onRemoteMove`,
-  `onRateChange`, `onRemotePause` (Android), `onPlayAtEnd`, `onTick` (Android), `onRemoteBookmark`, `onCarConnection`, `onCarPlayRequest`,
-  `onCarPlayCancel` and `onCarPlayLoaded` (Android), `onProgress.silenceSaved` and `onProgress.trackIndex` (the file
+  null) and `consumePendingBookmarks()` (Android; iOS `[]`), `endCarPlay(id)` (Android),
+  `tickIn(ms)` (Android) and `holdPlayAtEnd(held)`, all optional (an older binary has none);
+  events `onRemoteMove`, `onRateChange`, `onRemotePause` (Android), `onPlayAtEnd`, `onTick`
+  (Android), `onRemoteBookmark`, `onCarConnection`, `onCarPlayRequest`, `onCarPlayCancel` and `onCarPlayLoaded` (Android), `onProgress.silenceSaved` and `onProgress.trackIndex` (the file
   the tick is in, both platforms: Media3 reports a new item's place before its item change, so
   `TimelineMap.sample` names the file, and the service takes the tick under it, never the old
   file's place or length). `onProgress.duration` is the engine's own measure of the FILE
@@ -2657,7 +2657,8 @@ media GETs only.
     back only with no seek out, the app's own or a remote one (`seekOut`, `pendingSeek`;
     `TransportReports.resumeRewind`). The player can still read the place before the seek, and a
     rewind from there would replace it.
-  - **Interruption auto-resume.** It says so (`onState.resumed`), as nobody pressed play. Only resume on interruption `.ended` if we were
+  - **Interruption auto-resume.** It says so (`onState.resumed`), as nobody pressed play. Only
+    resume on interruption `.ended` if we were
     actually playing when it began (`wasPlayingBeforeInterruption`) - otherwise the
     charging chime (a brief interruption) resumes a paused book.
   - **Chapter Now Playing (parity with Android).** `load` keeps the chapter clips (the same
@@ -3271,7 +3272,8 @@ media GETs only.
   (`withTimeout` too), which Android ticks for itself also when the engine sends nothing (the book
   over or paused, the screen off: fe#723): JS asks for one tick at the earliest limit
   (`tickNatively`, the module's `tickIn`, its `onTick`), and `OneTick.kt` keeps the phone awake
-  until it, never for a wait over a minute. A new periodic job that must survive the
+  until it, never for a wait over a minute. A later limit asks for nothing while an earlier tick is
+  still to come. A new periodic job that must survive the
   screen being off uses it rather than a bare `setInterval`/`ticker`.
 - **The periodic save's pace** (perf P4; `saveIntervalMs` in `store.ts`). The save loop
   (`saveLoop`: what the save sends, which is the legacy PUT, or on the sync path Sync v2's
@@ -4286,8 +4288,8 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
   `StartHow.wanted` false, so the start stops before its load, or `playBook` loads it paused,
   or loads nothing once another start took the player (`replaced`) or native played another
   play in its place (`replaced: true` on the event, `StartHow.superseded`, fe#350: the last
-  tap wins; the engine's book is read again then, `checkServiceChange`, as the start kept every
-  check off it; the service's `giveWayTo` also says so, late, for a play whose wait
+  tap wins; the engine's book, when it is not the store's, is read once no start keeps every
+  adoption off it: the store tells of it then, `tellUnadopted`; the service's `giveWayTo` also says so, late, for a play whose wait
   had run out when the next play is made before its load, and never calls a play off for a
   second tap on its own row, whose request joins the start under way); an episode's fetch it
   was handed to ends with it, starting nothing (`requestEpisodeFetch`'s `wanted`); natively

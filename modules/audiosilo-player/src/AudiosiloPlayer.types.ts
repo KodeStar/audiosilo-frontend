@@ -110,11 +110,6 @@ export type CarPlayRequestEvent = { id: string };
  * plays on), so a start of it loads nothing (fe#350); absent from a binary before it. */
 export type CarPlayCancelEvent = { id: string; replaced?: boolean };
 
-/** Android: the car asked for the book the service holds, which plays on: a press on it, that no
- * other report tells when it played already. Never sent by iOS (JS answers CarPlay's taps) or an
- * older binary. */
-export type CarPlayLoadedEvent = BookRef;
-
 /** A book's identity: path is the identity, scoped by connection (never a DB id). */
 export type BookRef = { connectionId: string; libraryId: number; path: string };
 
@@ -177,5 +172,8 @@ export type AudiosiloPlayerModuleEvents = {
   onCarPlayCancel: (event: CarPlayCancelEvent) => void;
   /** Android: the tick asked for with `tickIn`. */
   onTick: () => void;
-  onCarPlayLoaded: (event: CarPlayLoadedEvent) => void;
+  /** Android: the car asked for the book the service holds, which plays on: a press on it, that no
+   * other report tells when it played already. Never sent by iOS (JS answers CarPlay's taps) or an
+   * older binary. */
+  onCarPlayLoaded: () => void;
 };

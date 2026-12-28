@@ -20,7 +20,7 @@ class PlayerBridgeTest {
     override fun carConnection(connected: Boolean) = Unit
     override fun carPlayRequest(id: String) { requests.add(id) }
     override fun carPlayCancel(id: String, replaced: Boolean) { cancels.add(id to replaced) }
-    override fun carPlayLoaded(book: BookRef) = Unit
+    override fun carPlayLoaded() = Unit
     override val observingBookmarks = false
   }
 

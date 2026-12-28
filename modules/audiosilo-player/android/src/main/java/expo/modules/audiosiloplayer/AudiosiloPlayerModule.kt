@@ -199,7 +199,7 @@ class AudiosiloPlayerModule : Module() {
       sendEvent("onCarPlayCancel", mapOf("id" to id, "replaced" to replaced))
     }
 
-    override fun carPlayLoaded(book: BookRef) = sendEvent("onCarPlayLoaded", book.toEvent())
+    override fun carPlayLoaded() = sendEvent("onCarPlayLoaded")
 
     override val observingBookmarks: Boolean get() = this@AudiosiloPlayerModule.observingBookmarks
     override val observingCar: Boolean get() = this@AudiosiloPlayerModule.observingCar
@@ -575,10 +575,7 @@ class AudiosiloPlayerModule : Module() {
         // nothing from here, and a load read as landed (fe#717). The next load connects again.
         override fun onDisconnected(controller: MediaController) {
           if (controller !== this@AudiosiloPlayerModule.controller) return
-          stopProgressLoop()
-          remoteMoves.clear()
-          this@AudiosiloPlayerModule.controller = null
-          controllerFuture = null
+          releaseController()
         }
       })
       .buildAsync()

@@ -165,7 +165,7 @@ describe("car-native: the car's tap on the book the service holds, and a wait en
     Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
     const played = jest.fn();
     carNative.onLoadedPlayed(played);
-    mockHandlers.get('onCarPlayLoaded')!({ connectionId: 'c1', libraryId: 2, path: 'A' });
+    mockHandlers.get('onCarPlayLoaded')!(undefined as never);
     expect(played).toHaveBeenCalledTimes(1);
     mockHandlers.delete('onCarPlayLoaded');
     Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
