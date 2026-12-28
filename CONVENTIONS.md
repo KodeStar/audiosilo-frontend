@@ -2527,9 +2527,9 @@ media GETs only.
   book?)` (the chapter clips drive both lock screens; `book`, a `BookRef`, names the queue so an
   engine that outlives the JS can say later which book it holds), `setConfig` (auto-rewind, skip
   lengths, `smartSpeed`, `voiceBoost`, `headphoneKeys`), `setCarSnapshot(json)`, `getLoadedBook()` (Android; iOS
-  null) and `consumePendingBookmarks()` (Android; iOS `[]`), `endCarPlay(id)` (Android) and `holdPlayAtEnd(held)`, optional both (an older
-  binary has neither); events `onRemoteMove`,
-  `onRateChange`, `onRemotePause` (Android), `onPlayAtEnd`, `onRemoteBookmark`, `onCarConnection`, `onCarPlayRequest`,
+  null) and `consumePendingBookmarks()` (Android; iOS `[]`), `endCarPlay(id)` (Android), `tickIn(ms)` (Android) and `holdPlayAtEnd(held)`, all optional (an older
+  binary has none); events `onRemoteMove`,
+  `onRateChange`, `onRemotePause` (Android), `onPlayAtEnd`, `onTick` (Android), `onRemoteBookmark`, `onCarConnection`, `onCarPlayRequest`,
   `onCarPlayCancel` and `onCarPlayLoaded` (Android), `onProgress.silenceSaved` and `onProgress.trackIndex` (the file
   the tick is in, both platforms: Media3 reports a new item's place before its item change, so
   `TimelineMap.sample` names the file, and the service takes the tick under it, never the old
@@ -3201,9 +3201,11 @@ media GETs only.
   (`end`), on every way out: handed on and answered by the store, handed to the episode's fetch,
   pressed over, its book unreadable (said in a toast when another book was loaded, whose player
   shows), the player closed. A tap no route takes, and a wait for a server's flags, end after
-  `ROUTE_START_WAIT_MS`, and a route still reading its book after `ROUTE_READ_WAIT_MS` (from
-  `read` on, the store its place: as long again), timed by `engineTimeout` (Android stops plain timers with the screen
-  off, the client's own request timeout among them). A book read later still starts, unless
+  `ROUTE_START_WAIT_MS`, and a start still reading its book after `READ_WAIT_MS` (from
+  `read` on, the store its place: as long again), the route's or one in place (`startBookInPlace`),
+  timed by `engineTimeout` (Android stops plain timers with the screen
+  off, the client's own request timeout among them; with the loaded book over its engine sends no
+  event either, so the native side ticks for the earliest limit, below). A book read later still starts, unless
   something else was started or played since.
   An address move ended by a press is
   made at a later report. The play-on past a partial download (`playOnNow`) ends only for a start
@@ -3261,7 +3263,11 @@ media GETs only.
   off, so the periodic work that must run while a book plays there (the periodic save, the sleep
   timer's countdown and fade, auto sleep's poll) is an `engineTicker` (`engine-ticks.ts`):
   its interval OR the engine's own events (the store calls `engineTick` on every snapshot),
-  whichever comes first, at most once per period. A new periodic job that must survive the
+  whichever comes first, at most once per period. A one-shot limit is an `engineTimeout`
+  (`withTimeout` too), which Android ticks for itself also when the engine sends nothing (the book
+  over or paused, the screen off: fe#723): JS asks for one tick at the earliest limit
+  (`tickNatively`, the module's `tickIn`, its `onTick`), and `OneTick.kt` keeps the phone awake
+  until it, never for a wait over a minute. A new periodic job that must survive the
   screen being off uses it rather than a bare `setInterval`/`ticker`.
 - **The periodic save's pace** (perf P4; `saveIntervalMs` in `store.ts`). The save loop
   (`saveLoop`: what the save sends, which is the legacy PUT, or on the sync path Sync v2's

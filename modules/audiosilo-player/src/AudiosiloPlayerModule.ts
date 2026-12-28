@@ -31,6 +31,10 @@ declare class AudiosiloPlayerModule extends NativeModule<AudiosiloPlayerModuleEv
   ): Promise<void>;
   play(): Promise<void>;
   pause(): Promise<void>;
+  /** Android: one `onTick` in `ms`, also with the screen off, where JS timers stop; it replaces the
+   * one asked for before, and 0 asks for none. Absent on iOS (its timers run while the app does) and
+   * on older binaries. */
+  tickIn?(ms: number): Promise<void>;
   /** JS plays on from the end of the loaded queue itself (a partial download, whose rest its
    * server holds): a play pressed there outside the app is told (`onPlayAtEnd`) and the engine
    * starts nothing. Absent on older binaries. */

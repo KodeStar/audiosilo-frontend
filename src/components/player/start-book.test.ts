@@ -69,12 +69,12 @@ import { useDownloads } from '@/downloads/store';
 import type { DownloadEntry } from '@/downloads/types';
 import { resetProfilesForTests, useProfiles } from '@/stores/profiles';
 
-import { engineTick } from '@/playback/engine-ticks';
+import { engineTick, nativeTick, tickNatively } from '@/playback/engine-ticks';
 import { overtaken, pausePressed, playPressed } from '@/playback/latest-press';
 import {
   FRESH_SOURCE_WAIT_MS,
   rememberRouteStart,
-  ROUTE_READ_WAIT_MS,
+  READ_WAIT_MS,
   ROUTE_START_WAIT_MS,
   routeStartPressed,
   startBookInPlace,
@@ -648,6 +648,73 @@ describe('startBookInPlace', () => {
     expect(mockPlayBook).toHaveBeenCalledTimes(1);
   });
 
+  // fe#723: with the screen off on Android nothing ends a server's silence, and the end of the
+  // loaded book waited for this start for good.
+  it('is waited for no longer than its reads may take, and still starts once they answer', async () => {
+    jest.useFakeTimers();
+    try {
+      let answer!: (book: unknown) => void;
+      mockItem.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      let land!: () => void;
+      mockPlayBook.mockReturnValueOnce(new Promise<void>((resolve) => (land = resolve)));
+      const asks = jest.fn();
+      tickNatively(asks);
+      const started = startBookInPlace(target);
+      expect(asks).toHaveBeenLastCalledWith(READ_WAIT_MS);
+      const settled = jest.fn();
+      void startsSettled().then(settled);
+      // No JS timer and no engine event: the native tick alone.
+      jest.setSystemTime(Date.now() + READ_WAIT_MS);
+      nativeTick();
+      expect(startUnderWay()).toBe(false);
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(settled).toHaveBeenCalledWith(true);
+      answer({ rel_path: target.path });
+      await asked(mockPlayBook);
+      land();
+      await expect(started).resolves.toBe(true);
+    } finally {
+      tickNatively(() => {});
+      jest.useRealTimers();
+    }
+  });
+
+  it("gives the store's read of its place as long again", async () => {
+    jest.useFakeTimers();
+    try {
+      let land!: () => void;
+      mockPlayBook.mockReturnValueOnce(new Promise<void>((resolve) => (land = resolve)));
+      const started = startBookInPlace(target);
+      jest.setSystemTime(Date.now() + READ_WAIT_MS - 1);
+      await asked(mockPlayBook);
+      jest.setSystemTime(Date.now() + READ_WAIT_MS - 1);
+      engineTick();
+      expect(startUnderWay()).toBe(true);
+      jest.setSystemTime(Date.now() + 1);
+      engineTick();
+      expect(startUnderWay()).toBe(false);
+      land();
+      await started;
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('a downloaded book starts from its download on a silent server with the timers stopped too', async () => {
+    jest.useFakeTimers();
+    try {
+      useDownloads.setState({ entries: { 'c1:2:Weir/Project Hail Mary': downloadedEntry() } });
+      mockItem.mockReturnValue(new Promise(() => {}));
+      const started = startBookInPlace(target);
+      await asked(mockItem);
+      jest.setSystemTime(Date.now() + FRESH_SOURCE_WAIT_MS);
+      nativeTick();
+      await expect(started).resolves.toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('rejects, without playing, when the book cannot be fetched', async () => {
     mockChapters.mockRejectedValue(new Error('offline'));
     await expect(startBookInPlace(target)).rejects.toThrow('offline');
@@ -862,18 +929,18 @@ describe('a start through the player route', () => {
     try {
       const pressed = Date.now();
       const link = routeStartPressed('c:1:Q');
-      jest.setSystemTime(pressed + ROUTE_READ_WAIT_MS - 1);
+      jest.setSystemTime(pressed + READ_WAIT_MS - 1);
       engineTick();
       expect(startUnderWay()).toBe(true);
-      jest.setSystemTime(pressed + ROUTE_READ_WAIT_MS);
+      jest.setSystemTime(pressed + READ_WAIT_MS);
       engineTick();
       expect(startUnderWay()).toBe(false);
       link.end(false);
       // Read in time, the store's read of its place has as long again.
       const read = routeStartPressed('c:1:Q');
-      jest.setSystemTime(Date.now() + ROUTE_READ_WAIT_MS - 1);
+      jest.setSystemTime(Date.now() + READ_WAIT_MS - 1);
       read.read();
-      jest.setSystemTime(Date.now() + ROUTE_READ_WAIT_MS - 1);
+      jest.setSystemTime(Date.now() + READ_WAIT_MS - 1);
       engineTick();
       expect(startUnderWay()).toBe(true);
       jest.setSystemTime(Date.now() + 1);

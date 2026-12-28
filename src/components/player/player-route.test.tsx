@@ -98,7 +98,7 @@ import { useReachability } from '@/api/reachability';
 import PlayerScreen from '@/app/player';
 import {
   rememberRouteStart,
-  ROUTE_READ_WAIT_MS,
+  READ_WAIT_MS,
   ROUTE_START_WAIT_MS,
   startBookInPlace,
   startUnderWay,
@@ -379,7 +379,7 @@ describe('the player route', () => {
         const r = await render(<PlayerScreen />);
         expect(startUnderWay()).toBe(true);
         // By an engine event: with the screen off the request's own timeout never runs.
-        jest.setSystemTime(Date.now() + ROUTE_READ_WAIT_MS);
+        jest.setSystemTime(Date.now() + READ_WAIT_MS);
         await act(async () => engineTick());
         expect(startUnderWay()).toBe(false);
         mockBookQuery = null;
@@ -397,7 +397,7 @@ describe('the player route', () => {
         let loads!: () => void;
         mockPlayBook.mockReturnValue(new Promise<void>((done) => (loads = done)));
         await render(<PlayerScreen />);
-        jest.setSystemTime(Date.now() + ROUTE_READ_WAIT_MS - 1);
+        jest.setSystemTime(Date.now() + READ_WAIT_MS - 1);
         await act(async () => engineTick());
         expect(startUnderWay()).toBe(true);
         jest.setSystemTime(Date.now() + 1);

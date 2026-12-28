@@ -8,6 +8,7 @@ import { quietly } from '@/lib/quietly';
 
 import AudiosiloPlayer from '../../modules/audiosilo-player';
 
+import { nativeTick, tickNatively } from './engine-ticks';
 import { reportedByItself } from './latest-press';
 import { nativeBookOf } from './native-book';
 import { answerPlayAtEnd, tellOutsidePress } from './outside-presses';
@@ -459,6 +460,10 @@ class NativePlaybackService implements PlaybackService {
       }),
     );
     await AudiosiloPlayer.setup();
+    if (AudiosiloPlayer.tickIn) {
+      this.subscriptions.push(AudiosiloPlayer.addListener('onTick', nativeTick));
+      tickNatively((ms) => quietly(AudiosiloPlayer.tickIn?.(ms)));
+    }
     answerPlayAtEnd((held) => quietly(AudiosiloPlayer.holdPlayAtEnd?.(held)));
     this.setupDone = true;
   }

@@ -28,6 +28,7 @@ jest.mock('../../modules/audiosilo-player', () => ({
 /* eslint-disable import/first */
 import { Platform } from 'react-native';
 
+import { engineTimeout, tickNatively } from './engine-ticks';
 import { pauseReported, playedAfter, playReported, startPressed } from './latest-press';
 import { hearOutsidePresses, holdPlayAtEnd } from './outside-presses';
 import { createPlaybackService } from './service.native';
@@ -217,6 +218,22 @@ describe('the native engine, Phase 6 events', () => {
     } finally {
       Object.assign(mockModule, { holdPlayAtEnd: undefined });
     }
+  });
+
+  it('Android: ticks natively for the earliest limit; other binaries have no such call', async () => {
+    const tickIn = jest.fn(async (_ms: number) => {});
+    resetModule(true);
+    Object.assign(mockModule, { tickIn });
+    await createPlaybackService().setup();
+    const fire = jest.fn();
+    const limit = engineTimeout(fire, 5);
+    expect(tickIn).toHaveBeenCalledTimes(1);
+    jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 10);
+    send('onTick', {});
+    jest.mocked(Date.now).mockRestore();
+    expect(fire).toHaveBeenCalledTimes(1);
+    limit.cancel();
+    tickNatively(() => {});
   });
 
   it("iOS: a play the engine resumed by itself is nobody's press", async () => {

@@ -7193,18 +7193,10 @@ async function serverChaptersOf(
   evenMarkedDown = false,
 ): Promise<ChaptersResponse | null> {
   if (!api || (!evenMarkedDown && !isReachable(ref.connectionId))) return null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([
-      fetchChapters(ref, api, 0),
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), SERVED_ORDER_WAIT_MS);
-      }),
-    ]);
+    return await withTimeout(fetchChapters(ref, api, 0), SERVED_ORDER_WAIT_MS, 'slow server');
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 

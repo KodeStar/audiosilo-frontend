@@ -60,8 +60,9 @@ export function engineTicker(fn: () => void, ms: number, period: () => number = 
 
 /**
  * A one-shot `setTimeout` that the engine's events drive too, for the same reason as
- * `engineTicker`: `fn` runs once, `ms` after the call, from its timer or from the first
- * engine event past that deadline, whichever comes first (the stall watchdog in `store.ts`,
+ * `engineTicker`: `fn` runs once, `ms` after the call, from its timer, from the first engine event
+ * past that deadline, or on Android from a native tick of its own (`tickNatively`), whichever
+ * comes first (the stall watchdog in `store.ts`,
  * fe#158: with the screen off on Android its timer never fired). `cancel()` takes it off
  * both, and it is off once it has run.
  */
@@ -70,6 +71,7 @@ export function engineTimeout(fn: () => void, ms: number): { cancel(): void } {
   const cancel = () => {
     clearTimeout(timer);
     timeouts.delete(due);
+    armNativeTick();
   };
   const fire = () => {
     cancel();
@@ -79,8 +81,43 @@ export function engineTimeout(fn: () => void, ms: number): { cancel(): void } {
     if (now >= deadline) fire();
   };
   const timer = setTimeout(fire, ms);
-  timeouts.add(due);
+  timeouts.set(due, deadline);
+  armNativeTick();
   return { cancel };
+}
+
+/** Asks the engine for one tick in `ms` (0: none any more), or null where plain timers never
+ * stop. */
+let askNativeTick: ((ms: number) => void) | null = null;
+/** When the tick asked for is due, null with none. */
+let nativeTickAt: number | null = null;
+
+/**
+ * Android: the engine's events drive an `engineTimeout` only while it has some. Once the loaded
+ * book has ended (or stands paused) with the screen off there are none, and a start's limits never
+ * came (fe#723: the next book and the credits waited for a start its server never answered). So
+ * the native side ticks for the earliest one (`tickIn`), and answers with `nativeTick`.
+ */
+export function tickNatively(ask: (ms: number) => void): void {
+  askNativeTick = ask;
+  nativeTickAt = null;
+  armNativeTick();
+}
+
+/** The tick asked for came. */
+export function nativeTick(): void {
+  nativeTickAt = null;
+  engineTimeoutsTick();
+  // One a little early (its clock is another) is asked for again.
+  armNativeTick();
+}
+
+function armNativeTick() {
+  if (!askNativeTick) return;
+  const at = timeouts.size > 0 ? Math.min(...timeouts.values()) : null;
+  if (at === nativeTickAt) return;
+  nativeTickAt = at;
+  askNativeTick(at === null ? 0 : Math.max(1, at - Date.now()));
 }
 
 /** How early a run may come and still count as due: a quarter of the period, at most
@@ -91,9 +128,9 @@ function slackMs(ms: number) {
 
 /** The running `engineTicker`s. */
 const consumers = new Set<(now: number) => void>();
-/** The pending `engineTimeout`s, checked before the tickers: the stall watchdog's error
+/** The pending `engineTimeout`s and their deadlines, checked before the tickers: the stall watchdog's error
  * halts playback, and the save or the sleep timer must not run first on a stalled start. */
-const timeouts = new Set<(now: number) => void>();
+const timeouts = new Map<(now: number) => void, number>();
 
 /** An engine event arrived (the store calls this on every snapshot it takes): run every
  * `engineTimeout` past its deadline, then every running `engineTicker` that is due. One
@@ -115,8 +152,8 @@ export function engineTimeoutsTick() {
 /** Runs each of `set` still in it (one an earlier one cancelled this pass does not run). One
  * throw must not starve the rest this pass, nor escape into the engine's snapshot listener
  * that called `engineTick`. */
-function runEach(set: Set<(now: number) => void>, now: number, what: string) {
-  for (const run of [...set]) {
+function runEach(set: Pick<Set<(now: number) => void>, 'has' | 'keys'>, now: number, what: string) {
+  for (const run of [...set.keys()]) {
     if (!set.has(run)) continue;
     try {
       run(now);

@@ -175,5 +175,7 @@ export type AudiosiloPlayerModuleEvents = {
   onCarConnection: (event: CarConnectionEvent) => void;
   onCarPlayRequest: (event: CarPlayRequestEvent) => void;
   onCarPlayCancel: (event: CarPlayCancelEvent) => void;
+  /** Android: the tick asked for with `tickIn`. */
+  onTick: () => void;
   onCarPlayLoaded: (event: CarPlayLoadedEvent) => void;
 };

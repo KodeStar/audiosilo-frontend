@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -130,6 +131,28 @@ class AudiosiloPlayerModule : Module() {
     },
   )
 
+  private val ticks = OneTick(
+    schedule = { r, ms -> handler.postDelayed(r, ms) },
+    cancel = { handler.removeCallbacks(it) },
+    keepAwake = ::keepAwake,
+    tick = { sendEvent("onTick") },
+  )
+  private var wakeLock: PowerManager.WakeLock? = null
+
+  /** Holds the CPU for [ms], or lets it go (0): with the book over and the screen off, the phone
+   * would sleep through the tick, and through the answer JS waits for. Always with a timeout. */
+  private fun keepAwake(ms: Long) {
+    if (ms <= 0) {
+      wakeLock?.takeIf { it.isHeld }?.release()
+      return
+    }
+    val lock = wakeLock ?: appContext.reactContext?.getSystemService(PowerManager::class.java)
+      ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AudioSilo:tick")
+      ?.apply { setReferenceCounted(false) }
+      ?.also { wakeLock = it }
+    lock?.acquire(ms)
+  }
+
   /** The JS seeks waiting for the controller to report their new place (fe#351). */
   private val landings = MoveLandings(
     schedule = { r, ms -> handler.postDelayed(r, ms) },
@@ -197,6 +220,7 @@ class AudiosiloPlayerModule : Module() {
       "onRateChange",
       "onRemotePause",
       "onPlayAtEnd",
+      "onTick",
       "onRemoteBookmark",
       "onCarConnection",
       "onCarPlayRequest",
@@ -352,6 +376,11 @@ class AudiosiloPlayerModule : Module() {
       handler.post { PlayerBridge.holdsPlayAtEnd = held }
     }
 
+    // One tick for JS's earliest limit (`tickNatively`), in place of the one asked before; 0: none.
+    AsyncFunction("tickIn") { ms: Double ->
+      handler.post { ticks.askIn(ms.toLong()) }
+    }
+
     // The two moves resolve once the controller reported the new place ([MoveLandings]).
     AsyncFunction("seekTo") { seconds: Double, fileIndex: Int?, promise: Promise ->
       // `seconds` is file-relative (the store's per-track position). In chapter mode it
@@ -461,7 +490,10 @@ class AudiosiloPlayerModule : Module() {
         PlayerBridge.sink = null
         handler.post { PlayerBridge.holdsPlayAtEnd = false }
       }
-      handler.post { releaseController() }
+      handler.post {
+        ticks.askIn(0)
+        releaseController()
+      }
     }
   }
 
