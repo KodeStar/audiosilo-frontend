@@ -6889,8 +6889,10 @@ are asked, at most 10,000 rows.
   and the page went on saying "downloading" (fe#468).
   Both planners plan on `onNetworkChange`, which speaks only when the type, the connection or
   whether it reaches the internet changed: Android reports the same network again about every 3 s,
-  and each report put the 4 s settle off again, for up to 40 s after launch (fe#721). Until a plan
-  has read what there is to keep, the status is `unknown` and its line says nothing.
+  and each report put the 4 s settle off again, for up to 40 s after launch (fe#721). Another
+  Wi-Fi or a VPN can read as the same network, so both also plan once a server that was down
+  answers again (`onReconnect`). Until a plan has read what there is to keep, the status is
+  `unknown` and its line says nothing.
 - **Keep the latest episodes** (`keepEpisodes`: Off / 1 / 3 / 5 per show, per device, default Off,
   fe#279; the rules card and Settings, only under `useDownloadsOffered`). Each followed show's newest
   N episodes that are ON their server are kept here; the app never asks a server to fetch one for it
@@ -6931,8 +6933,8 @@ are asked, at most 10,000 rows.
   - Off, or with `autoDownloadNext: 'never'`, it asks nothing, arms no timer, watches only the
     settings and removes nothing. It never polls: it plans on the settings, the person listening,
     the registry, `/me/podcasts` or an episode list read again or marked to be (a follow made with no
-    screen up that reads them), a finish in the progress list, the network and the app coming back
-    in front (which marks the whole cache stale: a show's list younger than five minutes is still
+    screen up that reads them), a finish in the progress list, the network, a server answering
+    again after it was down and the app coming back in front (which marks the whole cache stale: a show's list younger than five minutes is still
     taken as it is unless another list of the show says something new, `newestEpisodes`).
 - **The session decline mark**: cancelling or removing a download marks it declined until the app
   restarts (`isDeclined`, memory only; in every open tab of the web player, `tellTabs`); automatic

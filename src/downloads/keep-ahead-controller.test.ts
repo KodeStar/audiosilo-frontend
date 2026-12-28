@@ -34,6 +34,7 @@ jest.mock('@/downloads/store', () => ({
 import { resolveClient } from '@/api/connection-clients';
 import { qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
+import { noteSuccess, useReachability } from '@/api/reachability';
 import { engine } from '@/downloads/engine';
 import { runKeepAhead, startKeepAhead, useKeepAhead } from '@/downloads/keep-ahead-controller';
 import { SETTLE_MS } from '@/downloads/plan-runner';
@@ -604,6 +605,27 @@ describe('startKeepAhead', () => {
       await network(true);
       expect(queued()).toEqual(['B3:keep-ahead']);
     });
+  });
+
+  // Another Wi-Fi or a VPN reads as the same network (`onNetworkChange` says nothing).
+  it('plans again once the server of the loaded book answers after it was down', async () => {
+    jest.useFakeTimers();
+    client.serverInfo.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const stop = startKeepAhead();
+    const back = async (cid: string) => {
+      useReachability.setState({ online: { [cid]: false } });
+      noteSuccess(cid);
+      await jest.advanceTimersByTimeAsync(SETTLE_MS);
+      await drain();
+    };
+    await jest.advanceTimersByTimeAsync(SETTLE_MS);
+    await drain();
+    expect(useKeepAhead.getState().status).toBe('unknown');
+    await back('c2');
+    expect(queued()).toEqual([]);
+    await back('c1');
+    expect(queued()).toEqual(['B2:keep-ahead', 'B3:keep-ahead']);
+    stop();
   });
 
   it("plans again when the launch's offline check says this browser keeps nothing", async () => {

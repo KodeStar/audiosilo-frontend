@@ -11,6 +11,7 @@ import {
   queueQuery,
 } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
+import { onReconnect } from '@/api/reachability';
 import { contentKeyOf } from '@/lib/content-key';
 import { onNetworkChange } from '@/lib/network';
 import { bookTitle } from '@/lib/paths';
@@ -298,9 +299,10 @@ function settingsSignature(): string {
 /**
  * Plan whenever an input changes: the loaded book, the two settings, the downloads
  * registry (a book finished downloading or was removed), the Up next queue (any read or
- * write of it), or the network (native: Wi-Fi coming back). Each change re-arms one
- * `SETTLE_MS` timer; a change during a run plans again once it ends. What the Downloads page
- * says follows a setting or the network at once (`restateKeepAhead`). Returns a teardown.
+ * write of it), the network (native: Wi-Fi coming back), or the book's server answering
+ * again after it was down. Each change re-arms one `SETTLE_MS` timer; a change during a run
+ * plans again once it ends. What the Downloads page says follows a setting or the network at
+ * once (`restateKeepAhead`). Returns a teardown.
  * Shared (`sharedStart`): the root layout starts it, and so does the car's stack, so a book
  * started only from the car still gets the next ones ready (fe#158).
  */
@@ -343,6 +345,11 @@ function runKeepAheadController(): () => void {
               schedule();
           }),
           onNetworkChange(replan),
+          // Another Wi-Fi or a VPN can look like the same network there: its server answering
+          // again says it.
+          onReconnect((cid) => {
+            if (cid === usePlayer.getState().nowPlaying?.connectionId) schedule();
+          }),
         ];
   };
   const keepingAhead = () => useSettings.getState().keepAhead > 0;

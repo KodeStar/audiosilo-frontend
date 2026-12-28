@@ -68,7 +68,9 @@ function watchNetwork<T>(
 }
 
 /** Calls `listener` whenever the device's network changes (native: Wi-Fi coming back, or a
- * Wi-Fi that now reaches the internet); returns the unsubscribe. */
+ * Wi-Fi that now reaches the internet); returns the unsubscribe. Another network of the same
+ * kind (a second Wi-Fi, a VPN over it) can read the same and say nothing: a caller that needs
+ * its server listens for it too (`onReconnect`). */
 export function onNetworkChange(listener: () => void): () => void {
   return watchNetwork(networkKey, () => listener());
 }

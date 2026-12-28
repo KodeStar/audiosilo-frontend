@@ -102,6 +102,7 @@ jest.mock('@/downloads/store', () => {
 import { resolveClient } from '@/api/connection-clients';
 import { qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
+import { noteSuccess, useReachability } from '@/api/reachability';
 import { engine } from '@/downloads/engine';
 import {
   runLatestEpisodes,
@@ -730,6 +731,13 @@ describe('startLatestEpisodes', () => {
     expect(await planned(places(false))).toBe(false);
     expect(await planned(places(true))).toBe(true);
     expect(await planned(() => reportNetwork(CELLULAR))).toBe(true);
+    // Another Wi-Fi or a VPN reads as the same network: the server back says it.
+    const back = (cid: string) => () => {
+      useReachability.setState({ online: { [cid]: false } });
+      noteSuccess(cid);
+    };
+    expect(await planned(back('c1'))).toBe(true);
+    expect(await planned(back('c9'))).toBe(false);
     expect(await planned(() => mockAppListeners.forEach((fn) => fn(true)))).toBe(false);
     expect(await planned(() => mockAppListeners.forEach((fn) => fn(false)))).toBe(true);
     const listening = (ids: string[]) => () => {

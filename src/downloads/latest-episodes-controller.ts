@@ -14,6 +14,7 @@ import {
   qk,
 } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
+import { onReconnect } from '@/api/reachability';
 import type { PodcastEpisode, PodcastEpisodePage, PodcastShow, Progress } from '@/api/types';
 import { isOffScreen, onAppStateEdge } from '@/lib/app-activity';
 import { contentKey, contentKeyOf } from '@/lib/content-key';
@@ -287,9 +288,9 @@ const inOneTab = tabLock('audiosilo-latest-episodes');
  * Plan whenever an input changes: the two settings, the person listening, the downloads
  * registry, the followed shows or an episode list read again (or marked to be: a follow or an
  * unfollow, with nothing on screen that reads them), an item finished, the network (native:
- * Wi-Fi coming back), and the app coming back in front. All but the settings are
- * watched only while the settings let it work. Returns a teardown. Not started by the car's
- * stack: a car session starts what it needs to play.
+ * Wi-Fi coming back), a server answering again after it was down, and the app coming back in
+ * front. All but the settings are watched only while the settings let it work. Returns a
+ * teardown. Not started by the car's stack: a car session starts what it needs to play.
  */
 export const startLatestEpisodes = sharedStart(runLatestEpisodesController);
 
@@ -329,6 +330,11 @@ function runLatestEpisodesController(): () => void {
         }
       }),
       onNetworkChange(schedule),
+      // Another Wi-Fi or a VPN can look like the same network there: a server answering again
+      // says it.
+      onReconnect((cid) => {
+        if (profileConnectionIds().includes(cid)) schedule();
+      }),
       onAppStateEdge(isOffScreen, (away) => {
         if (!away) schedule();
       }),
