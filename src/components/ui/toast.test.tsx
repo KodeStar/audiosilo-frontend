@@ -71,24 +71,31 @@ describe('toast / ToastHost', () => {
     expect(screen.queryByText('Back where you were')).toBeNull();
   });
 
-  it('puts the action below the words under large text, beside them otherwise', async () => {
-    const actionIsUnderTheWords = async (fontScale: number) => {
-      await setFontScale(fontScale);
-      let id = 0;
-      await act(async () => {
-        id = toast({ title: 'Bookmark added', action: { label: 'Add note', onPress: jest.fn() } });
-      });
-      const words = within(screen.getByText('Bookmark added').parent!);
-      const under = words.queryByRole('button', { name: 'Add note' }) !== null;
-      await act(async () => dismissToast(id));
-      return under;
-    };
+  it('puts the action below the words under large text, a toast already showing too', async () => {
     await mountHost();
+    let id = 0;
+    await act(async () => {
+      id = toast({ title: 'Bookmark added', action: { label: 'Add note', onPress: jest.fn() } });
+    });
+    const action = screen.getByRole('button', { name: 'Add note' });
+    const words = screen.getByText('Bookmark added').parent!;
+    // The one box around both: a row beside, a column below. The close button stays outside it.
+    const box = words.parent!;
+    expect(action.parent).toBe(box);
+    expect(within(box).queryByRole('button', { name: 'Dismiss' })).toBeNull();
+    expect(box.props.className).toContain('flex-row');
+    expect(words.props.className).toContain('flex-1');
     try {
-      expect(await actionIsUnderTheWords(1)).toBe(false);
-      expect(await actionIsUnderTheWords(1.3)).toBe(true);
+      await setFontScale(1.3);
+      expect(box.props.className).not.toContain('flex-row');
+      expect(words.props.className).not.toContain('flex-1');
+      // Its own width, a long label wrapping inside the box.
+      expect(action.props.className).toContain('self-start');
+      // The same button, not a new one: focus and a screen reader's place stay on it.
+      expect(screen.getByRole('button', { name: 'Add note' })).toBe(action);
     } finally {
       await setFontScale(1);
+      await act(async () => dismissToast(id));
     }
   });
 

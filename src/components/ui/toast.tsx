@@ -193,7 +193,7 @@ export function ToastHost({ bottomInset, topInset }: { bottomInset?: number; top
 function ToastCard({ item, atTop }: { item: ToastItem; atTop: boolean }) {
   const { t } = useTranslation();
   const themed = useThemeColors();
-  const largeText = useLargeText();
+  const large = useLargeText();
   const { id, title, description, action, onClose, closeLabel } = item;
 
   useEffect(() => {
@@ -201,27 +201,6 @@ function ToastCard({ item, atTop }: { item: ToastItem; atTop: boolean }) {
       AccessibilityInfo.announceForAccessibility(description ? `${title}. ${description}` : title);
     }
   }, [title, description]);
-
-  // Under large text the action goes below the words: beside them it leaves a phone's title a
-  // letter or two a line, and the toast grows down over the play button (fe#724).
-  const actionButton = action ? (
-    <Pressable
-      role="button"
-      onPress={() => {
-        dismissToast(id);
-        action.onPress();
-      }}
-      hitSlop={8}
-      className={cn(
-        'rounded-lg bg-primary-foreground/15 px-2.5 py-1.5 active:bg-primary-foreground/25',
-        Platform.select({
-          web: `cursor-pointer hover:bg-primary-foreground/25 ${FOCUS_RING_CLASS}`,
-        }),
-      )}
-    >
-      <Text className="font-sans-bold text-xs text-primary-foreground">{action.label}</Text>
-    </Pressable>
-  ) : null;
 
   return (
     <Animated.View
@@ -240,16 +219,37 @@ function ToastCard({ item, atTop }: { item: ToastItem; atTop: boolean }) {
             }
           : {})}
       >
-        <View className="flex-1 gap-0.5 py-0.5">
-          <Text className="font-sans-bold text-sm text-primary-foreground">{title}</Text>
-          {description ? (
-            <Text className="font-sans text-xs text-primary-muted-foreground">{description}</Text>
-          ) : null}
-          {largeText && actionButton ? (
-            <View className="mt-1.5 flex-row">{actionButton}</View>
+        {/* Under large text the action goes below the words: beside them it leaves a phone's
+            title a letter or two a line, and the toast grows down over the play button
+            (fe#724). One tree for both: moving the button would drop the focus on it, and
+            the timer's hold with it, when the text size changes. */}
+        <View className={cn('flex-1', large ? 'gap-2 py-0.5' : 'flex-row items-start gap-3')}>
+          <View className={cn('gap-0.5', !large && 'flex-1 py-0.5')}>
+            <Text className="font-sans-bold text-sm text-primary-foreground">{title}</Text>
+            {description ? (
+              <Text className="font-sans text-xs text-primary-muted-foreground">{description}</Text>
+            ) : null}
+          </View>
+          {action ? (
+            <Pressable
+              role="button"
+              onPress={() => {
+                dismissToast(id);
+                action.onPress();
+              }}
+              hitSlop={8}
+              className={cn(
+                'rounded-lg bg-primary-foreground/15 px-2.5 py-1.5 active:bg-primary-foreground/25',
+                large && 'self-start',
+                Platform.select({
+                  web: `cursor-pointer hover:bg-primary-foreground/25 ${FOCUS_RING_CLASS}`,
+                }),
+              )}
+            >
+              <Text className="font-sans-bold text-xs text-primary-foreground">{action.label}</Text>
+            </Pressable>
           ) : null}
         </View>
-        {largeText ? null : actionButton}
         <Pressable
           role="button"
           accessibilityLabel={closeLabel ?? t('ui.toast.dismiss')}
