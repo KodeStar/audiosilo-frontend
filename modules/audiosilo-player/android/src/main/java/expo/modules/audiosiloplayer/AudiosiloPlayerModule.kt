@@ -430,12 +430,9 @@ class AudiosiloPlayerModule : Module() {
 
     AsyncFunction("reset") {
       handler.post {
-        remoteMoves.clear()
-        controller?.stop()
-        controller?.clearMediaItems()
-        lastTrackIndex = -1
-        timelineMap = TimelineMap(emptyList())
-        sendEvent("onState", mapOf("state" to "idle"))
+        // Behind a load that waits for the controller ([connect]): run now, the reset would find
+        // no controller to empty, and that load would land after it and stay.
+        if (controller == null && controllerFuture != null) connect { emptyQueue() } else emptyQueue()
       }
     }
 
@@ -548,6 +545,15 @@ class AudiosiloPlayerModule : Module() {
       }
     }
     return false
+  }
+
+  private fun emptyQueue() {
+    remoteMoves.clear()
+    controller?.stop()
+    controller?.clearMediaItems()
+    lastTrackIndex = -1
+    timelineMap = TimelineMap(emptyList())
+    sendEvent("onState", mapOf("state" to "idle"))
   }
 
   /** Connect (once) the module's MediaController; [done] runs on the main thread. The

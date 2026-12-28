@@ -3083,7 +3083,8 @@ media GETs only.
   never reported within a second rejects, as a refused one does, and so does one that threw
   (logged, never rethrown on the main thread) or one made while the controller is not
   connected (`ERR_NO_CONTROLLER`; a `load` connects first, also after the service went
-  (`onDisconnected` drops the controller), and is refused when it can't, `connectedOrRefuse`: a
+  (`onDisconnected` drops the controller; a `reset` asked meanwhile takes its turn behind it, or the
+  load would land after it and stay), and is refused when it can't, `connectedOrRefuse`: a
   `retry` shows its error at once then, and the emptied engine's reports stay held,
   `namedQueue`, fe#717), so a press that
   fires a move or a play (`toggle`, `retry`) and forgets it wraps it in `quietly`
