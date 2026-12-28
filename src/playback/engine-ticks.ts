@@ -62,9 +62,8 @@ export function engineTicker(fn: () => void, ms: number, period: () => number = 
  * A one-shot `setTimeout` that the engine's events drive too, for the same reason as
  * `engineTicker`: `fn` runs once, `ms` after the call, from its timer, from the first engine event
  * past that deadline, or on Android from a native tick of its own (`tickNatively`), whichever
- * comes first (the stall watchdog in `store.ts`,
- * fe#158: with the screen off on Android its timer never fired). `cancel()` takes it off
- * both, and it is off once it has run.
+ * comes first (the stall watchdog in `store.ts`, fe#158: with the screen off on Android its timer
+ * never fired). `cancel()` takes it off all of them, and it is off once it has run.
  */
 export function engineTimeout(fn: () => void, ms: number): { cancel(): void } {
   const deadline = Date.now() + ms;
@@ -112,10 +111,14 @@ export function nativeTick(): void {
   armNativeTick();
 }
 
+/** Each ask crosses the bridge and takes the wake lock again, and one start sets and ends many
+ * limits: an earlier tick still to come stands, and asks for the next one as it lands. */
 function armNativeTick() {
   if (!askNativeTick) return;
   const at = timeouts.size > 0 ? Math.min(...timeouts.values()) : null;
   if (at === nativeTickAt) return;
+  if (at !== null && nativeTickAt !== null && Date.now() < nativeTickAt && nativeTickAt < at)
+    return;
   nativeTickAt = at;
   askNativeTick(at === null ? 0 : Math.max(1, at - Date.now()));
 }
@@ -128,8 +131,9 @@ function slackMs(ms: number) {
 
 /** The running `engineTicker`s. */
 const consumers = new Set<(now: number) => void>();
-/** The pending `engineTimeout`s and their deadlines, checked before the tickers: the stall watchdog's error
- * halts playback, and the save or the sleep timer must not run first on a stalled start. */
+/** The pending `engineTimeout`s and their deadlines, checked before the tickers: the stall
+ * watchdog's error halts playback, and the save or the sleep timer must not run first on a stalled
+ * start. */
 const timeouts = new Map<(now: number) => void, number>();
 
 /** An engine event arrived (the store calls this on every snapshot it takes): run every

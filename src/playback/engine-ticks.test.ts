@@ -254,7 +254,11 @@ describe('the native tick (fe#723)', () => {
     expect(ask.mock.calls).toEqual([[35_000], [10_000]]);
     jest.setSystemTime(Date.now() + 4_000);
     early.cancel();
-    expect(ask).toHaveBeenLastCalledWith(31_000);
+    // The earlier tick stands, and asks for the next as it lands.
+    expect(ask).toHaveBeenCalledTimes(2);
+    jest.setSystemTime(Date.now() + 6_000);
+    nativeTick();
+    expect(ask).toHaveBeenLastCalledWith(25_000);
     late.cancel();
     expect(ask).toHaveBeenLastCalledWith(0);
   });
