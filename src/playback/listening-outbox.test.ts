@@ -1398,6 +1398,30 @@ describe('flushOutbox', () => {
       expect(await sentBy(refuse())).toEqual([]);
     });
 
+    // Off the list with storage refusing the outbox, a kill before the send lost it.
+    it('stays on the list too while storage will not hold it in the outbox', async () => {
+      await refusedBefore();
+      mockVersion = '2.8.0';
+      const setItem = jest.mocked(AsyncStorage.setItem);
+      const write = setItem.getMockImplementation()!;
+      setItem.mockImplementation(async (key, value) => {
+        if (key === OUTBOX) throw new Error('quota');
+        return write(key, value);
+      });
+      try {
+        await resendMismatched();
+      } finally {
+        setItem.mockImplementation(write);
+      }
+      expect((await failed()).map((f) => f.event.id)).toEqual(['a']);
+      // Killed there and opened again: sent, once.
+      resetOutboxForTests();
+      const c = client(async (body) => answer(body));
+      expect(await sentBy(c)).toEqual([[listen('a')]]);
+      expect(await failed()).toEqual([]);
+      expect(await sentBy(c)).toEqual([]);
+    });
+
     it('is not queued for a connection removed meanwhile', async () => {
       await refusedBefore();
       mockVersion = '2.8.0';

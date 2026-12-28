@@ -3781,8 +3781,8 @@ media GETs only.
     chapters were read again since with another length (fe#737). Once for each server version and
     each length: the entry keeps what it was refused by (`by`), and carries it through the outbox
     when it is sent again. Never at the new length, which would pass another edition's places for
-    this one's (only a download that ends early is, below). Nothing is queued for a
-    connection removed meanwhile. Triggers: the launch (after `recoverOpenSpan`),
+    this one's (only a download that ends early is, below). It leaves the list only once storage
+    holds it in the outbox, and not for a connection removed meanwhile. Triggers: the launch (after `recoverOpenSpan`),
     a reconnect, the foreground, each closed span, the connection signed in again
     (`onSignedInAgain` in `connection-clients.ts`: a new token, or its reconnect flag cleared; a
     session revoked during an outage kept its events waiting, fe#602); the web `pagehide` sends what waits (up to
