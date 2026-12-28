@@ -5997,8 +5997,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       const { connectionId, libraryId, book, chapterData } = lastPlayRequest;
       // A start of a file the listener chose since (`placeShown`), as no save holds a 0:00: the
       // lookup would find the place before it. Any other place chosen is saved, and found.
-      const np = get().nowPlaying;
-      const chosenStart = np && np.unreadPlace === undefined && selectBookPosition(get()) <= 0;
+      const chosenStart = get().nowPlaying && !placeUnread(get()) && selectBookPosition(get()) <= 0;
       // Like the reload below, never rejects (its callers are presses): a start that fails
       // shows where the book is, in its error state.
       await get()
