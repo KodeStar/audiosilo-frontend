@@ -452,6 +452,22 @@ describe('the player route', () => {
 
     // fe#729: the same link opened again named the book the route already named, and started
     // nothing.
+    it('called off by a play of the loaded book, the same link starts it again at once', async () => {
+      const r = await render(<PlayerScreen />);
+      await act(async () => playPressed());
+      // Still being read: the page is the loaded book's already.
+      expect(startUnderWay()).toBe(false);
+      expect(mockSetParams).toHaveBeenCalledTimes(1);
+      mockParams = {};
+      await r.rerender(<PlayerScreen />);
+      routeTo({});
+      await r.rerender(<PlayerScreen />);
+      expect(startUnderWay()).toBe(true);
+      mockBookQuery = null;
+      await r.rerender(<PlayerScreen />);
+      expect(mockPlayBook).toHaveBeenCalledTimes(1);
+    });
+
     it('called off by a play of the loaded book, the same link starts it again', async () => {
       const r = await render(<PlayerScreen />);
       playPressed();
