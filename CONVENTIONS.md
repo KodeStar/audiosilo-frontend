@@ -3769,7 +3769,13 @@ media GETs only.
     chance (`lastChance`) still tries them. An event older than 90 days goes to the list as `too_old` unsent (the server's
     own bound, `syncRejectAge`, so the list's wording is true of both), so none holds its
     book pending forever. Every status but `rejected` removes
-    the event; `rejected` moves it to the list. Triggers: the launch (after `recoverOpenSpan`),
+    the event; `rejected` moves it to the list. **One refused `duration_mismatch`** goes back to
+    the outbox on a launch or the foreground (`resendMismatched`), as it was made, once the server
+    is 2.8.0 or later (it lets a book of many files be off by more, server#776) or the book's
+    chapters were read again since with another length (fe#737). Once for each server version and
+    each length: the entry keeps what it was refused by (`by`), and carries it through the outbox
+    when it is sent again. Never at the new length, which would pass another edition's places for
+    this one's (only a download that ends early is, below). Triggers: the launch (after `recoverOpenSpan`),
     a reconnect, the foreground, each closed span, the connection signed in again
     (`onSignedInAgain` in `connection-clients.ts`: a new token, or its reconnect flag cleared; a
     session revoked during an outage kept its events waiting, fe#602); the web `pagehide` sends what waits (up to
