@@ -28,7 +28,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { useIsDownloaded } from '@/downloads/store';
 import { backOrHome } from '@/lib/back-or-home';
 import { sameConnection } from '@/lib/connection-id';
-import { contentKey, contentKeyOf } from '@/lib/content-key';
+import { contentKey } from '@/lib/content-key';
 import { bookTitle, idParam, NO_PLAYER_PARAMS, segmentsToPath } from '@/lib/paths';
 import { quietly } from '@/lib/quietly';
 import { useRouteParams } from '@/lib/route-params';
@@ -159,14 +159,15 @@ export default function PlayerScreen() {
     (asked: Asked) => {
       onOvertaken(asked.press, () => {
         if (pressRef.current !== asked || !playedAfter(asked.press)) return;
-        const { nowPlaying: np } = usePlayer.getState();
-        if (!np || contentKeyOf(np) === asked.key) return;
+        const player = usePlayer.getState();
+        const isHere = selectIsLoaded({ connectionId: cid, libraryId, path });
+        if (!player.nowPlaying || isHere(player)) return;
         asked.start?.end(false);
         pressRef.current = null;
         showLoaded();
       });
     },
-    [showLoaded],
+    [cid, libraryId, path, showLoaded],
   );
   useEffect(() => {
     const key = contentKey(cid, libraryId, path);

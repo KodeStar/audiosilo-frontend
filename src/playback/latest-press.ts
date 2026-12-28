@@ -82,8 +82,8 @@ export function pauseReported(): void {
 }
 
 /** Such an engine plays again. After a pause it reported since the last start it may be a call
- * ending (a receiver never says; iOS does, `reportedByItself`), so it is no press, nor is a play the player goes on with (`pausedByItself`); any other
- * is the listener's. */
+ * ending (a receiver never says; iOS does, `reportedByItself`), so it is no press, nor is a play
+ * the player goes on with (`pausedByItself`); any other is the listener's. */
 export function playReported(): void {
   const byItself = heldByItself;
   heldByItself = false;
