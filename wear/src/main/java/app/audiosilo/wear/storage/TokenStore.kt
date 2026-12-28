@@ -9,6 +9,7 @@ import app.audiosilo.wear.core.Account
 import app.audiosilo.wear.core.JsonFile
 import app.audiosilo.wear.core.JsonLoad
 import java.io.File
+import java.io.FileDescriptor
 import java.nio.file.Files as NioFiles
 import java.io.FileOutputStream
 import java.io.IOException
@@ -77,30 +78,39 @@ class KeystoreCipher(private val alias: String = ALIAS) : TokenCipher {
   }
 }
 
-/** Thread-safe. */
-class TokenStore(private val file: File, private val cipher: TokenCipher) {
+/** Thread-safe. `sync`: a written file's bytes to the disk (the tests' seam). */
+class TokenStore(
+  private val file: File,
+  private val cipher: TokenCipher,
+  private val sync: (FileDescriptor) -> Unit = FileDescriptor::sync,
+) {
   /**
    * The token once opened, for this process: every request asks for it, and opening it is a trip
    * to the Keystore each time. Only this store writes the file, and Start over moves it only in
-   * `holding`, so it is never stale.
+   * `holding`, so it is never stale. Volatile: `load` answers with it without the lock, which
+   * `keepAccount` holds through a synced write while the main thread asks for the token.
    */
-  private var opened: String? = null
+  @Volatile private var opened: String? = null
 
   /** An empty session file marks an explicit sign-out whose account files still need removing. */
   val signOutPending: Boolean
     @Synchronized get() = file.isFile && file.length() == 0L
 
-  /** Revoke in place. Truncation needs no new data block, even if the directory refuses unlinks. */
+  /**
+   * Revoke in place. Truncation needs no new data block, even if the directory refuses unlinks.
+   * True once the file is empty, synced or not (fe#459): its token is gone, so a false here would
+   * have the watch say it is still signed in.
+   */
   @Synchronized
   fun beginSignOut(): Boolean {
     if (load() == JsonLoad.Unreadable) return false
     opened = null
     if (signOutPending) return true
     return try {
-      FileOutputStream(file).use { it.fd.sync() }
+      FileOutputStream(file).use { sync(it.fd) }
       true
     } catch (_: IOException) {
-      false
+      signOutPending
     }
   }
 
@@ -121,11 +131,29 @@ class TokenStore(private val file: File, private val cipher: TokenCipher) {
   fun startSession(account: Account, accountFile: JsonFile<Account>, token: String): Boolean =
     load() != JsonLoad.Unreadable && accountFile.load() != JsonLoad.Unreadable && accountFile.write(account) && setToken(token)
 
+  /**
+   * Keep what is now known of the signed-in account (its addresses, its name). Only while the
+   * account on the disk is the same sign-in's: this runs off the main thread, and a sign-out or
+   * another sign-in meanwhile owns the file (each takes this lock first). False: nothing written.
+   */
+  @Synchronized
+  fun keepAccount(account: Account, accountFile: JsonFile<Account>): Boolean {
+    if (signOutPending) return false
+    val owner = accountFile.read() ?: return false
+    return owner.sameSignIn(account) && accountFile.write(account)
+  }
+
+  /** Remove the account file, never between `keepAccount`'s look at it and its write, which would put it back. */
+  @Synchronized
+  fun dropAccount(accountFile: JsonFile<Account>): Boolean = accountFile.write(null)
+
   /** The token, or null when there is none or it no longer opens (the key went with a reset). */
   fun token(): String? = (load() as? JsonLoad.Value)?.value
 
+  fun load(): JsonLoad<String> = opened?.let { JsonLoad.Value(it) } ?: read()
+
   @Synchronized
-  fun load(): JsonLoad<String> {
+  private fun read(): JsonLoad<String> {
     opened?.let { return JsonLoad.Value(it) }
     val sealed = try {
       file.readBytes()

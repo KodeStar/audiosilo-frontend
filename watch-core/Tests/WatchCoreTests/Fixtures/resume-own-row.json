@@ -360,5 +360,343 @@
     },
     "ackVersion": 5,
     "expect": { "position": 900, "start": "resume", "unfinish": false, "tookRow": true }
+  },
+  {
+    "name": "a seek still waiting, made after the row's answer, keeps its place on a server without the last span",
+    "local": { "position": 300, "file": "a.mp3", "filePos": 300, "at": "2026-10-25T08:05:00.000Z" },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 31,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:10:00.000Z"
+    },
+    "waiting": [
+      {
+        "id": "seek",
+        "kind": "listen",
+        "library_id": 3,
+        "path": "Author/Book",
+        "from_pos": 300,
+        "to_pos": 300,
+        "started_at": "2026-10-25T08:05:00.000Z",
+        "ended_at": "2026-10-25T08:05:00.000Z",
+        "start": "moved_back",
+        "base_version": 31
+      }
+    ],
+    "ackVersion": 31,
+    "expect": {
+      "position": 300,
+      "file": "a.mp3",
+      "filePos": 300,
+      "start": "resume",
+      "unfinish": false,
+      "tookRow": false
+    }
+  },
+  {
+    "name": "the clock set back between the row's cut and a seek still waiting does not undo the seek",
+    "local": { "position": 300, "file": "a.mp3", "filePos": 300, "at": "2026-10-25T07:05:00.000Z" },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 31,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:10.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:10.000Z", "to_pos": 640.73 }
+    },
+    "waiting": [
+      {
+        "id": "seek",
+        "kind": "listen",
+        "library_id": 3,
+        "path": "Author/Book",
+        "from_pos": 300,
+        "to_pos": 300,
+        "started_at": "2026-10-25T07:05:00.000Z",
+        "ended_at": "2026-10-25T07:05:00.000Z",
+        "start": "moved_back",
+        "base_version": 31
+      }
+    ],
+    "ackVersion": 31,
+    "expect": {
+      "position": 300,
+      "file": "a.mp3",
+      "filePos": 300,
+      "start": "resume",
+      "unfinish": false,
+      "tookRow": false
+    }
+  },
+  {
+    "name": "the row's own cut still waiting (its answer lost) does not undo the seek after it",
+    "local": { "position": 300, "file": "a.mp3", "filePos": 300, "at": "2026-10-25T07:05:00.000Z" },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 31,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:10.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:10Z", "to_pos": 640.73 }
+    },
+    "waiting": [
+      {
+        "id": "cut",
+        "kind": "listen",
+        "library_id": 3,
+        "path": "Author/Book",
+        "from_pos": 625.4,
+        "to_pos": 640.73,
+        "started_at": "2026-10-25T08:00:10.000Z",
+        "ended_at": "2026-10-25T08:00:10.000Z",
+        "start": "continue",
+        "base_version": 30
+      },
+      {
+        "id": "seek",
+        "kind": "listen",
+        "library_id": 3,
+        "path": "Author/Book",
+        "from_pos": 300,
+        "to_pos": 300,
+        "started_at": "2026-10-25T07:05:00.000Z",
+        "ended_at": "2026-10-25T07:05:00.000Z",
+        "start": "moved_back",
+        "base_version": 30
+      }
+    ],
+    "ackVersion": 30,
+    "expect": {
+      "position": 300,
+      "file": "a.mp3",
+      "filePos": 300,
+      "start": "resume",
+      "unfinish": false,
+      "tookRow": false
+    }
+  },
+  {
+    "name": "a queue a full disk left behind the row does not hold its newer cut back",
+    "local": {
+      "position": 571.945,
+      "file": "a.mp3",
+      "filePos": 571.945,
+      "at": "2026-10-25T08:00:00.000Z"
+    },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 31,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:01:00.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:01:00.000Z", "to_pos": 640.73 }
+    },
+    "waiting": [
+      {
+        "id": "old",
+        "kind": "listen",
+        "library_id": 3,
+        "path": "Author/Book",
+        "from_pos": 556.9,
+        "to_pos": 571.945,
+        "started_at": "2026-10-25T08:00:00.000Z",
+        "ended_at": "2026-10-25T08:00:00.000Z",
+        "start": "continue",
+        "base_version": 26
+      }
+    ],
+    "ackVersion": 30,
+    "expect": { "position": 640.73, "start": "resume", "unfinish": false, "tookRow": true }
+  },
+  {
+    "name": "nor does a waiting event newer than the place here, whose own place was lost",
+    "local": { "position": 300, "file": "a.mp3", "filePos": 300, "at": "2026-10-25T07:00:00.000Z" },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 31,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:10.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:10.000Z", "to_pos": 640.73 }
+    },
+    "waiting": [
+      {
+        "id": "late",
+        "kind": "listen",
+        "library_id": 3,
+        "path": "Author/Book",
+        "from_pos": 640.73,
+        "to_pos": 655.7,
+        "started_at": "2026-10-25T08:00:25.000Z",
+        "ended_at": "2026-10-25T08:00:25.000Z",
+        "start": "continue",
+        "base_version": 31
+      }
+    ],
+    "ackVersion": 31,
+    "expect": { "position": 640.73, "start": "resume", "unfinish": false, "tookRow": true }
+  },
+  {
+    "name": "a row a hair off the place here keeps the file of the place here",
+    "local": {
+      "position": 640.73,
+      "file": "a.mp3",
+      "filePos": 640.73,
+      "at": "2026-10-25T08:00:12.000Z"
+    },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.733,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 30,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:12.400Z"
+    },
+    "ackVersion": 30,
+    "expect": {
+      "position": 640.73,
+      "file": "a.mp3",
+      "filePos": 640.73,
+      "start": "resume",
+      "unfinish": false,
+      "tookRow": false
+    }
+  },
+  {
+    "name": "nor does an older place here, dated before the clock was set back, when the cuts after it left no place",
+    "local": {
+      "position": 571.945,
+      "file": "a.mp3",
+      "filePos": 571.945,
+      "at": "2026-10-25T08:00:00.000Z"
+    },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 31,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:10.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:10.000Z", "to_pos": 640.73 }
+    },
+    "waiting": [
+      {
+        "id": "late",
+        "kind": "listen",
+        "library_id": 3,
+        "path": "Author/Book",
+        "from_pos": 640.73,
+        "to_pos": 655.7,
+        "started_at": "2026-10-25T07:00:10.000Z",
+        "ended_at": "2026-10-25T07:00:25.000Z",
+        "start": "continue",
+        "base_version": 31
+      }
+    ],
+    "ackVersion": 31,
+    "expect": { "position": 640.73, "start": "resume", "unfinish": false, "tookRow": true }
+  },
+  {
+    "name": "the clock set back while a span still waiting played (its end is held to its start) does not undo it",
+    "local": { "position": 900, "file": "a.mp3", "filePos": 900, "at": "2026-10-25T07:04:30.000Z" },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 31,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:10.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:10.000Z", "to_pos": 640.73 }
+    },
+    "waiting": [
+      {
+        "id": "held",
+        "kind": "listen",
+        "library_id": 3,
+        "path": "Author/Book",
+        "from_pos": 640.73,
+        "to_pos": 900,
+        "to_file": "a.mp3",
+        "to_file_pos": 900,
+        "started_at": "2026-10-25T08:00:10.000Z",
+        "ended_at": "2026-10-25T08:00:10.000Z",
+        "start": "continue",
+        "base_version": 31
+      }
+    ],
+    "ackVersion": 31,
+    "expect": {
+      "position": 900,
+      "file": "a.mp3",
+      "filePos": 900,
+      "start": "resume",
+      "unfinish": false,
+      "tookRow": false
+    }
+  },
+  {
+    "name": "nor does an older place at the same seconds of another file",
+    "local": { "position": 300, "file": "b.mp3", "filePos": 0, "at": "2026-10-25T08:00:00.000Z" },
+    "row": {
+      "library_id": 3,
+      "path": "Author/Book",
+      "position": 640.73,
+      "duration": 1800,
+      "finished": false,
+      "playback_speed": 1,
+      "version": 31,
+      "device_id": "watch",
+      "updated_at": "2026-10-25T08:00:10.400Z",
+      "last_span": { "ended_at": "2026-10-25T08:00:10.000Z", "to_pos": 640.73 }
+    },
+    "waiting": [
+      {
+        "id": "other-file",
+        "kind": "listen",
+        "library_id": 3,
+        "path": "Author/Book",
+        "from_pos": 285,
+        "to_pos": 300,
+        "to_file": "a.mp3",
+        "to_file_pos": 300,
+        "started_at": "2026-10-25T07:00:10.000Z",
+        "ended_at": "2026-10-25T07:00:25.000Z",
+        "start": "continue",
+        "base_version": 31
+      }
+    ],
+    "ackVersion": 31,
+    "expect": { "position": 640.73, "start": "resume", "unfinish": false, "tookRow": true }
   }
 ]

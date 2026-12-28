@@ -93,9 +93,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.yield
 
 /** Another device's place offered for the loaded book (Jump / Stay). */
 data class OfferPrompt(val ref: BookRef, val offer: PlaceOffer, val row: ProgressRow)
@@ -124,6 +125,24 @@ internal fun removeDownload(ref: BookRef, downloads: DownloadIndex, files: Files
     if (read) files.item(ref).delete()
   }
 }
+
+/**
+ * Forget every book (the account was left) and hand their folders to `delete`: all there are, told
+ * apart under the index's lock, so none is a later account's however late it goes. An index that
+ * can't be removed never keeps them, as it does from `dropOrphans`: their room may be what the
+ * sign-out's removals wait for.
+ */
+internal fun removeDownloads(downloads: DownloadIndex, books: File, delete: (List<File>) -> Unit) {
+  downloads.removeAll { delete(books.listFiles().orEmpty().toList()) }
+}
+
+/**
+ * Whether a signed-out launch finds listening of an account that left: a kill cut its sign-out's
+ * removals short (`accountFiles`: the outbox's own too). With none there is nothing to forget, and
+ * no writes and no wait for them on the main thread (fe#459).
+ */
+internal fun listeningLeft(accountFiles: List<File>, outbox: Outbox): Boolean =
+  outbox.hasAside || accountFiles.any { !JsonFile.gone(it) }
 
 /**
  * An unread session or account cannot decide whether to show setup or allow this account to play.
@@ -423,8 +442,7 @@ class AppModel private constructor(private val context: Context) {
     watchNetwork()
     // Held across a kill: aged, and queued if a sign-in finished just before it.
     releaseHeld()
-    // Book folders no record names (a kill inside a removal) go, off the main thread.
-    scope.launch(Dispatchers.IO) { downloads.dropOrphans(files.books) }
+    dropOrphans()
     // The launch's publish (the flow's first value), then each move of a book's stage, or of
     // whether the index was saved: news for the phone (its Preparing and Downloading rows),
     // whoever moved it, a BookWorker run with the app closed too, as this model is the process's.
@@ -464,13 +482,13 @@ class AppModel private constructor(private val context: Context) {
     // kill came between two saves (the 5 s tick keeps the place in memory only), becomes the book's
     // before the span leaves its file. Its own event, when the last process kept it, ends it.
     if (leaving) {
-      forgetAccount(revokeRecorded)
+      forgetAccount(revokeRecorded, launching = true)
       _phase.value = if (_account.value == null) Phase.Setup(SetupStatus.Waiting) else Phase.StorageUnavailable
     } else if (owner != null) {
       outbox.recoverListening(owner.accountId, places, spans)
     } else if (storedAccount == JsonLoad.Missing) {
       // A kill can interrupt sign-out's removals. Nobody owns this listening any more.
-      forgetListening()
+      if (listeningLeft(accountFiles(), outbox)) forgetListening()
     }
     return _phase.value != Phase.StorageUnavailable
   }
@@ -480,6 +498,7 @@ class AppModel private constructor(private val context: Context) {
     storageWait.ended()
     _canStartOver.value = false
     releaseHeld()
+    dropOrphans()
     publishState()
     PhoneLink.refresh(context)
     if (inForeground) becameActive() else retryRevokes()
@@ -561,10 +580,7 @@ class AppModel private constructor(private val context: Context) {
     AddressPicker.pick(a.serverUrl, a.addresses, a.serverId, patient = { ApiClient.patientProbe(it) }) { ApiClient.probeServer(it) }
 
   /** Whether `a` is still the session signed in (not signed out, switched or signed in again). */
-  fun isSession(a: Account): Boolean {
-    val now = _account.value
-    return now?.accountId == a.accountId && now.signedInAt == a.signedInAt
-  }
+  fun isSession(a: Account): Boolean = _account.value?.sameSignIn(a) == true
 
   /**
    * The kept session's client; `base` has answered as `a`'s server, and sends while `holds` (the router's
@@ -685,23 +701,29 @@ class AppModel private constructor(private val context: Context) {
     val base = router.tokenBase(a) ?: return
     val api = tokenClient(a, base) ?: return
     val fresh = orNull { api.addresses() } ?: return
-    val now = _account.value ?: return
-    if (now.accountId != a.accountId) return
-    keep(now.copy(addresses = AddressPicker.merge(now.addresses, fresh)), old = now)
+    keep(a) { it.copy(addresses = AddressPicker.merge(it.addresses, fresh)) }
   }
 
+  /** One change to the kept account at a time (`keep`): each starts from what the last one left. */
+  private val keeping = Mutex()
+
   /**
-   * Keep [next] as the signed-in account, saved only on a change. New addresses (or a new paired URL,
-   * a Send again's) are picked among at once, but not in the background: leaving home dropped the
-   * home pick, and no probe runs there.
+   * Change the signed-in account, while it is still the sign-in [session]: saved only on a change, and
+   * off the main thread (its write is synced). New addresses (or a new paired URL, a Send again's) are
+   * picked among at once, but not in the background: leaving home dropped the home pick, and no probe
+   * runs there. False when it was not kept (no room, or signed out meanwhile).
    */
-  private suspend fun keep(next: Account, old: Account): Boolean {
-    if (next == old) return true
-    if (!accountFile.write(next)) return false
-    _account.value = next
-    if (inForeground && (next.addresses != old.addresses || next.serverUrl != old.serverUrl)) router.repick(next)
-    return true
-  }
+  private suspend fun keep(session: Account, change: (Account) -> Account): Boolean =
+    keeping.withLock {
+      val old = _account.value?.takeIf { isSession(session) } ?: return false
+      val next = change(old)
+      if (next == old) return true
+      if (!withContext(Dispatchers.IO) { tokens.keepAccount(next, accountFile) }) return false
+      if (!isSession(session)) return false
+      _account.value = next
+      if (inForeground && (next.addresses != old.addresses || next.serverUrl != old.serverUrl)) router.repick(next)
+      true
+    }
 
   /**
    * Whether what waits can be sent. The listening needs only Sync v2: a server without the watch
@@ -810,12 +832,16 @@ class AppModel private constructor(private val context: Context) {
   /** WorkManager holds no expedited run still to finish: `ask`'s will never start (`ExpediteGate.lost`). */
   fun syncAskLost(ask: String) = expedites.lost(ask)
 
-  /** A WorkManager task failed outside our enqueue. Check what the current account still needs. */
-  internal fun retrySyncAfterStorageFailure() {
+  /**
+   * A WorkManager task failed outside our enqueue, or it refused a sync request for good (fe#459):
+   * neither the gate's ask nor the backstop can be taken as scheduled. Check what the current
+   * account still needs, a little later.
+   */
+  internal fun askSyncAgain() {
     if (storageRetry?.isActive == true) return
     storageRetry = scope.launch {
       delay(WorkRequests.RETRY_MS)
-      expedites.cancelled()
+      expedites.unscheduled()
       backstopOn = null
       schedule(SyncSchedule.Trigger.TIMER)
     }
@@ -843,18 +869,17 @@ class AppModel private constructor(private val context: Context) {
     val byPath = record.files.associateBy { it.path }
     val local = timeline.files.mapNotNull { f -> byPath[f.path]?.let { File(files.folder(record), it.local) } }
     if (local.isEmpty() || local.size != timeline.files.size) return
+    // Null once this play no longer stands: asked to play something else (or the same book again), a
+    // switch or a sign-out, or the book removed meanwhile.
+    fun standing(): DownloadRecord? =
+      downloads.record(record.ref)?.takeIf {
+        mine == playGeneration &&
+          _account.value?.accountId == who &&
+          _pendingReplace.value != PendingReplace.Switching &&
+          it.state == WatchStateBook.State.READY
+      }
     val pulled = pull(record.ref)
-    val current = downloads.record(record.ref)
-    // Asked to play something else (or the same book again), a switch or a sign-out, or the book
-    // removed meanwhile: this one no longer plays.
-    if (
-      mine != playGeneration ||
-        _account.value?.accountId != who ||
-        _pendingReplace.value == PendingReplace.Switching ||
-        current?.state != WatchStateBook.State.READY
-    ) {
-      return
-    }
+    val current = standing() ?: return
     val row =
       when (pulled) {
         is Pulled.Answered -> pulled.row
@@ -869,14 +894,16 @@ class AppModel private constructor(private val context: Context) {
         deviceId,
         acks.ackVersion(record.ref),
         timeline,
-        waiting = outbox.events.any { it.ref == record.ref },
+        waiting = outbox.events.filter { it.ref == record.ref },
         clockSkewMs = skew,
       )
     if (plan.tookRow && row != null) {
       if (row.finished) {
-        outbox.forgetPlace(record.ref)
+        // On the disk before the acknowledgement below, without holding the screen for it (fe#459).
+        outbox.forgetPlaceOffMain(record.ref)
+        if (standing() == null) return
       } else if (row.deviceId == deviceId) {
-        LocalPlace.fromRow(row, skew)?.let { places.set(record.ref, it) }
+        LocalPlace.taken(row, skew, Instant.now())?.let { places.set(record.ref, it) }
       }
       acks.ackResume(row)
     }
@@ -1005,11 +1032,21 @@ class AppModel private constructor(private val context: Context) {
   /**
    * Remove every book (the account was left). No per-book cleanup: `forgetAccount` has stopped
    * the player and clears the places and the offer, so a durable write per book would only lengthen
-   * the sign-out's drain on the main thread.
+   * the sign-out's drain on the main thread. The files go at once, as the removals and the next
+   * sign-in need their room on a full disk; at a launch that finishes a sign-out (`launching`) they
+   * go off the main thread: here gigabytes would hold the first frame (fe#459).
    */
-  private fun removeAllBooks() {
+  private fun removeAllBooks(launching: Boolean) {
     BookWorker.cancelAll(context)
-    downloads.removeAll { files.books.deleteRecursively() }
+    removeDownloads(downloads, files.books) { folders ->
+      if (launching) scope.launch(Dispatchers.IO) { folders.forEach { it.deleteRecursively() } }
+      else folders.forEach { it.deleteRecursively() }
+    }
+  }
+
+  /** Book folders no record names go, off the main thread (a kill inside a removal left them). */
+  private fun dropOrphans() {
+    scope.launch(Dispatchers.IO) { downloads.dropOrphans(files.books) }
   }
 
   // Messages from the phone
@@ -1314,15 +1351,17 @@ class AppModel private constructor(private val context: Context) {
    * says of the account (its label, the user's name, the addresses) is taken, as a sign-in would.
    */
   private suspend fun keepSignIn(current: Account, p: PairMessage): Boolean {
-    val a =
-      current.copy(
-        serverName = p.serverName,
-        userName = p.userName.ifEmpty { current.userName },
-        serverUrl = p.serverUrl,
-        addresses = AddressPicker.merge(current.addresses, p.addresses),
-        passwordEpoch = p.passwordEpoch ?: current.passwordEpoch,
-      )
-    if (!keep(a, old = current)) return false
+    val kept =
+      keep(current) {
+        it.copy(
+          serverName = p.serverName,
+          userName = p.userName.ifEmpty { it.userName },
+          serverUrl = p.serverUrl,
+          addresses = AddressPicker.merge(it.addresses, p.addresses),
+          passwordEpoch = p.passwordEpoch ?: it.passwordEpoch,
+        )
+      }
+    if (!kept) return false
     // The gate is asked again, as a sign-in asks it, unless it stands: a server that was too old
     // may serve the watch now, and a book behind this pair waits for that word (`releaseHeld`).
     if (_phase.value != Phase.Ready || _server.value?.supportsWatch != true) checkServer()
@@ -1382,10 +1421,7 @@ class AppModel private constructor(private val context: Context) {
     engine.stop()
     // The send runs in the model's scope: leaving the screen cancels the wait, never a flush that
     // other callers (a worker run) may be waiting on.
-    AccountRules.awaitSignOut(unsent, discard) { scope.launch { flush() } }
-    // A waiting request can wake inside an outbox callback. Finish applying its answer first.
-    // Discarding waits for nothing, and a yield would let the span closed above start a send.
-    if (!discard) yield()
+    AccountRules.awaitSignOut(unsent, discard, stands = { mine == playGeneration }) { scope.launch { flush() } }
     // Playback started again, or another sign-out or account switch won while the final send ran.
     if (mine != playGeneration || (!discard && outbox.unsentCount > 0)) return true
     val pair = unsettledPair
@@ -1436,16 +1472,16 @@ class AppModel private constructor(private val context: Context) {
   }
 
   /** Drop this account. A new account may take its place once its files have gone. */
-  private fun forgetAccount(revokeRecorded: Boolean = false): Boolean {
+  private fun forgetAccount(revokeRecorded: Boolean = false, launching: Boolean = false): Boolean {
     playGeneration++
     engine.stop()
     val previousOwner = _account.value?.accountId ?: accountFile.read()?.accountId
     // A kill during removal must relaunch signed out. The empty session file distinguishes
     // explicit sign-out from a lost token whose owner can still re-pair and recover listening.
-    if (!tokens.beginSignOut() && !accountFile.write(null) && !revokeRecorded) return false
+    if (!tokens.beginSignOut() && !tokens.dropAccount(accountFile) && !revokeRecorded) return false
     // Definitely gone now (a blocked or failed replace never gets here): no titles of it stay.
     held.forget(previousOwner, Instant.now())
-    removeAllBooks()
+    removeAllBooks(launching)
     library.clear(durable)
     files.clearItems()
     // The account's listening writes still queued go, its files removed next: one a full disk
@@ -1469,7 +1505,7 @@ class AppModel private constructor(private val context: Context) {
         downloads.saved
       }
     }
-    durable.submit(JsonFile.writerKey(files.account)) { accountFile.write(null) }
+    durable.submit(JsonFile.writerKey(files.account)) { tokens.dropAccount(accountFile) }
     durable.submit(JsonFile.writerKey(files.session)) { tokens.setToken(null) }
     _account.value = null
     return durable.drain()

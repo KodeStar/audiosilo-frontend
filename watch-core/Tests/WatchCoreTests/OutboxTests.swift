@@ -167,10 +167,6 @@ final class OutboxTests: XCTestCase {
 
     let restored = PlaceStore(url: url)
     XCTAssertEqual(restored.place(heard.ref), stale)
-    let wrongAccount = PlaceStore(url: nil)
-    outbox(dir).restorePlaces(for: "b", into: wrongAccount)
-    XCTAssertNil(wrongAccount.place(heard.ref))
-
     let next = outbox(dir)
     // An older open span can be recovered again before the launch restores places.
     next.restorePlaces(for: "a", into: restored) {
@@ -189,6 +185,55 @@ final class OutboxTests: XCTestCase {
     let rewind = Resume.plan(local: restored.place(heard.ref), row: own, deviceId: deviceId, ackVersion: 25, timeline: book1800)
     XCTAssertTrue(rewind.tookRow)
     XCTAssertEqual(rewind.position, 300)
+  }
+
+  // fe#459: a file left by another account (its removal failed) neither lends its places nor stops
+  // this account's queue from giving back its own, and is written over.
+  func testAnotherAccountsRecordsCountAsNone() throws {
+    let dir = try tempDir(self)
+    let first = outbox(dir)
+    first.restorePlaces(for: "a", into: PlaceStore(url: nil))
+    first.append([listen("theirs", path: "Their book")])
+    let theirs = try Data(contentsOf: dir.appendingPathComponent("sent-places.json"))
+    first.discardAll()
+    let heard = cut("heard", from: 625.48, to: 640.73, at: "2026-10-25T07:33:30Z")
+    outbox(dir).append([heard])
+    try theirs.write(to: dir.appendingPathComponent("sent-places.json"))
+
+    let places = PlaceStore(url: nil)
+    outbox(dir).restorePlaces(for: "b", into: places)
+    XCTAssertEqual(places.place(heard.ref)?.position, 640.73)
+    XCTAssertNil(places.place(listen("theirs", path: "Their book").ref))
+    XCTAssertEqual(try sentBooks(in: dir), [heard.ref.key])
+  }
+
+  // fe#459: the outbox could be neither read nor moved at launch, and reads again as the open span
+  // is recovered. Its events join before the span's, and their own order still stands (the clock
+  // went back between the two cuts).
+  func testAQueueJoiningAsTheSpanIsRecoveredKeepsItsOrder() throws {
+    let dir = try tempDir(self)
+    let first = outbox(dir)
+    first.append([listen("set aside", path: "Another book")])
+    try FileManager.default.moveItem(at: dir.appendingPathComponent("outbox.json"),
+                                     to: dir.appendingPathComponent("outbox-unread-1.json"))
+    let heard = cut("heard", from: 600, to: 640, at: "2026-10-25T07:40:00Z")
+    let rewind = cut("rewind", from: 300, to: 300, at: "2026-10-25T07:35:00Z", start: .movedBack)
+    first.append([heard, rewind])
+    let main = dir.appendingPathComponent("outbox.json")
+    try JSONEncoder().encode([heard, rewind]).write(to: main)
+    try lock(main)
+    let reopen = try sealed(dir)
+    let next = outbox(dir)
+    XCTAssertEqual(next.unsentCount, 1)
+    reopen()
+    try unlock(main)
+    let places = PlaceStore(url: nil)
+    next.restorePlaces(for: "a", into: places) {
+      next.append([listen("span", path: "A third book")])
+      return nil
+    }
+    XCTAssertEqual(next.unsentCount, 4)
+    XCTAssertEqual(places.place(heard.ref)?.position, 300)
   }
 
   func testRecoveryUsesOutboxOrderAcrossAClockChangeAndIgnoresAnEmptyResume() throws {
@@ -367,6 +412,32 @@ final class OutboxTests: XCTestCase {
     }
   }
 
+  // fe#459: the speed changed, playing or paused, stands through a kill right behind it, whichever
+  // way the cut's own time was rounded to the millisecond (`WatchAudioEngine.setRate`).
+  func testASpeedChangeStandsThroughAKillRightBehindIt() throws {
+    for playing in [true, false] {
+      for fraction in [0.0, 0.0002, 0.0005, 0.0008] {
+        let dir = try tempDir(self)
+        let store = MemorySpanStore()
+        let first = launch(dir, store)
+        recover(first)
+        first.spans.open(book, at: at(0), speed: 1)
+        play(first, to: 5)
+        clock.advance(2 + fraction)
+        if playing {
+          first.spans.cut(book, at: at(7), playing: true, speed: 2)
+        } else {
+          first.spans.close(at: at(7))
+        }
+        first.places.set(folder, LocalPlace(at(7), at: clock.now, speed: 2))
+        let next = launch(dir, store)
+        recover(next)
+        XCTAssertEqual(next.places.place(folder)?.position, 7, "playing \(playing), +\(fraction)")
+        XCTAssertEqual(next.places.place(folder)?.speed, 2, "playing \(playing), +\(fraction)")
+      }
+    }
+  }
+
   // A finished server row taken at play forgets the old place (a marker) and the book starts
   // again; a kill before the restart's first cut resumes where the restart was heard.
   func testARestartAfterAFinishedRowKeepsItsPlaceThroughAKillBeforeItsFirstCut() throws {
@@ -491,7 +562,8 @@ final class OutboxTests: XCTestCase {
                           version: 6, deviceId: deviceId, updatedAt: cut.endedAt,
                           lastSpan: LastSpan(endedAt: cut.endedAt, toPos: 15))
     let timeline = Timeline(book: makeBook(duration: 3600))
-    let plan = Resume.plan(local: place, row: row, deviceId: deviceId, ackVersion: 6, timeline: timeline, waiting: true)
+    let plan = Resume.plan(local: place, row: row, deviceId: deviceId, ackVersion: 6, timeline: timeline,
+                           waiting: next.outbox.events)
     XCTAssertEqual(plan.position, 75)
     XCTAssertFalse(plan.tookRow)
   }
@@ -1444,17 +1516,6 @@ final class OutboxTests: XCTestCase {
     XCTAssertGreaterThan(told, 0, "the watch's state and Sync status hear of it")
     XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: dir.path).contains(aside))
     XCTAssertEqual(outbox(dir).events.map(\.id), ["kept"])
-  }
-
-  /// A folder nothing can be moved in or out of, until the returned closure lets it be again
-  /// (skipped where permissions don't hold, as for root).
-  private func sealed(_ dir: URL) throws -> () -> Void {
-    let fm = FileManager.default
-    try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
-    let open = { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
-    addTeardownBlock { _ = open() }
-    try XCTSkipIf(fm.isWritableFile(atPath: dir.path), "permissions are not enforced here")
-    return { _ = open() }
   }
 
   // A damaged outbox that can't be moved aside either stays in the way: the next save must not

@@ -25,7 +25,7 @@ class AudioSiloApp : Application(), Configuration.Provider {
   // Posted, never immediate: a request made on the main thread must not overtake one a worker
   // thread made just before it (a sign-out's cancel ahead of the backstop it supersedes).
   private val workScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-  private val requests = WorkRequests(workScope) { noBackupFilesDir.usableSpace > 0 }
+  private val requests = WorkRequests(workScope, WorkManager::isInitialized) { noBackupFilesDir.usableSpace > 0 }
 
   override val workManagerConfiguration: Configuration by lazy {
     Configuration.Builder()
@@ -37,7 +37,7 @@ class AudioSiloApp : Application(), Configuration.Provider {
   private fun workStorageFailed(e: Throwable) {
     if (!e.isWorkStorageFailure()) throw e
     Log.w("WorkManager", "Watch storage unavailable for background work", e)
-    workScope.launch { AppModel.get(this@AudioSiloApp).retrySyncAfterStorageFailure() }
+    workScope.launch { AppModel.get(this@AudioSiloApp).askSyncAgain() }
   }
 
   override fun onCreate() {
@@ -52,10 +52,12 @@ class AudioSiloApp : Application(), Configuration.Provider {
       name: String,
       cancel: Boolean = false,
       dropPrefix: String? = null,
+      newest: Boolean = false,
+      failed: () -> Unit = {},
       request: (WorkManager) -> Operation,
     ) {
       val app = context.applicationContext as AudioSiloApp
-      app.requests.submit(name, cancel, dropPrefix) { request(WorkManager.getInstance(app)).result.await() }
+      app.requests.submit(name, cancel, dropPrefix, newest, failed) { request(WorkManager.getInstance(app)).result.await() }
     }
   }
 }

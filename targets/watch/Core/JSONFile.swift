@@ -69,12 +69,11 @@ struct JSONFile<T: Codable> {
   }
 
   /// Store `value` (nil removes the file). Readable after the first unlock, so a background
-  /// wake on a locked watch can still write. False when it could not be stored.
+  /// wake on a locked watch can still write. False when it could not be stored, or removed.
   @discardableResult
   func write(_ value: T?) -> Bool {
     guard let value else {
-      try? FileManager.default.removeItem(at: url)
-      return true
+      return remove()
     }
     do {
       try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -84,6 +83,20 @@ struct JSONFile<T: Codable> {
     } catch {
       // A full disk: the memory copy goes on; the next write tries again.
       return false
+    }
+  }
+
+  /// A file that can't be removed is emptied in place: it says no more than none would (`.corrupt`).
+  private func remove() -> Bool {
+    do {
+      try FileManager.default.removeItem(at: url)
+      return true
+    } catch let e as CocoaError where e.meansNoFile {
+      return true
+    } catch {
+      guard let handle = try? FileHandle(forWritingTo: url) else { return false }
+      defer { try? handle.close() }
+      return (try? handle.truncate(atOffset: 0)) != nil
     }
   }
 }

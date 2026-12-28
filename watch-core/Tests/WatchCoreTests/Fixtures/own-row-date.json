@@ -1,0 +1,29 @@
+[
+  {
+    "name": "dated by the cut's own end",
+    "updatedAt": "2026-10-25T08:00:12.400Z",
+    "spanEndedAt": "2026-10-25T08:00:12.000Z",
+    "now": "2026-10-25T08:01:00.000Z",
+    "expect": "2026-10-25T08:00:12.000Z"
+  },
+  {
+    "name": "a server ahead of the watch, its skew not measured yet: now, not the future",
+    "updatedAt": "2026-10-25T08:05:00.000Z",
+    "now": "2026-10-25T08:01:00.000Z",
+    "expect": "2026-10-25T08:01:00.000Z"
+  },
+  {
+    "name": "the same server once its skew is known",
+    "updatedAt": "2026-10-25T08:05:00.000Z",
+    "clockSkewMs": 300000,
+    "now": "2026-10-25T08:01:00.000Z",
+    "expect": "2026-10-25T08:00:00.000Z"
+  },
+  {
+    "name": "a cut from before the clock was set back: now",
+    "updatedAt": "2026-10-25T08:00:12.400Z",
+    "spanEndedAt": "2026-10-25T08:00:12.000Z",
+    "now": "2026-10-25T07:10:00.000Z",
+    "expect": "2026-10-25T07:10:00.000Z"
+  }
+]

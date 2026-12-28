@@ -41,48 +41,96 @@ internal fun storageAwareExecutor(delegate: Executor, failed: (Throwable) -> Uni
   }
 
 /**
- * Submit work in order. A cancellation drops the work it superseded before it reached SQLite.
- * The main dispatcher owns the queue. Awaiting an Operation or a retry leaves playback running.
+ * Submit work in order. A cancellation drops the work it superseded before it reached SQLite, and
+ * goes ahead of the enqueues that wait, also on a full volume once WorkManager runs (`isOpen`): it
+ * needs little or no room, but a full volume must not be where WorkManager opens. A request that
+ * fails on the storage is tried again in `RETRY_MS`, and holds back only its own
+ * kind (`group`, fe#459): a book enqueued for the next account must not land before the last one's
+ * books were cancelled. The main dispatcher owns the queue. Awaiting an Operation or a retry leaves
+ * playback running.
  */
 internal class WorkRequests(
   private val scope: CoroutineScope,
+  private val isOpen: () -> Boolean = { true },
   private val hasSpace: () -> Boolean,
 ) {
-  private class Request(val name: String, val send: suspend () -> Unit)
+  private class Request(val name: String, val cancel: Boolean, val failed: () -> Unit, val send: suspend () -> Unit) {
+    /** Every book's work together (`book:<name>`, and `book`, their tag), else the one work. */
+    val group = name.substringBefore(':')
+  }
+
   private val pending = ArrayDeque<Request>()
   private var draining = false
 
-  fun submit(name: String, cancel: Boolean = false, dropPrefix: String? = null, request: suspend () -> Unit) {
+  /** The groups whose last cancellation, or whose last enqueue, failed: each until its retry is due. */
+  private val heldCancels = HashSet<String>()
+  private val heldEnqueues = HashSet<String>()
+
+  /**
+   * `newest`: takes the place of an earlier enqueue of `name` still waiting (one that asks no less).
+   * `failed`: told when WorkManager refused the request for good (not a storage failure, which is
+   * tried again): nothing was scheduled, or cancelled.
+   */
+  fun submit(
+    name: String,
+    cancel: Boolean = false,
+    dropPrefix: String? = null,
+    newest: Boolean = false,
+    failed: () -> Unit = {},
+    request: suspend () -> Unit,
+  ) {
+    val cancels = cancel || dropPrefix != null
     scope.launch {
-      if (cancel || dropPrefix != null) {
+      if (cancels) {
         pending.removeAll { it.name == name || (dropPrefix != null && it.name.startsWith(dropPrefix)) }
+      } else if (newest) {
+        pending.removeAll { it.name == name && !it.cancel }
       }
-      pending.addLast(Request(name, request))
-      if (draining) return@launch
-      draining = true
-      try {
-        while (pending.isNotEmpty()) {
-          val next = pending.first()
-          if (tryRequest(next)) {
-            if (pending.firstOrNull() === next) pending.removeFirst()
-          } else {
-            delay(RETRY_MS)
-          }
-        }
-      } finally {
-        draining = false
+      pending.addLast(Request(name, cancels, failed, request))
+      drain()
+    }
+  }
+
+  /** The first request nothing holds back: a cancellation, else an enqueue with none of its group waiting. */
+  private fun next(): Request? =
+    pending.firstOrNull { it.cancel && it.group !in heldCancels }
+      ?: pending.firstOrNull { r ->
+        !r.cancel && r.group !in heldEnqueues && pending.none { it.cancel && it.group == r.group }
       }
+
+  private suspend fun drain() {
+    if (draining) return
+    draining = true
+    try {
+      while (true) {
+        val request = next() ?: return
+        // Gone meanwhile when a later one superseded it.
+        if (tryRequest(request)) pending.remove(request) else retryLater(request)
+      }
+    } finally {
+      draining = false
+    }
+  }
+
+  private fun retryLater(request: Request) {
+    val held = if (request.cancel) heldCancels else heldEnqueues
+    held += request.group
+    scope.launch {
+      delay(RETRY_MS)
+      held -= request.group
+      drain()
     }
   }
 
   private suspend fun tryRequest(request: Request): Boolean {
-    if (!hasSpace()) return false
+    if (!hasSpace() && !(request.cancel && isOpen())) return false
     try {
       request.send()
     } catch (e: Exception) {
       currentCoroutineContext().ensureActive()
       if (e.isWorkStorageFailure()) return false
       Log.w("WorkManager", "Background work request failed", e)
+      request.failed()
     }
     return true
   }

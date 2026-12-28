@@ -547,6 +547,34 @@ class DurableRateTest {
     assertEquals(emptyList<ListeningEvent>(), l.outbox.events)
   }
 
+  // fe#459: the speed changed, playing or paused, stands through a kill right behind it, whatever
+  // part of a millisecond the clock was at (`PlayerEngine.setRate`).
+  @Test
+  fun aSpeedChangeStandsThroughAKillRightBehindIt() {
+    for (playing in listOf(true, false)) for (sent in listOf(true, false)) for (fraction in listOf(0.0, 0.0002, 0.0008)) {
+      dir.listFiles()!!.forEach { it.deleteRecursively() }
+      val first = Launch(sent)
+      first.recover()
+      first.spans.open(book, at(0.0), 1.0)
+      clock.advance(5.0)
+      first.tick(5.0, keepDue = true, cutDue = true)
+      clock.advance(2.0 + fraction)
+      val heardAt = clock.now
+      if (playing) {
+        first.spans.cut(book, at(7.0), true, 2.0, heardAt = heardAt)
+      } else {
+        first.spans.close(at(7.0), heardAt)
+        first.places.set(ref, LocalPlace.of(at(7.0), heardAt, 1.0))
+      }
+      first.places.set(ref, first.places.place(ref)!!.copy(speed = 2.0))
+      val next = Launch(sent)
+      next.recover()
+      val case = "playing $playing, sent $sent, +$fraction"
+      assertEquals(case, 7.0, next.places.place(ref)!!.position, 0.0)
+      assertEquals(case, 2.0, next.places.place(ref)!!.speed!!, 0.0)
+    }
+  }
+
   @Test
   fun aKillBetweenSavesResumesWhereTheOpenSpanWasKept() {
     val first = Launch()
@@ -1057,7 +1085,7 @@ class DurableRateTest {
       ProgressRow(ref.libraryId, ref.path, 15.0, 3600.0, false, version = 6, deviceId = DEVICE_ID,
         updatedAt = cut.endedAt, lastSpan = LastSpan(cut.endedAt, 15.0))
     val timeline = Timeline.of(makeBook(duration = 3600.0))
-    val plan = Resume.plan(place, row, DEVICE_ID, 6, timeline, waiting = true)
+    val plan = Resume.plan(place, row, DEVICE_ID, 6, timeline, waiting = next.outbox.events)
     assertEquals(75.0, plan.position, 0.0)
     assertFalse(plan.tookRow)
   }

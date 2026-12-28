@@ -21,6 +21,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -115,7 +116,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
      * how many replacements in a row this one is.
      */
     fun expedite(context: Context, ask: String, how: ExpediteGate.Enqueue, replaced: Int) {
-      AudioSiloApp.submitWork(context, SyncSchedule.UNIQUE_WORK) { wm ->
+      submit(context, SyncSchedule.UNIQUE_WORK) { wm ->
         // Enqueue can commit before scheduling fails. A retry must append a new work ID.
         val request =
           OneTimeWorkRequestBuilder<SyncWorker>()
@@ -139,7 +140,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         cancel(context, SyncSchedule.PERIODIC_WORK)
         return
       }
-      AudioSiloApp.submitWork(context, SyncSchedule.PERIODIC_WORK) { wm ->
+      submit(context, SyncSchedule.PERIODIC_WORK) { wm ->
         val request =
           PeriodicWorkRequestBuilder<SyncWorker>(SyncSchedule.PERIODIC_MINUTES, TimeUnit.MINUTES).setConstraints(connected).build()
         wm.enqueueUniquePeriodicWork(SyncSchedule.PERIODIC_WORK, ExistingPeriodicWorkPolicy.KEEP, request)
@@ -152,7 +153,10 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
       cancel(context, SyncSchedule.PERIODIC_WORK)
     }
 
-    private fun cancel(context: Context, name: String) =
-      AudioSiloApp.submitWork(context, name, cancel = true) { it.cancelUniqueWork(name) }
+    private fun cancel(context: Context, name: String) = submit(context, name, cancel = true) { it.cancelUniqueWork(name) }
+
+    /** One of each waits at most (a full disk holds them, and every new ask covers the last). */
+    private fun submit(context: Context, name: String, cancel: Boolean = false, request: (WorkManager) -> Operation) =
+      AudioSiloApp.submitWork(context, name, cancel, newest = true, failed = { AppModel.get(context).askSyncAgain() }, request = request)
   }
 }

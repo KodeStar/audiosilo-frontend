@@ -41,6 +41,7 @@ import java.time.Instant
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.joinAll
@@ -120,6 +121,65 @@ class TokenStoreTest {
     assertEquals("new token", store.token())
   }
 
+  // fe#459: an address refresh keeps the account off the main thread, so a sign-out or another
+  // sign-in can come first. The account file is theirs then.
+  @Test
+  fun aChangedAccountIsKeptOnlyOverItsOwnSignIn() {
+    val account = Account("server", "Home", 1, "reader", "https://home.invalid", signedInAt = Instant.EPOCH)
+    val accountFile = JsonFile(File(dir, "account.json"), Account.serializer())
+    val session = File(dir, "session.bin")
+    val store = TokenStore(session, PlainCipher())
+    assertTrue(store.startSession(account, accountFile, "token"))
+    val moved = account.copy(serverUrl = "https://moved.invalid")
+    assertTrue(store.keepAccount(moved, accountFile))
+    assertEquals(moved, accountFile.read())
+    val again = account.copy(signedInAt = Instant.EPOCH.plusSeconds(1))
+    assertTrue(store.startSession(again, accountFile, "new token"))
+    assertFalse("signed in again since", store.keepAccount(moved, accountFile))
+    assertEquals(again, accountFile.read())
+    assertTrue(store.beginSignOut())
+    assertFalse("a sign-out under way", store.keepAccount(again.copy(serverName = "New"), accountFile))
+    assertTrue(accountFile.write(null) && store.setToken(null))
+    assertFalse("signed out", store.keepAccount(again, accountFile))
+    assertNull(accountFile.read())
+  }
+
+  // A session file that can't be emptied leaves the account file the only word on who is signed in:
+  // its removal waits for an address refresh between its look at that file and its write.
+  @Test
+  fun theAccountIsRemovedOnlyOnceNothingKeepsIt() {
+    val account = Account("server", "Home", 1, "reader", "https://home.invalid", signedInAt = Instant.EPOCH)
+    val accountFile = JsonFile(File(dir, "account.json"), Account.serializer())
+    val store = TokenStore(File(dir, "session.bin"), PlainCipher())
+    assertTrue(store.startSession(account, accountFile, "token"))
+    var removed = false
+    val remover = store.holding {
+      thread { removed = store.dropAccount(accountFile) }.also {
+        it.join(200)
+        assertEquals(account, accountFile.read())
+      }
+    }
+    remover.join(5_000)
+    assertTrue(removed)
+    assertFalse(store.keepAccount(account, accountFile))
+    assertNull(accountFile.read())
+  }
+
+  // The main thread asks for the token at every play and send, also while an address refresh keeps
+  // the account (a synced write under the store's lock).
+  @Test
+  fun anOpenedTokenIsAnsweredWhileTheStoreIsHeld() {
+    val store = TokenStore(File(dir, "session.bin"), PlainCipher())
+    assertTrue(store.setToken("token"))
+    var answered: String? = null
+    store.holding {
+      val asker = thread { answered = store.token() }
+      asker.join(5_000)
+      assertFalse("the token waited for the store", asker.isAlive)
+    }
+    assertEquals("token", answered)
+  }
+
   @Test
   fun signingOutSurvivesARelaunchWhenTheAccountAndTokenCannotBeUnlinked() {
     fun undeletable(name: String) = object : File(dir, name) {
@@ -137,6 +197,44 @@ class TokenStoreTest {
     assertTrue("continue removing the old listening, even though the old metadata survived", relaunched.signOutPending)
     assertNull(relaunched.token())
     assertFalse("a missing token can still be repaired by its owner", TokenStore(File(dir, "missing"), cipher).signOutPending)
+  }
+
+  // fe#459: the sync fails after the file was emptied. The token is gone, so the sign-out stands:
+  // reported as failed, the watch would say it is still signed in, with nothing to sign in by.
+  @Test
+  fun anEmptiedSessionIsSignedOutEvenWhenItsSyncFails() {
+    val session = File(dir, "session.bin")
+    val cipher = PlainCipher()
+    assertTrue(TokenStore(session, cipher).setToken("old token"))
+    val store = TokenStore(session, cipher) { throw java.io.SyncFailedException("sync failed") }
+    assertTrue(store.beginSignOut())
+    assertNull(store.token())
+    assertTrue(TokenStore(session, cipher).signOutPending)
+    // One that can't even be opened for writing keeps its token, and says so.
+    val held = File(dir, "held.bin")
+    val kept = TokenStore(held, cipher)
+    assertTrue(kept.setToken("token"))
+    held.setWritable(false)
+    assumeFalse(held.canWrite())
+    assertFalse(kept.beginSignOut())
+    assertEquals("token", kept.token())
+  }
+
+  // fe#459: a signed-out launch writes nothing unless a sign-out was cut short.
+  @Test
+  fun onlyListeningLeftBehindIsForgottenAtASignedOutLaunch() {
+    val files = Files(File(dir, "files").apply { mkdirs() }, File(dir, "nb").apply { mkdirs() })
+    fun outbox() = Outbox(files.root, AckStore(null), "watch", sentPlacesFile = files.sentPlaces)
+    fun left() = outbox().let { listeningLeft(listOf(files.acks, files.places) + files.spanFiles + it.files, it) }
+    assertFalse(left())
+    for (f in listOf(files.acks, files.places, files.openSpan, files.openSpanMove, files.syncState, files.sentPlaces,
+                     File(files.root, "outbox.json"), File(files.root, "outbox-unread-1.json"))) {
+      f.writeText("not json")
+      assertTrue(f.name, left())
+      files.root.listFiles()!!.forEach { it.delete() }
+      f.delete()
+      assertFalse(f.name, left())
+    }
   }
 
   @Test
@@ -1590,6 +1688,33 @@ class DownloadedPlaceTest {
       assertNull(index.record(ref))
       assertFalse(files.folder(copy).exists())
       assertFalse(files.item(ref).exists())
+    } finally {
+      root.deleteRecursively()
+    }
+  }
+
+  // A launch that finishes a sign-out deletes the books off the main thread. An index that can't be
+  // removed (a folder in its place, for any user) keeps `dropOrphans` from them, but not this: left
+  // there, gigabytes would hold the room the sign-out waits for. A book queued since keeps its own.
+  @Test
+  fun leavingTheAccountTakesEveryBookFolderEvenWhenTheIndexStays() {
+    val root = NioFiles.createTempDirectory("wear-leaving").toFile()
+    try {
+      val files = Files(File(root, "files"), File(root, "no_backup"))
+      File(files.downloadsIndex, "kept").apply { parentFile!!.mkdirs() }.writeText("x")
+      val left = File(files.books, "folder-left").apply { mkdirs() }
+      File(left, "000.m4a").writeText("x")
+      val index = DownloadIndex(files.downloadsIndex)
+      var folders = emptyList<File>()
+      removeDownloads(index, files.books) { folders = it }
+      assertFalse("the index is still there", index.saved)
+      index.dropOrphans(files.books)
+      assertTrue(left.exists())
+      val ref = BookRef(1, "Author/Book")
+      index.enqueue(ref, "Book", null, Instant.EPOCH)
+      val queued = files.folder(index.record(ref)!!).apply { mkdirs() }
+      folders.forEach { it.deleteRecursively() }
+      assertEquals(listOf(queued), files.books.listFiles()!!.toList())
     } finally {
       root.deleteRecursively()
     }

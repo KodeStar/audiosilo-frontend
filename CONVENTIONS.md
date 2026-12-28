@@ -4841,8 +4841,14 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   `keepServerPlace`), so an in-progress book never opens at 0 offline. The server's finished row
   beats a newer place here under the phone's `serverFinishWins` (the finish is newer, or at a
   version not seen here, and none of this watch's events wait). An unfinished row from this watch
-  is taken when its position differs, its version is at least the acknowledged version, and it is
-  newer than the local place. Newer is read from the row's `last_span` when the server sends one
+  is taken when its position differs by more than `REMAP_SLACK` (a server's remap can move it a
+  hair, and the place here knows its file), its version is at least the acknowledged version, and
+  it is newer than the local place. It is never newer than a place that follows the cut it holds by
+  the watch's own order (fe#459, `followsCut`): the place is where the book's last heard event
+  still waiting ended (by position: a clock set back dates neither), and that event was made on the
+  row's version or later, or the row's own cut still waits (its answer was lost). An event from
+  before the row proves nothing (a queue a full disk stopped writing holds old ones), nor does a
+  place anywhere else (its later writes can have failed). Else newer is read from the row's `last_span` when the server sends one
   (fe#421): the cut's own `ended_at`, on the watch's clock, more than a millisecond after the local
   place (`Resume.SAME_MOMENT`), so a seek made just before a reload, or a skip back made offline
   before a background upload landed, is not undone by the cut before it, which the server dates on
@@ -4851,15 +4857,21 @@ downloads and talks to the server directly; the phone only hands it a pairing to
   0.01 s) was moved onto the server's file order and carries no file, so it never replaces a place
   kept here (with none kept, it is the place to start from, as any row is). A server without
   `last_span` keeps the old rule: the update time, corrected for server clock skew, is later than
-  the local place. Taken, the row becomes the watch's place (`LocalPlace.fromRow`, dated by the
-  span's end when it has one), so a play that saves none still leaves it. The shared vectors are
-  `watch-core/Tests/WatchCoreTests/Fixtures/resume-own-row.json`. The outbox keeps
+  the local place. Taken, the row becomes the watch's place (`LocalPlace.taken`: dated by the
+  span's end when it has one, and never after now, or a server ahead of a watch that has measured no
+  skew yet would leave a place that beats what is heard next), so a play that saves none still
+  leaves it. The shared vectors are `resume-own-row.json` and `own-row-date.json` in
+  `watch-core/Tests/WatchCoreTests/Fixtures/`. The outbox keeps
   each book's last heard cut in `sent-places.json`, written atomically as it queues spans, before
   either uploader sends them (the ids, `after` and retirement: the Wear OS section, fe#460). Removing a download, finishing a book or taking a finished row drops
   its cut. While older listening still waits, a marker keeps it from restoring that cut. Signing
-  out removes the file.
+  out removes the file, once and not book by book; one that can't be removed is emptied in place
+  (`JSONFile.write(nil)`), and one still naming another account counts as none and is written over
+  (fe#459).
   On relaunch the outbox recovers the signed-in account's cuts and the last heard cut per book in
-  queue order. A newer local place still wins. Another device's place is
+  queue order. A newer local place still wins, and one of the same moment does too
+  (`LocalPlace.newer`, `SAME_MOMENT`: a cut's time is rounded to the millisecond, and a kill right
+  after a speed change gave the old speed back, fe#459). Another device's place is
   offered (Jump / Stay) under `offerOf` and the throttles, only from a live answer, also for a
   loaded book when the app comes to the foreground with it not playing and when it plays again
   after a minute's pause; an offer
@@ -5399,7 +5411,12 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   removal first: the event is kept before the span file changes) and the place. In parallel,
   a separate durable writer keeps the latest cut or marker in `noBackupFilesDir/sent-places.json`,
   so a failed write in either directory leaves the other able to keep the place. A POST waits
-  for each writer's first attempt and can still send when both directories are full. **The place rule**:
+  for each writer's first attempt and can still send when both directories are full; once both
+  have landed, the next chunk waits only if something was recorded since (`Outbox.protect`,
+  fe#459). `Outbox.onChange` is never told with the outbox's lock held (its listener takes one of
+  its own). Off the main thread too are a play's wait for a finished row's marker
+  (`forgetPlaceOffMain`, on the disk before the row is acknowledged) and a change to `account.json`
+  (`AppModel.keep`), written only over its own sign-in (`TokenStore.keepAccount`). **The place rule**:
   `places.json` is synced on a pause, seek, stop, rate change, the end, a call's hold, a span
   closed by a cut, going to the background, removing the book and sign-out; on the plain 5 s
   tick it changes in memory only (`PlaceStore.set(save = false)`), because the open span synced
@@ -5464,9 +5481,13 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   removal of both span files, the outbox and its set-aside files, the sync state, the sent-places
   fallback, the saved places and the acks. An answer that lands after the discard writes nothing
   (`Outbox.apply`'s generation).
-  An emptied `session.bin` records an interrupted sign-out before cleanup begins. The writer
-  retries failed removals, and a launch that finds the marker resumes cleanup. A replacement
-  account waits for cleanup before it can sign in.
+  An emptied `session.bin` records an interrupted sign-out before cleanup begins; once it is empty
+  the sign-out stands, whether or not its sync answered (fe#459). The writer
+  retries failed removals, and a launch that finds the marker resumes cleanup, the book folders off
+  the main thread and even while the index can't be removed (`removeDownloads`). A signed-out
+  launch forgets listening only where a file of it is left (`listeningLeft`). A replacement
+  account waits for cleanup before it can sign in. An event that lands as the sign-out's wait ends
+  is sent and waited for too (`AccountRules.awaitSignOut`).
 - **Downloads (decision 8)**: one WorkManager `BookWorker` per book (unique `book:<safe name>`,
   KEEP; `CONNECTED`; exponential backoff from 1 min) runs `BookDownload`: item + chapters (kept
   in `items/`), `POST .../renditions`, polls at `retry_after_seconds` (15 s at least) for up to
@@ -5604,7 +5625,13 @@ certificate), versionCode from `:app`'s defaultConfig (EAS takes a fresh one per
   fe#414); the backstop's own failure leaves the gate alone. A worker run (`AppModel.syncInBackground`) picks its own address with the probe (home
   allowed), flushes up to `WORKER_ROUNDS` while spans close, and retries with backoff only on
   no answer (`SyncSchedule.outcome`). WorkManager opens its database on demand. A full volume
-  or a storage error during enqueue or cancellation defers the request for another try in 30 s.
+  or a storage error during enqueue or cancellation defers the request for another try in 30 s
+  (`WorkRequests`, fe#459). It holds back only its own kind (all of a book's work, `sync`,
+  `sync-periodic`), a cancellation goes ahead of the enqueues waiting and on a full volume too once
+  WorkManager runs, and one sync request of each kind waits at most. One WorkManager refuses for
+  another reason is not tried again; the model then takes neither the ask nor the backstop as
+  scheduled and asks again (`AppModel.askSyncAgain`), as `REPLACE` still where the ask let go was to
+  replace a failed chain (`ExpediteGate.unscheduled`).
   The configured task executor and initialization handler also catch storage failures during
   job cleanup and launch reconciliation. Sign out stops playback and tries to send the
   final span on the same tap. If listening still waits, the screen shows the count and offers

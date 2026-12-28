@@ -303,7 +303,8 @@ final class ResumeTests: XCTestCase {
     let local = LocalPlace(position: 300, file: "a.mp3", filePos: 300, at: at)
     var r = row(position: 1800, finished: true, version: 6, device: "watch")
     r.finishedAt = "2026-10-25T08:30:00Z"
-    let p = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, timeline: book1800, waiting: true)
+    let p = Resume.plan(local: local, row: r, deviceId: "watch", ackVersion: 5, timeline: book1800,
+                        waiting: [listen("mine")])
     XCTAssertEqual(p, ResumePlan(position: 300, file: "a.mp3", filePos: 300, start: .resume, unfinish: false, tookRow: false))
   }
 
@@ -338,19 +339,20 @@ final class ResumeTests: XCTestCase {
       let local: Place?
       let row: ProgressRow
       let ackVersion: Int?
+      let waiting: [ListeningEvent]?
       let clockSkewMs: Double?
       let expect: Expect
     }
     let url = try XCTUnwrap(Bundle.module.url(forResource: "resume-own-row", withExtension: "json"))
     // The row as the server sends it: Wire.decoder turns its snake_case keys into the model's.
     let vectors = try Wire.decoder.decode([Vector].self, from: Data(contentsOf: url))
-    XCTAssertEqual(vectors.count, 15)
+    XCTAssertEqual(vectors.count, 24)
     for v in vectors {
       let local = try v.local.map { p in
         LocalPlace(position: p.position, file: p.file, filePos: p.filePos, at: try XCTUnwrap(ISOTime.parse(p.at), v.name))
       }
       let plan = Resume.plan(local: local, row: v.row, deviceId: "watch", ackVersion: v.ackVersion, timeline: book1800,
-                             clockSkewMs: v.clockSkewMs ?? 0)
+                             waiting: v.waiting ?? [], clockSkewMs: v.clockSkewMs ?? 0)
       let e = v.expect
       XCTAssertEqual(plan, ResumePlan(position: e.position, file: e.file, filePos: e.filePos, start: e.start,
                                       unfinish: e.unfinish, tookRow: e.tookRow), v.name)
@@ -364,6 +366,31 @@ final class ResumeTests: XCTestCase {
     r.lastSpan = LastSpan(endedAt: "2026-10-25T08:00:12.000Z", toPos: 640.73)
     let sent = try XCTUnwrap(LocalPlace.fromRow(r, clockSkewMs: 15_000))
     XCTAssertEqual(sent, LocalPlace(position: 640.73, at: ISOTime.parse("2026-10-25T08:00:12.000Z")!, speed: 1))
+  }
+
+  // Shared with wear-core's PlayerRulesTest: a taken own row is never dated after now, so what is
+  // heard next is the newer.
+  func testATakenOwnRowIsNeverDatedInTheFuture() throws {
+    struct Vector: Decodable {
+      let name: String
+      let updatedAt: String
+      let spanEndedAt: String?
+      let clockSkewMs: Double?
+      let now: String
+      let expect: String
+    }
+    let url = try XCTUnwrap(Bundle.module.url(forResource: "own-row-date", withExtension: "json"))
+    let vectors = try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url))
+    XCTAssertEqual(vectors.count, 4)
+    for v in vectors {
+      var r = row(position: 640.73, version: 29, device: "watch", updatedAt: v.updatedAt)
+      r.lastSpan = v.spanEndedAt.map { LastSpan(endedAt: $0, toPos: 640.73) }
+      let now = try XCTUnwrap(ISOTime.parse(v.now), v.name)
+      let place = try XCTUnwrap(LocalPlace.taken(r, clockSkewMs: v.clockSkewMs ?? 0, now: now), v.name)
+      XCTAssertEqual(place.at, ISOTime.parse(v.expect), v.name)
+      let next = LocalPlace(position: 645.73, at: now.addingTimeInterval(5))
+      XCTAssertEqual(LocalPlace.newer(place, next), next, v.name)
+    }
   }
 
   func testTheSpeedFollowsThePlaceTaken() {
