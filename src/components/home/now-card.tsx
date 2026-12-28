@@ -42,7 +42,7 @@ import { linesFor, useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { bookSeriesNumber } from '@/lib/series-position';
 import { useOutOfReach } from '@/lib/server-away';
-import { useDelayed } from '@/lib/use-delayed';
+import { FIGURES_WAIT_MS, useDelayed } from '@/lib/use-delayed';
 import { useWidth } from '@/lib/use-width';
 import { fileOf } from '@/playback/book-queue';
 import { type PlacedProgress, savedTimeline } from '@/playback/progress-sync';
@@ -66,9 +66,6 @@ import {
 /** The live position is read in steps this long, so the card redraws every few
  * seconds rather than on every engine tick (its figures are minutes). */
 const LIVE_STEP_S = 10;
-
-/** How long the card's figures wait for the book's chapters. */
-const FIGURES_WAIT_MS = 2_000;
 
 /**
  * Home's hero (STYLEGUIDE section 8, "Now card"): the book the listener is on, on a card

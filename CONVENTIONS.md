@@ -2480,7 +2480,7 @@ download that ends before its book does (`isPartChapters`) count only while the 
 be reached (`useOutOfReach`), as on the book's page and in the queue played then: online they said
 94% of a book 75% heard until the server's chapters came. A screen that reads the chapters
 itself (the Now card, the "Your library is ready" place) holds its figures until they are in, so no
-other percent shows first. A cover tile's and a recording row's own place (`useSavedProgress`) comes the same way. The Now
+other percent shows first, but for `FIGURES_WAIT_MS` at most, on a server slow to answer. A cover tile's and a recording row's own place (`useSavedProgress`) comes the same way. The Now
 card reads a loaded book on the player's own
 queue (its chapters and total; never its synthetic slices), so Home's percent is the
 player's after an offline run and after a server reorder. With
