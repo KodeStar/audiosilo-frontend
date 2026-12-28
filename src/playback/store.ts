@@ -894,8 +894,10 @@ let claimedStart: PlayRequest | null = null;
 
 /** A start (`playBook`) whose load is on its way, from its play attempt until it plays (`play`:
  * whether it will). The engine still holds the book that load replaces (a Cast receiver plays
- * it until the queue lands), so a press then is this start's (`pressDuringStart`, fe#546). */
-type StartOnItsWay = { request: PlayRequest; play: boolean };
+ * it until the queue lands), so a press then is this start's (`pressDuringStart`, fe#546).
+ * `car`: one its caller can call off (`wanted`), the car's, whose native side waits for the load
+ * and presses play itself as it lands. */
+type StartOnItsWay = { request: PlayRequest; play: boolean; car: boolean };
 let startOnItsWay: StartOnItsWay | null = null;
 /** The latest start that reached its play attempt (`startOnItsWay` from then), kept once it
  * ends: an earlier start of the book landing after it never plays over what it decided. */
@@ -4411,7 +4413,8 @@ function stoodWhenAsked(): PlaybackSnapshot | null {
  * followed from here like a press in the app: `loading`, the stall watchdog, and `error`
  * ("Playback stopped") with the engine paused again when it never plays. Unfollowed, its
  * `loading` was held by the error, so it could hang with nothing said, or start whenever the
- * server answered. Not while a start of the store's is on its way (it owns the next play), nor
+ * server answered. Not while a start of the store's is on its way (it owns the next play; one
+ * turned off meanwhile is turned on again), nor
  * for a faulted engine (stopped again as it plays) or a book whose place could not be looked up
  * (its engine holds nothing of it). A play of another book the service started (Android: the
  * car, a resumption) is adopted as that book's asked play (the car sync's `checkLoadedBook`),
@@ -4427,6 +4430,14 @@ function playAskedFromOutside() {
   const byItself = Date.now() - otherPlayedAt < OTHER_PLAY_TOLD_MS;
   otherPlayedAt = 0;
   if (wantsPlayback) return;
+  // A start turned off while its load is on its way, by a pause out there too
+  // (`hearOutsidePresses`): this turns it on again, as a press in the app does. Not the car's: the
+  // play its own load brings (`StartOnItsWay.car`) is no press, and would sound over the pause.
+  const start = pressableStart();
+  if (service && start?.play === false && !start.car && !byItself) {
+    quietly(pressDuringStart(service, start, undefined, true));
+    return;
+  }
   const { snapshot, nowPlaying, loadingBook } = usePlayer.getState();
   // A press on the loaded book (one whose place could not be looked up has nothing to play).
   const pressed = !byItself && !!nowPlaying && !loadingBook && !resumeLookupFailed;
@@ -5700,7 +5711,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       playedOut = null;
       restoreOutputGain(svc); // only now can the old book's fade no longer write over it
       beginPlaybackAttempt(askedAt);
-      onItsWay = { request, play: true };
+      onItsWay = { request, play: true, car: wanted !== undefined };
       startOnItsWay = onItsWay;
       attemptedStart = request;
       const newer = newerTabPlay(connectionId, askedAt);

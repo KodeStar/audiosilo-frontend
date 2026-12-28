@@ -540,6 +540,43 @@ describe('a pause outside the app on Android (fe#723)', () => {
     expect(mockSvc.play).not.toHaveBeenCalled();
   });
 
+  it('is over once Play is pressed there too, before that book has landed', async () => {
+    Platform.OS = 'android';
+    await loadP('playing');
+    let land!: () => void;
+    mockSvc.load.mockImplementationOnce(() => new Promise<void>((resolve) => (land = resolve)));
+    const q = await startQ('item');
+    q.answer();
+    await flush();
+    tellOutsidePress('pause');
+    await flush();
+    mockEngine.playAsked?.();
+    await flush();
+    expect(store().snapshot.state).toBe('loading');
+    land();
+    await q.start;
+    expect(loaded()).toBe('Q');
+    expect(mockSvc.play).toHaveBeenCalledTimes(1);
+  });
+
+  // Media3 presses play itself as the car's load lands (the play it waits on): no press.
+  it("holds a car's start that was paused while its book was looked up", async () => {
+    Platform.OS = 'android';
+    await loadP('playing');
+    let land!: () => void;
+    mockSvc.load.mockImplementationOnce(() => new Promise<void>((resolve) => (land = resolve)));
+    const start = startBookInPlace(at('Q'), {}, { wanted: () => true });
+    await store().toggle();
+    await flush();
+    expect(mockSvc.load).toHaveBeenCalledTimes(1);
+    mockEngine.playAsked?.();
+    land();
+    await start;
+    expect(loaded()).toBe('Q');
+    expect(mockSvc.play).not.toHaveBeenCalled();
+    expect(store().snapshot.state).toBe('paused');
+  });
+
   it('of a playing book is left to its engine, which reports it', async () => {
     Platform.OS = 'android';
     await loadP('playing');
