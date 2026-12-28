@@ -1736,7 +1736,9 @@ reader follows the narration in the book with it.
   CFI's `/6/N` step against the sections' own CFIs, else `view.resolveCFI`); a span in no section
   is `unresolved`. A 50 ms tick reads `PositionClock` (1 Hz samples, moved on at the speed while
   playing, never over 3 s past the last) and finds the sentence by binary search (`spanAt`, held
-  2 s across a short gap). Ranges resolve lazily per section document; a CFI naming nothing is
+  2 s across a short gap; a sentence counts as started `START_SLACK`, 0.05 s, before its time: a
+  player sought to its start reports up to a millisecond or an audio frame less, and the sentence
+  before was lit for as long as it stayed paused, fe#732). Ranges resolve lazily per section document; a CFI naming nothing is
   skipped (`bad`), never breaking the loop. A tap finds its sentence by CFI order (`findInOrder`
   on the caret's CFI), seeks to its start and follows; samples far from the tap are ignored for
   `SEEK_GRACE_MS`. A person's move (page, scroll, snap, navigation; never a relayout's `anchor`,
@@ -1802,7 +1804,9 @@ reader follows the narration in the book with it.
   that file's two starts, and never leaves it (one read on into the next file ends there); files
   are matched by path, in one Unicode spelling (`pathKey`). The book's side is
   `useBookAudio`: the player's queue while the book is loaded (the place followed is on its
-  starts), else the item's `files`. The map as it is when every start is within 0.05 s, it has
+  starts), else the item's `files`. When every start is within 0.05 s only a file's first
+  sentence is touched: rounded to 0.01 s it can come just before its file, and a tap on it went
+  to the end of the file before (fe#732), so it starts with the file. The map as it is when it has
   no lengths, its files are not the book's (a Cast queue or a download short of the last), or two
   of the book's files share a start (a length unknown). Shifted once per map and audio (a `WeakMap`),
   before the map leaves `useBookReadalong`, so the Text tab, Follow narration and a tapped

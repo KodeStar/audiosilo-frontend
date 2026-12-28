@@ -102,16 +102,21 @@ export function hasSpans(map: Pick<ReadalongMap, 'sections'>): boolean {
 }
 
 /** A file start this close (seconds) to the map's moves nothing: the times are rounded to
- * 0.01, and nobody sees a highlight this late. */
+ * 0.01, and nobody sees a highlight this late. Nor does a place this little short of a
+ * sentence's start come before it (`cfiAt`, as the reader document's `START_SLACK`). */
 const MIN_SHIFT_S = 0.05;
 
 /** Where each audio file of a map is in the book as it is played: its start in the map, and
  * its start and length there. */
 type PlacedFile = { from: number; to: number; length: number };
 
-/** A map's files placed on `audio`, matched by path (both are relative to the book's folder);
- * null when they are not the book's files, one has no length in the map, or none is moved. */
-function placeFiles(files: ReadalongMap['audio']['files'], audio: BookAudio): PlacedFile[] | null {
+/** A map's files placed on `audio`, matched by path (both are relative to the book's folder),
+ * and whether any is moved; null when they are not the book's files, or one has no length in
+ * the map. */
+function placeFiles(
+  files: ReadalongMap['audio']['files'],
+  audio: BookAudio,
+): { files: PlacedFile[]; moved: boolean } | null {
   if (files.length !== audio.files.length) return null;
   const byPath = new Map(audio.files.map((f) => [f.path, f]));
   const starts = fileStartsOf(files);
@@ -126,7 +131,7 @@ function placeFiles(files: ReadalongMap['audio']['files'], audio: BookAudio): Pl
     placed.push({ from: starts[i], to: file.start, length: file.duration });
     moved ||= Math.abs(file.start - starts[i]) >= MIN_SHIFT_S;
   }
-  return moved ? placed : null;
+  return { files: placed, moved };
 }
 
 type MapSections = Pick<ReadalongMap, 'sections'>;
@@ -139,7 +144,9 @@ const placedMaps = new WeakMap<MapSections, { key: string; map: MapSections }>()
  * a few hundredths of a second shorter: in a book of 100 files that adds up to seconds. So
  * each sentence is moved with the file it starts in, by the difference between the file's two
  * starts, and never leaves that file; one read on into the next file (a book cut mid-sentence)
- * ends there. The map itself when nothing moves: its
+ * ends there. On files that did not move, only a file's first sentence can: its rounded time is
+ * often a few milliseconds before the file, and a tap on it then went to the end of the file
+ * before, whose last sentence was lit (fe#732). The map itself when nothing moves: its
  * lengths are the book's, it has none, or its files are not the book's (`placeFiles`). Every
  * reader of a map's times goes through here. The same object for the same map and audio, so
  * a surface opened again neither walks it nor sends it again.
@@ -151,8 +158,9 @@ export function mapOnAudio(
   if (!audio) return map;
   const last = placedMaps.get(map);
   if (last?.key === audio.key) return last.map;
-  const files = placeFiles(map.audio.files, audio);
-  if (!files) return map;
+  const onBook = placeFiles(map.audio.files, audio);
+  if (!onBook) return map;
+  const { files, moved } = onBook;
   // The file a time is in. A start is rounded, so one just short of a file's is that file's.
   // Sentences come in order, nearly always: the search goes on from the last one's file.
   let at = 0;
@@ -176,15 +184,18 @@ export function mapOnAudio(
     const follows = next && Math.abs(next.to - (file.to + file.length)) < MIN_SHIFT_S;
     return follows && end > next.from ? next : file;
   };
-  const placed: MapSections = {
-    sections: map.sections.map(({ href, spans }) => ({
-      href,
-      spans: spans.map(({ cfi, start, end }) => {
-        const i = fileAt(start);
-        return { cfi, start: place(start, files[i]), end: place(end, endFile(end, i)) };
-      }),
-    })),
+  let changed = moved;
+  const placeSpan = (span: ReadalongSpan): ReadalongSpan => {
+    const { cfi, start, end } = span;
+    const i = fileAt(start);
+    if (moved) return { cfi, start: place(start, files[i]), end: place(end, endFile(end, i)) };
+    const { to } = files[i];
+    if (start >= to) return span;
+    changed = true;
+    return { cfi, start: to, end: Math.max(to, end) };
   };
+  const sections = map.sections.map(({ href, spans }) => ({ href, spans: spans.map(placeSpan) }));
+  const placed: MapSections = changed ? { sections } : map;
   placedMaps.set(map, { key: audio.key, map: placed });
   return placed;
 }
@@ -198,13 +209,13 @@ export function readerMapOf(map: Pick<ReadalongMap, 'sections'>): ReaderReadalon
 }
 
 /** Where the narration is at `t` (whole-book seconds) in a map: the CFI of the latest
- * sentence starting at or before it (a reader opens there, then follows), or undefined
- * before the first. */
+ * sentence started by then (a reader opens there, then follows), or undefined before the
+ * first. */
 export function cfiAt(map: ReaderReadalongMap, t: number): string | undefined {
   let best: ReadalongSpan | undefined;
   for (const section of map.sections) {
     for (const span of section.spans) {
-      if (span.start <= t && (!best || span.start > best.start)) best = span;
+      if (span.start <= t + MIN_SHIFT_S && (!best || span.start > best.start)) best = span;
     }
   }
   return best?.cfi;

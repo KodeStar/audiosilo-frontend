@@ -16,6 +16,7 @@ import {
   spanAfter,
   spanAt,
   spineStepIndex,
+  START_SLACK,
 } from '../src/readalong.js';
 
 const span = (start, end, cfi = `epubcfi(/6/4!/4/${start})`) => ({ cfi, start, end });
@@ -109,6 +110,15 @@ test('spanAfter: the next sentence to start, none past the last', () => {
   assert.equal(spanAfter(idx, 10), 1);
   assert.equal(spanAfter(idx, 20), 2);
   assert.equal(spanAfter(idx, 30), -1);
+});
+
+// A seek to a sentence lands on whole milliseconds of its file, or on an audio frame (fe#732).
+test('a place just short of a sentence is in it, not in the one before', () => {
+  const idx = indexMap({ sections: [{ spans: [span(10, 13), span(13, 15)] }] }, () => 0);
+  assert.equal(spanAt(idx, 13 - 0.001), 1);
+  assert.equal(spanAt(idx, 13.01 - START_SLACK), 1);
+  assert.equal(spanAt(idx, 12.99 - START_SLACK), 0);
+  assert.equal(spanAfter(idx, 13 - 0.001), -1);
 });
 
 test('findInOrder: the sentence holding the caret, by the order given', () => {
