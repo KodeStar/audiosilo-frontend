@@ -26,7 +26,7 @@ import {
   omnisearchFits,
   serverLine,
   serverLineLabel,
-  tabLabelsFit,
+  destinationsFit,
 } from './top-bar';
 /* eslint-enable import/first */
 
@@ -227,14 +227,14 @@ describe('omnisearchFits', () => {
   });
 });
 
-describe('tabLabelsFit', () => {
+describe('destinationsFit', () => {
   it('fits the labelled destinations beside the search icon button, or not', () => {
-    expect(tabLabelsFit(400 + 16 + 38, 400)).toBe(true);
-    expect(tabLabelsFit(400 + 16 + 38 - 1, 400)).toBe(false);
+    expect(destinationsFit(400 + 16 + 38, 400)).toBe(true);
+    expect(destinationsFit(400 + 16 + 38 - 1, 400)).toBe(false);
   });
 
   it('counts unknown widths (before the first layout) as fitting', () => {
-    expect(tabLabelsFit(0, 400)).toBe(true);
-    expect(tabLabelsFit(300, 0)).toBe(true);
+    expect(destinationsFit(0, 400)).toBe(true);
+    expect(destinationsFit(300, 0)).toBe(true);
   });
 });

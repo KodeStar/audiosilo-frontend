@@ -6353,7 +6353,9 @@ tokens, type and components; its section 17 maps them onto these files.
     it never scrolls or cuts a label. A stepper whose row is wider than its room under
     large text puts its value above its buttons (`StepperFrame`). The desktop top bar
     drops its destinations to icons when their labels do not fit its middle
-    (`tabLabelsFit`), as the tablet's are.
+    (`destinationsFit`), as the tablet's are; where even the icons do not fit (a tablet at 200 %, a
+    long server line), the mark drops the product's name and the server line. Both are asked
+    against the middle's width WITH the name, shown or not, so neither flickers.
   - **Controls scale, capped**: the player's transport and scrubber follow the scale up to
     `CONTROL_MAX_SCALE` (1.5) and shrink back to fit the room (`controlScale(size, scale,
     room)`, `transport-controls.tsx`), so the player fits a 320-wide phone at the largest
