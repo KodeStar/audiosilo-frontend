@@ -2478,7 +2478,7 @@ asking for them), so Up next, Home's tiles, Downloads and the palette say what t
 says; never divide a row's raw `position` by another length. The chapters a launch seeds from a
 download that ends before its book does are no timeline (`isPartChapters`). A screen that reads the chapters
 itself (the Now card, the "Your library is ready" place) holds its figures until they are in, so no
-other percent shows first. A cover tile's own bar (`useSavedProgress`) still reads the row. The Now
+other percent shows first. A cover tile's and a recording row's own place (`useSavedProgress`) comes the same way. The Now
 card reads a loaded book on the player's own
 queue (its chapters and total; never its synthetic slices), so Home's percent is the
 player's after an offline run and after a server reorder. With

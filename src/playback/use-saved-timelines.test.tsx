@@ -1,5 +1,8 @@
+import { QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook } from '@testing-library/react-native';
+import type { ReactNode } from 'react';
 
+import { useSavedProgress } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
 import { qk } from '@/api/query-keys';
 import type { ChaptersResponse } from '@/api/types';
@@ -122,5 +125,33 @@ describe('useOnSavedTimelines', () => {
     const { result } = await renderHook(() => useOnSavedTimelines(rows as never));
     expect(result.current[0].position).toBe(600);
     expect(result.current[1]).toBe(rows[1]);
+  });
+});
+
+// A cover tile and an "other recordings" row read their own book's place, and said 55% beside
+// the lists' 54% (fe#734).
+describe('useSavedProgress', () => {
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+
+  it("reads a tile's place on its book's cached chapters, as the lists do", async () => {
+    queryClient.setQueryDefaults(['progress'], { gcTime: Infinity });
+    queryClient.setQueryData(qk.allProgress('c1'), [row('A'), row('B')]);
+    const { result } = await renderHook(
+      () => [useSavedProgress(1, 'A', 'c1'), useSavedProgress(1, 'B', 'c1')],
+      { wrapper },
+    );
+    expect(percents(result.current as never)).toEqual([55, 55]);
+    const [, other] = result.current;
+    await setChapters('A', chapters(1010));
+    expect(percents(result.current as never)).toEqual([54, 55]);
+    expect(result.current[1]).toBe(other);
+  });
+
+  it('is nothing for a book with no saved place', async () => {
+    queryClient.setQueryData(qk.allProgress('c1'), [row('A')]);
+    const { result } = await renderHook(() => useSavedProgress(1, 'Other', 'c1'), { wrapper });
+    expect(result.current).toBeUndefined();
   });
 });

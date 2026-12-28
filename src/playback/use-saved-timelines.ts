@@ -1,7 +1,6 @@
 import { notifyManager, type Query, replaceEqualDeep } from '@tanstack/react-query';
 import { useMemo, useSyncExternalStore } from 'react';
 
-import type { SourcedProgress } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
 import type { ChaptersResponse } from '@/api/types';
 import { isPartChapters } from '@/downloads/kept-offline';
@@ -9,7 +8,7 @@ import { contentKey } from '@/lib/content-key';
 
 import { type PlacedProgress, savedTimeline } from './progress-sync';
 
-type Row = SourcedProgress & PlacedProgress;
+type Row = PlacedProgress & { connectionId: string };
 type Timeline = Pick<ChaptersResponse, 'duration' | 'files'>;
 
 /** The timelines of the books whose chapters the query cache has held while a list is on
@@ -78,7 +77,7 @@ function subscribe(notify: () => void) {
 }
 
 /** A row's place and length as Home's Now card and the player read them (`savedTimeline`). */
-function onTimeline(row: Row, on: ReadonlyMap<string, Timeline>): Row {
+function onTimeline<R extends Row>(row: R, on: ReadonlyMap<string, Timeline>): R {
   if (row.finished) return row;
   const timeline = on.get(contentKey(row.connectionId, row.library_id, row.path));
   if (!timeline) return row;
@@ -90,7 +89,7 @@ function onTimeline(row: Row, on: ReadonlyMap<string, Timeline>): Row {
 
 /** `rows` as a snapshot React can follow: read again only when a timeline came in, and the same
  * array (and rows) while nothing in it changed. */
-function placedRows(rows: readonly Row[]) {
+function placedRows<R extends Row>(rows: readonly R[]) {
   let last: ReadonlyMap<string, Timeline> | null = null;
   let value = rows;
   return () => {
@@ -110,10 +109,10 @@ function placedRows(rows: readonly Row[]) {
  * The listed places, each on its book's own timeline once the cache holds the book's chapters
  * (never asked for from here): a server's row can carry another length than its chapters add up
  * to, and a place saved in a download's order counts on its files, so a list said 55% beside
- * the Now card's 54%. The one place every list of saved places goes through
- * (`useAllProgressAll`), so they all say the same. A row nothing changed keeps its identity.
+ * the Now card's 54%. The one place every list of saved places (`useAllProgressAll`) and every
+ * tile's own (`useSavedProgress`) goes through, so they all say the same. A row nothing changed keeps its identity.
  */
-export function useOnSavedTimelines(rows: readonly Row[]): readonly Row[] {
+export function useOnSavedTimelines<R extends Row>(rows: readonly R[]): readonly R[] {
   const read = useMemo(() => placedRows(rows), [rows]);
   return useSyncExternalStore(subscribe, read, read);
 }

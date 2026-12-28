@@ -4308,11 +4308,14 @@ export function useProgressLookup(): {
   return { progressOf, loadingOf };
 }
 
+const NO_ROWS: never[] = [];
+
 /**
  * One book's saved progress from its connection's cached progress list, for a tile
  * that marks itself (a progress bar, a finished flag). It reads the list other screens
  * already fetched: a mount never refetches it (a grid mounts tiles as it scrolls), and
- * only a connection whose list was never read fetches it once. The tile re-renders only
+ * only a connection whose list was never read fetches it once. On the book's own timeline
+ * (`useOnSavedTimelines`), so a tile says the percent the lists do. The tile re-renders only
  * when its own row changes.
  */
 export function useSavedProgress(
@@ -4328,7 +4331,9 @@ export function useSavedProgress(
     select: (rows) => progressIndex(rows).get(`${libraryId}\n${path}`),
     refetchOnMount: false,
   });
-  return useQueryPendingFinish(cid, libraryId, path, enabled && !!client, query) ?? query.data;
+  const row = useQueryPendingFinish(cid, libraryId, path, enabled && !!client, query) ?? query.data;
+  const rows = useMemo(() => (row ? [{ ...row, connectionId: cid }] : NO_ROWS), [row, cid]);
+  return useOnSavedTimelines(rows)[0];
 }
 
 /**
