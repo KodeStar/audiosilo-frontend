@@ -77,7 +77,10 @@ jest.mock('@/api/provider', () => ({
     ]),
   }),
 }));
-jest.mock('@/api/reachability', () => ({ noteFailure: jest.fn() }));
+jest.mock('@/api/reachability', () => ({
+  noteFailure: jest.fn(),
+  useReachability: (sel: (s: object) => unknown) => sel({ online: {} }),
+}));
 jest.mock('@/playback/progress-sync', () => ({
   bookPlace: jest.fn(async () => null),
   saveProgress: jest.fn(async () => {}),

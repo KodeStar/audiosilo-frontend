@@ -2476,7 +2476,9 @@ share one storage read. **A saved place has one percent**: those lists come on e
 timeline (`savedTimeline`: the cached chapters' files and total, `useOnSavedTimelines`, never
 asking for them), so Up next, Home's tiles, Downloads and the palette say what the Now card
 says; never divide a row's raw `position` by another length. The chapters a launch seeds from a
-download that ends before its book does are no timeline (`isPartChapters`). A screen that reads the chapters
+download that ends before its book does (`isPartChapters`) count only while the book's server can't
+be reached (`useOutOfReach`), as on the book's page and in the queue played then: online they said
+94% of a book 75% heard until the server's chapters came. A screen that reads the chapters
 itself (the Now card, the "Your library is ready" place) holds its figures until they are in, so no
 other percent shows first. A cover tile's and a recording row's own place (`useSavedProgress`) comes the same way. The Now
 card reads a loaded book on the player's own

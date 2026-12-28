@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 
 import { useSavedProgress } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
+import { useReachability } from '@/api/reachability';
 import { qk } from '@/api/query-keys';
 import type { ChaptersResponse } from '@/api/types';
 import { notePartChapters } from '@/downloads/kept-offline';
@@ -41,6 +42,7 @@ const setChapters = (path: string, data: ChaptersResponse, cid = 'c1') =>
   act(async () => void queryClient.setQueryData(qk.chapters(cid, 1, path), data));
 
 beforeEach(() => {
+  useReachability.setState({ online: {} });
   queryClient.clear();
   queryClient.setQueryDefaults(['chapters'], { gcTime: Infinity });
 });
@@ -74,6 +76,22 @@ describe('useOnSavedTimelines', () => {
     expect(savedTimeline(rows[0], part).total).toBe(1000);
     await setChapters('A', chapters(1010));
     expect(percents(result.current)).toEqual([74]);
+  });
+
+  // fe#734: after a relaunch offline the lists said 55% beside the book page's and the player's 83%.
+  it("counts it on the download's part while its server can't be reached", async () => {
+    const part = chapters(660);
+    notePartChapters(part);
+    await setChapters('A', part);
+    const rows = [row('A'), { ...row('A'), connectionId: 'c2' }];
+    const { result } = await renderHook(() => useOnSavedTimelines(rows));
+    const online = (c1: boolean) =>
+      act(async () => useReachability.setState({ online: { c1, c2: true } }));
+    await online(false);
+    expect(percents(result.current)).toEqual([83, 55]);
+    expect(savedTimeline(rows[0], part, undefined, true).total).toBe(660);
+    await online(true);
+    expect(percents(result.current)).toEqual([55, 55]);
   });
 
   it("another server's chapters, and another query, change nothing", async () => {

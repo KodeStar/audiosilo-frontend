@@ -22,6 +22,12 @@ jest.mock('@/lib/layout', () => ({
   ...jest.requireActual('@/lib/layout'),
   useLayout: () => 'desktop',
 }));
+// The chapters are those of a download that ends before its book does.
+let mockPart = false;
+jest.mock('@/downloads/kept-offline', () => ({
+  ...jest.requireActual('@/downloads/kept-offline'),
+  isPartChapters: () => mockPart,
+}));
 // The loaded book (none unless a test says) and its live place.
 let mockNowPlaying: object | null = null;
 let mockLive = 0;
@@ -190,6 +196,7 @@ beforeEach(() => {
   mockState = 'paused';
   mockPush.mockClear();
   mockDeviceOnline = true;
+  mockPart = false;
 });
 
 describe('NowCard', () => {
@@ -242,6 +249,17 @@ describe('NowCard', () => {
     expect(screen.getByText('16m')).toBeTruthy();
     expect(screen.getByText('left at 1.5×')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Resume chapter 2' })).toBeTruthy();
+  });
+
+  // fe#734: 55% before the book was loaded, 83% once it was.
+  it("counts a book on its download's part only offline, as the player does", async () => {
+    mockPart = true;
+    const row = { ...saved, duration: 6000 };
+    await render(<NowCard at={at} playable saved={row} />);
+    expect(screen.getByText('25%')).toBeTruthy();
+    mockDeviceOnline = false;
+    await render(<NowCard at={at} playable saved={row} />);
+    expect(screen.getByText('50%')).toBeTruthy();
   });
 
   // fe#716's follow-up: "55%" showed until the chapters said 54%.

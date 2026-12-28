@@ -5,11 +5,13 @@ import { queryClient } from '@/api/provider';
 import type { ChaptersResponse } from '@/api/types';
 import { isPartChapters } from '@/downloads/kept-offline';
 import { contentKey } from '@/lib/content-key';
+import { useOutOfReach } from '@/lib/server-away';
 
 import { type PlacedProgress, savedTimeline } from './progress-sync';
 
 type Row = PlacedProgress & { connectionId: string };
-type Timeline = Pick<ChaptersResponse, 'duration' | 'files'>;
+/** `part`: a download's, that ends before its book does (`isPartChapters`). */
+type Timeline = Pick<ChaptersResponse, 'duration' | 'files'> & { part: boolean };
 
 /** The timelines of the books whose chapters the query cache has held while a list is on
  * screen, by content key, read once for every list. One whose chapters left the cache keeps its
@@ -19,15 +21,16 @@ let known: ReadonlyMap<string, Timeline> | null = null;
 const listeners = new Set<() => void>();
 let stop: (() => void) | undefined;
 
-/** The timeline a cached query holds, when it is a book's chapters (`qk.chapters`). Not those of
- * a download that ends before its book does: a place in the book counted on that part said 99%
- * of a book 80% heard. */
+/** The timeline a cached query holds, when it is a book's chapters (`qk.chapters`). */
 function timelineIn(query: Query): [string, Timeline] | null {
   const [name, cid, libraryId, path] = query.queryKey;
   const data = query.state.data as ChaptersResponse | undefined;
-  if (name !== 'chapters' || !data || isPartChapters(data)) return null;
+  if (name !== 'chapters' || !data) return null;
   const { duration, files } = data;
-  return [contentKey(cid as string, libraryId as number, path as string), { duration, files }];
+  return [
+    contentKey(cid as string, libraryId as number, path as string),
+    { duration, files, part: isPartChapters(data) },
+  ];
 }
 
 const cached = () =>
@@ -76,11 +79,16 @@ function subscribe(notify: () => void) {
   };
 }
 
-/** A row's place and length as Home's Now card and the player read them (`savedTimeline`). */
-function onTimeline<R extends Row>(row: R, on: ReadonlyMap<string, Timeline>): R {
+/** A row's place and length as Home's Now card and the player read them (`savedTimeline`): on a
+ * download's part of its book only while its server is `outOfReach`, as they do. */
+function onTimeline<R extends Row>(
+  row: R,
+  on: ReadonlyMap<string, Timeline>,
+  outOfReach: (cid: string) => boolean,
+): R {
   if (row.finished) return row;
   const timeline = on.get(contentKey(row.connectionId, row.library_id, row.path));
-  if (!timeline) return row;
+  if (!timeline || (timeline.part && !outOfReach(row.connectionId))) return row;
   const { position, total } = savedTimeline(row, timeline);
   return position === row.position && total === row.duration
     ? row
@@ -89,7 +97,7 @@ function onTimeline<R extends Row>(row: R, on: ReadonlyMap<string, Timeline>): R
 
 /** `rows` as a snapshot React can follow: read again only when a timeline came in, and the same
  * array (and rows) while nothing in it changed. */
-function placedRows<R extends Row>(rows: readonly R[]) {
+function placedRows<R extends Row>(rows: readonly R[], outOfReach: (cid: string) => boolean) {
   let last: ReadonlyMap<string, Timeline> | null = null;
   let value = rows;
   return () => {
@@ -98,7 +106,7 @@ function placedRows<R extends Row>(rows: readonly R[]) {
       last = now;
       value = replaceEqualDeep(
         value,
-        rows.map((row) => onTimeline(row, now)),
+        rows.map((row) => onTimeline(row, now, outOfReach)),
       );
     }
     return value;
@@ -113,6 +121,7 @@ function placedRows<R extends Row>(rows: readonly R[]) {
  * tile's own (`useSavedProgress`) goes through, so they all say the same. A row nothing changed keeps its identity.
  */
 export function useOnSavedTimelines<R extends Row>(rows: readonly R[]): readonly R[] {
-  const read = useMemo(() => placedRows(rows), [rows]);
+  const outOfReach = useOutOfReach();
+  const read = useMemo(() => placedRows(rows, outOfReach), [rows, outOfReach]);
   return useSyncExternalStore(subscribe, read, read);
 }

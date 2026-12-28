@@ -41,6 +41,7 @@ import { percentHeard } from '@/lib/progress-view';
 import { linesFor, useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { bookSeriesNumber } from '@/lib/series-position';
+import { useOutOfReach } from '@/lib/server-away';
 import { useDelayed } from '@/lib/use-delayed';
 import { useWidth } from '@/lib/use-width';
 import { fileOf } from '@/playback/book-queue';
@@ -179,7 +180,8 @@ function NowCardBody({ at, saved, playable }: NowCardProps) {
     loaded ? (s.nowPlaying?.queue.offsets[s.snapshot.trackIndex] ?? 0) : 0,
   );
 
-  const savedPlace = savedTimeline(saved, chapterData, book?.duration);
+  const outOfReach = useOutOfReach()(at.connectionId);
+  const savedPlace = savedTimeline(saved, chapterData, book?.duration, outOfReach);
   const total = queue?.total || savedPlace.total;
   // The figures wait for the chapters they are counted on: shown from the save's own length,
   // the percent changed as they landed. Not for long, on a server slow to answer.

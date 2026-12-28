@@ -867,14 +867,17 @@ export function positionOn(
 
 /** A saved place on its book's timeline, as every percent of it is read. Once chapters are
  * known both its file position and the total come from the same edition. The lists of saved
- * places come with this done (`useOnSavedTimelines`). Not on the chapters of a download that ends
- * before its book does (`isPartChapters`): a book 75% heard read 94% of that part. */
+ * places come with this done (`useOnSavedTimelines`). The chapters of a download that ends before
+ * its book does (`isPartChapters`) count only while its server is `outOfReach`, when the book's page
+ * and the player have that part alone to count on: with the server there, a book 75% heard read
+ * 94% of that part until its chapters came. */
 export function savedTimeline(
   place: Pick<PlacedProgress, 'position' | 'duration' | 'file'> | undefined,
   chapters: Pick<ChaptersResponse, 'duration' | 'files'> | undefined,
   bookDuration?: number,
+  outOfReach = false,
 ): { position: number; total: number } {
-  const on = chapters && isPartChapters(chapters) ? undefined : chapters;
+  const on = chapters && isPartChapters(chapters) && !outOfReach ? undefined : chapters;
   return {
     position: place ? positionOn(place, on?.files) : 0,
     total: on?.duration || place?.duration || bookDuration || 0,
