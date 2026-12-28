@@ -2,7 +2,8 @@
 # Compile and run the host self-check for the iOS engine's pure Swift parts (the lock screen's
 # chapter-clip maths; Voice Boost's DSP on synthetic signals and on `say` speech; the car covers'
 # re-rooting into the current app container; which of a track's headers go where, fe#295; what
-# an emptied queue reports, fe#510; what a next / previous track press does, fe#247).
+# an emptied queue reports, fe#510; what a seek still landing allows, fe#724; what a next /
+# previous track press does, fe#247).
 # Needs only the Xcode toolchain (no simulator). Usage: modules/audiosilo-player/ios/SelfCheck/run.sh
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)

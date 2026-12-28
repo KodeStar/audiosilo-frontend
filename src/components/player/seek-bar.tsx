@@ -7,7 +7,7 @@ import Svg, { Path } from 'react-native-svg';
 
 import { Icon } from '@/components/ui/icon';
 import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
-import { useSliderControl } from '@/components/ui/use-slider-control';
+import { drawingPointerEvents, useSliderControl } from '@/components/ui/use-slider-control';
 import { formatClock, formatDuration, formatWallClock } from '@/lib/format';
 import { linesFor, scaleCapped, useFontScale, useLargeText } from '@/lib/text-scale';
 import { useNow } from '@/lib/use-now';
@@ -59,7 +59,7 @@ const BarLayer = memo(function BarLayer({
   testID: string;
 }) {
   return (
-    <Svg testID={testID} width={width} height={height} pointerEvents="none">
+    <Svg testID={testID} width={width} height={height} pointerEvents={drawingPointerEvents()}>
       <Path d={path} fill={color} fillOpacity={opacity} />
     </Svg>
   );
@@ -211,7 +211,7 @@ export function SeekBar({
                 <View
                   key={`${b}-${i}`}
                   testID="seek-bookmark"
-                  pointerEvents="none"
+                  pointerEvents={drawingPointerEvents()}
                   style={{ position: 'absolute', top: 0, left: (b / length) * width - 6 }}
                 >
                   <Icon name="bookmark" size={12} color={themed.foreground} />
@@ -232,7 +232,7 @@ export function SeekBar({
               />
               {hover !== null ? (
                 <View
-                  pointerEvents="none"
+                  pointerEvents={drawingPointerEvents()}
                   style={{
                     position: 'absolute',
                     top: 0,
@@ -253,7 +253,7 @@ export function SeekBar({
                 </View>
               ) : null}
               <Animated.View
-                pointerEvents="none"
+                pointerEvents={drawingPointerEvents()}
                 style={[
                   {
                     position: 'absolute',

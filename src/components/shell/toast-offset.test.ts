@@ -1,4 +1,4 @@
-import { type ToastChrome, toastBottomOffset } from './toast-offset';
+import { type ToastChrome, toastBottomOffset, toastTopOffset } from './toast-offset';
 
 const base: ToastChrome = { overTabs: true, hasChrome: true, safeBottom: 0 };
 
@@ -25,4 +25,13 @@ describe('toastBottomOffset', () => {
       50,
     );
   });
+});
+
+// fe#724: at the bottom, a toast grown with the text covered the player's play button.
+it('sits below the player header on a phone under large text, only there', () => {
+  const player = { phone: true, largeText: true, playerHeader: 118 };
+  expect(toastTopOffset(player)).toBe(130);
+  expect(toastTopOffset({ ...player, largeText: false })).toBeUndefined();
+  expect(toastTopOffset({ ...player, phone: false })).toBeUndefined();
+  expect(toastTopOffset({ ...player, playerHeader: undefined })).toBeUndefined();
 });

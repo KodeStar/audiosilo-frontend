@@ -1,11 +1,33 @@
-// What the engine sends when AVQueuePlayer runs out of items (fe#510), and where a remote skip
-// lands. Pure, so the host self-check covers it (SelfCheck/run.sh).
+// What the engine sends when AVQueuePlayer runs out of items (fe#510), where a remote skip lands,
+// and what a seek still landing allows (fe#724). Pure, so the host self-check covers it
+// (SelfCheck/run.sh).
 enum TransportReports {
   /// Where a remote seek inside a file lands: no further than the file's end (`length`, when
   /// known), whichever file it is (fe#510, fe#543), and never before its start.
   static func remoteSkipTarget(_ seconds: Double, length: Double) -> Double {
     let target = max(0, seconds)
     return length.isFinite && length > 0 ? min(length, target) : target
+  }
+
+  /// How far back `play` steps after a pause (auto-rewind), or nil for none. None while a seek is
+  /// still landing (`seekOut`, anyone's: fe#724): the player can still read the place before it,
+  /// and a second seek would replace it.
+  static func resumeRewind(max: Double, pausedFor: Double, seekOut: Bool) -> Double? {
+    let rewind = min(max, pausedFor)
+    return !seekOut && rewind > 0.5 ? rewind : nil
+  }
+
+  /// How far from where it was told a remote seek may land and still be the place JS has, seconds:
+  /// behind it, and ahead (play goes on as it lands).
+  private static let landsBehind: Double = 1
+  private static let landsAhead: Double = 5
+
+  /// Did a remote seek land at the place JS was told as it was made (`told`)? If not (it failed,
+  /// or ran into another file) the place it landed at is told as a remote move of its own
+  /// (fe#724): JS drops a mere tick from the place a move left as one sent before the move.
+  static func landed(_ at: ClipTarget, told: ClipTarget) -> Bool {
+    let off = at.position - told.position
+    return at.fileIndex == told.fileIndex && off >= -landsBehind && off <= landsAhead
   }
 
   /// This near a file's start a press back leaves it even when the length before is unknown.
@@ -40,11 +62,13 @@ enum TransportReports {
     return ClipTarget(fileIndex: i, position: max(0, at))
   }
 
-  /// A remote seek that ran off the last file tells the move to that file's end, then `ended`;
-  /// a natural end tells `ended` alone.
-  static func queueEnded(remoteSeek: Bool, index: Int, duration: Double,
+  /// The queue ran out in file `index`. A remote seek still out (`told`, the place JS has for it)
+  /// tells the move to that file's end first, unless that is the place it told; a natural end
+  /// tells `ended` alone.
+  static func queueEnded(told: ClipTarget?, index: Int, duration: Double,
                          send: (String, [String: Any]) -> Void) {
-    if remoteSeek, duration.isFinite, duration > 0 {
+    if let told, duration.isFinite, duration > 0,
+       told.fileIndex != index || abs(duration - told.position) > landsBehind {
       let end: [String: Any] = ["trackIndex": index, "position": duration, "duration": duration]
       send("onRemoteMove", end)
       send("onProgress", end)

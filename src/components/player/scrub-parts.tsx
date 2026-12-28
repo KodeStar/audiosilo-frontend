@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { Platform, View } from 'react-native';
 import Animated, { type SharedValue, useAnimatedStyle } from 'react-native-reanimated';
 
+import { drawingPointerEvents } from '@/components/ui/use-slider-control';
 import { useLatest } from '@/lib/use-latest';
 
 /**
@@ -68,7 +69,7 @@ export function Playhead({
   }));
   return (
     <Animated.View
-      pointerEvents="none"
+      pointerEvents={drawingPointerEvents()}
       className="items-center justify-center rounded-full bg-brand/25"
       style={[
         {

@@ -102,6 +102,8 @@ import { useJumpUndo } from '@/playback/jump-undo';
 
 import { useCompanion } from './companion/companion-store';
 import { usePlayerSheets } from './player-sheets';
+import { useShellMetrics } from '@/components/shell/shell-metrics';
+
 import { PlayerView } from './player-view';
 /* eslint-enable import/first */
 
@@ -240,6 +242,20 @@ describe('PlayerView', () => {
       });
     });
     expect(screen.getByTestId('player-tablet')).toBeTruthy();
+  });
+
+  // fe#724: the toasts over the player sit below it under large text (`toastTopOffset`).
+  it("publishes its header's bottom edge while it is mounted", async () => {
+    mockLayout = 'phone';
+    await mount(<PlayerView onClose={jest.fn()} />);
+    await act(async () => {
+      fireEvent(screen.getByTestId('player-header-band'), 'layout', {
+        nativeEvent: { layout: { width: 390, height: 118, x: 0, y: 0 } },
+      });
+    });
+    expect(useShellMetrics.getState().playerHeader).toBe(118);
+    await screen.unmount();
+    expect(useShellMetrics.getState().playerHeader).toBeUndefined();
   });
 
   it('opens the chapters from the title as a sheet on a phone', async () => {

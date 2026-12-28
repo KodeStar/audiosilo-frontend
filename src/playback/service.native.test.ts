@@ -76,6 +76,7 @@ describe('the native engine, Phase 6 events', () => {
       send('onProgress', { trackIndex: 1, position: 10, duration: 100 });
       const scrub = svc.seekTo(25, 1);
       send('onRemoteMove', { trackIndex: 0, position: 80 });
+      send('onProgress', { trackIndex: 1, position: 25, duration: 100 }); // the scrub lands
       await scrub;
       if (indexed) expect(seekTo).toHaveBeenCalledWith(25, 1);
       else expect(skipToTrack).toHaveBeenCalledWith(1, 25);
@@ -796,6 +797,63 @@ describe('a progress tick that jumped while playing', () => {
     expect(moved).toHaveBeenCalledWith(1, 25);
     expect(places.every(([file]) => file === 1)).toBe(true);
     expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 26, duration: 200 });
+  });
+
+  // A lock screen skip replaces the app's seek still landing: told at once, then the seek's call
+  // resolves, and its place is not the engine's any more.
+  it.each(['seekTo', 'skipToTrack'] as const)(
+    'keeps an iOS remote move told while the app’s own %s was out',
+    async (call) => {
+      const { svc } = await playing();
+      const out = Promise.withResolvers<void>();
+      Object.assign(mockModule, { supportsIndexedSeek: true, [call]: jest.fn(() => out.promise) });
+      const own = call === 'seekTo' ? svc.seekTo(40, 0) : svc.skipToTrack(0, 40);
+      send('onRemoteMove', { trackIndex: 0, position: 70, duration: 100 });
+      send('onProgress', { trackIndex: 0, position: 70, duration: 100 });
+      out.resolve();
+      await own;
+      expect(svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 70 });
+      // The next one is its own.
+      Object.assign(mockModule, { [call]: jest.fn(async () => {}) });
+      await (call === 'seekTo' ? svc.seekTo(20, 0) : svc.skipToTrack(0, 20));
+      expect(svc.getSnapshot()).toMatchObject({ trackIndex: 0, position: 20 });
+    },
+  );
+
+  // AVPlayer completes a seek whose queue was replaced only after the call that replaced it has
+  // answered.
+  it.each([
+    ['a later chapter change', { trackIndex: 1, position: 5 }],
+    ['the load of another book', { trackIndex: 1, position: 7 }],
+    ['a stop', { trackIndex: 0, position: 0 }],
+  ] as const)('drops the place of an own seek %s replaced', async (by, place) => {
+    const { svc } = await playing();
+    const out = Promise.withResolvers<void>();
+    Object.assign(mockModule, {
+      supportsIndexedSeek: true,
+      seekTo: jest.fn(() => out.promise),
+      skipToTrack: jest.fn(async () => {}),
+      reset: jest.fn(async () => {}),
+    });
+    const own = svc.seekTo(40, 0);
+    if (by === 'a stop') await svc.reset();
+    else if (by === 'a later chapter change') await svc.skipToTrack(1, 5);
+    else await svc.load(tracks, 1, 7, [], { ...book, path: 'B' });
+    out.resolve();
+    await own;
+    expect(svc.getSnapshot()).toMatchObject(place);
+  });
+
+  it('takes an own seek asked while a load was on its way', async () => {
+    const { svc } = await playing();
+    const out = Promise.withResolvers<void>();
+    Object.assign(mockModule, { supportsIndexedSeek: true, seekTo: jest.fn(() => out.promise) });
+    const loaded = svc.load(tracks, 1, 7, [], book);
+    const own = svc.seekTo(40, 1);
+    await loaded;
+    out.resolve();
+    await own;
+    expect(svc.getSnapshot()).toMatchObject({ trackIndex: 1, position: 40 });
   });
 
   it('takes the iOS file duration on natural advance before its first tick', async () => {

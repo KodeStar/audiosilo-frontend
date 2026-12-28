@@ -65,9 +65,9 @@ export type TrackChangeEvent = { index: number; duration?: number; position?: nu
 
 /** The engine moved because of something OUTSIDE the JS API (the lock screen or notification
  * scrubber and buttons, a headset, CarPlay, Android Auto, their chapter lists), sent before
- * progress or a file change publishes it, in FILE coordinates: once a seek in the file landed,
- * and at once (at the chosen file and target) for an iOS move that rebuilds the queue, whose
- * landing follows as progress only. iOS includes the destination file's duration. Excludes JS
+ * progress or a file change publishes it, in FILE coordinates. Android tells it once the seek
+ * landed; iOS as it is made, at the chosen file and target, its landing following as progress
+ * only, or as a second move when it landed elsewhere (fe#724). iOS includes the destination file's duration. Excludes JS
  * moves, auto-rewind, Smart speed's silence skips and natural file advances. */
 export type RemoteMoveEvent = {
   trackIndex: number;

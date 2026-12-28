@@ -2586,15 +2586,26 @@ media GETs only.
   rebuilds the queue (another file, or an item not ready) at once, at the chosen file and target
   (so a stream that never readies, a download hot-swap or a kill during the wait keeps the chosen
   place); its deferred start seek's landing is progress only, never a second move. A remote seek
-  in the ready item is told once it lands: iOS holds the progress timer and the file change
-  meanwhile (`remoteMovePending`, the latest seek only, `seekGeneration`). A JS `seekTo(position, fileIndex)` carries the file the scrubber
+  in the ready item is told at once too (fe#724: told as it landed, a kill or a pause while a slow
+  link still sought kept the place before a skip): iOS holds the progress timer and the file
+  change meanwhile (`seekOut`; the latest seek only, `seekGeneration`), and the landing is
+  progress only. Unless it landed elsewhere (`TransportReports.landed`: the seek failed, or ran
+  into another file): then the place it landed at is a second `onRemoteMove`, since a mere tick
+  from the place a move left is dropped as one sent before the move (`staleSinceSeek`). An item
+  that failed meanwhile keeps the place told, until the queue goes on past it
+  (`dropSeekOnFailedItem`: AVQueuePlayer leaves a failed item by itself, and a seek still held
+  would keep the next file's change and progress from JS for good). As the move can be told while a `seekTo` or
+  `skipToTrack` of the app's own is still out (it replaced it), on iOS that call's place is not
+  taken as it resolves (`ownMove`). Nor is one a later move, load or reset of the app's own replaced,
+  on any platform: AVPlayer completes a seek whose queue was replaced after the call that replaced it
+  has answered. A JS `seekTo(position, fileIndex)` carries the file the scrubber
   showed. iOS rebuilds if the player has moved to another file. Android maps that file and
   position to a chapter item, even if the controller has already published a remote move.
   Older JS can omit the index. On older binaries without `supportsIndexedSeek`, JS uses
   `skipToTrack` for an indexed seek. Android holds controller samples until the remote
   discontinuity confirms the move or 300 ms elapse. A newer JS seek supersedes a held move.
   On iOS a remote seek that exhausts the queue sends the final file and its end before
-  `ended`. A rebuild waiting to play at its start seek reports `loading`; cancelling that
+  `ended`, unless that is the place it told already. A rebuild waiting to play at its start seek reports `loading`; cancelling that
   play reports `paused`. `service.native.ts` tells the store of the
   move before its listeners take the landed place (fe#211). For a binary that sends the place
   first, a tick that jumped while playing (in one file, past what playing explains, or a second
@@ -2623,8 +2634,9 @@ media GETs only.
   `ChapterClips.swift` the pure chapter-clip maths; `VoiceBoostTap.swift` + `VoiceBoostDSP.swift`
   Voice boost; `AudioEngine+CarPlay.swift` what the CarPlay templates read (the loaded book from
   `load`'s `book`, the chapters, the rate); the scene and CarPlay files are under Car below. A
-  native change needs a full rebuild; only `ChapterClips` and `VoiceBoostDSP` have a host check
-  (Tests below). Known iOS gotchas handled in `AudioEngine.swift`:
+  native change needs a full rebuild; only the pure parts (`ChapterClips`, `TransportReports`,
+  `TrackKeys`, `VoiceBoostDSP` and the like) have a host check (Tests below). Known iOS gotchas
+  handled in `AudioEngine.swift`:
   - **Seek before ready.** Seeking a freshly-created `AVPlayerItem` before it reaches
     `.readyToPlay` is silently dropped (esp. streaming) - this made resume start from
     0. The resume/skip start position is **deferred** until `.readyToPlay`
@@ -2640,6 +2652,10 @@ media GETs only.
     on every `timeControlStatus` change, whole-info rewrite and `reset`) because the
     **Simulator** honours it: without it CarPlay's Simulator window reads the app as paused. It
     is not the earbud fix; don't lean on it on a device.
+  - **Auto-rewind never replaces a seek still landing** (fe#724): a play soon after a pause steps
+    back only with no seek out, the app's own or a remote one (`seekOut`, `pendingSeek`;
+    `TransportReports.resumeRewind`). The player can still read the place before the seek, and a
+    rewind from there would replace it.
   - **Interruption auto-resume.** Only resume on interruption `.ended` if we were
     actually playing when it began (`wasPlayingBeforeInterruption`) - otherwise the
     charging chime (a brief interruption) resumes a paused book.
@@ -3006,7 +3022,9 @@ media GETs only.
   A chapter that maps to no file steps where a seek to its
   whole-book start lands (`locate`, the playing file among files sharing it). A skip goes in
   play order too (`skipPlace`, the watches' `Timeline.skipPlace`): never over a file of
-  unknown length, forward it stays in it, back it stops at the start of the file after it.
+  unknown length, forward it stays in it, back it stops at the start of the file after it. A
+  skip back made within a second of that start goes on to the start of the file before
+  (fe#724, the native skip's rule below; not the watches' yet).
   A move behind in play order is `moved_back` (`placeBehind`, the watches' too). On the
   watches Now Playing's chapter length in such a book runs to the next chapter in its own
   file, else its own end, else its file's known end, else it shows none
@@ -6403,6 +6421,11 @@ tokens, type and components; its section 17 maps them onto these files.
     Trigger, and the alert's focus-in only to its own Cancel part, neither of which callers
     use). A new full-page root that can sit
     behind a sheet, or that opens a Dialog, Select or menu of its own, spreads the props too.
+  - **Exploring by touch on Android** (fe#724): a `pointerEvents="none"` view under the finger
+    keeps TalkBack from focusing the control around it (Android's `ViewGroup` leaves the hover
+    report to its child, which React Native never hands it). So what is drawn inside a slider (the
+    bars, playhead, pins, thumb) takes `drawingPointerEvents()` (`use-slider-control.ts`), never a
+    plain `none`; the slider's gestures get the touch either way.
   - **Toasts** (`toast.tsx`, `toastDuration`): with a screen reader on
     (`src/lib/screen-reader.ts`), a toast with an action stays until dismissed and a
     plain one stays three times as long; on the web pointer hover and focus pause it.
@@ -7380,9 +7403,13 @@ under their empty state).
   `mini` (the floating card: bar + its height), `accessory` (the iOS 26 pill, measured in the window),
   `dock`, `grace` (the sleep timer's floating card, above the rest while it shows) - and the root `ShellToastHost` passes `<ToastHost bottomInset>` from the pure
   `toastBottomOffset` over `bottomChromeTop` (the highest piece; one fallback before the first layout;
-  tablet/desktop with nothing loaded and over a root modal: just above the home indicator). The web mini
-  player sits on its tab bar through a `100%` bottom offset, no measured height. The accessory renders
-  nothing on tablet/desktop (iOS mounts both placements behind the hidden bar).
+  tablet/desktop with nothing loaded and over a root modal: just above the home indicator). Over a
+  phone's full player under large text they sit below its header instead (`toastTopOffset`, the
+  header's bottom edge published by `PlayerView`, `setPlayerHeader`): there the toast and the
+  controls both grow, and one at the bottom covered the play button (fe#724). Not while one of the
+  player's sheets is open (`usePlayerSheets`): there it covered the sheet's title row and Close.
+  The web mini player sits on its tab bar through a `100%` bottom offset, no measured height. The
+  accessory renders nothing on tablet/desktop (iOS mounts both placements behind the hidden bar).
 - **The device's online signal** (`src/lib/device-online.ts`): `useDeviceOnline()` / `watchDeviceOnline()`
   say whether the device has a network at all, never whether the internet answers: the browser's
   `navigator.onLine` on the web (read at start, then on its `online`/`offline` events), expo-network's `isConnected` on native

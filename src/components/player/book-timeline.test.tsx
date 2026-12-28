@@ -84,6 +84,26 @@ describe('BookTimeline', () => {
     Platform.OS = prevOS;
   });
 
+  // fe#724: a `none` view under the finger kept TalkBack from focusing the slider.
+  it.each([
+    ['android', false],
+    ['ios', true],
+  ] as const)('on %s, layers drawn inside it are `none`: %s', async (os, none) => {
+    Platform.OS = os;
+    await render(
+      <BookTimeline
+        starts={STARTS}
+        total={3600}
+        position={700}
+        bookmarks={[100]}
+        notes={[900]}
+        {...H}
+      />,
+    );
+    await layout();
+    expect(JSON.stringify(screen.toJSON()).includes('"pointerEvents":"none"')).toBe(none);
+  });
+
   it('draws a segment per chapter: past, current, ahead', async () => {
     await render(
       <BookTimeline starts={STARTS} total={4000} position={2000} titles={TITLES} {...H} />,

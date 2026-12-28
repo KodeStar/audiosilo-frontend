@@ -46,6 +46,13 @@ describe('Slider', () => {
     Platform.OS = prevOS;
   });
 
+  // fe#724: a `none` thumb under the finger kept TalkBack from focusing the slider.
+  it('leaves its thumb open to TalkBack on Android', async () => {
+    Platform.OS = 'android';
+    await render(<Slider {...props()} />);
+    expect(JSON.stringify(screen.toJSON())).not.toContain('"pointerEvents":"none"');
+  });
+
   it('is an adjustable control with its range and a spoken value', async () => {
     await render(<Slider {...props()} />);
     const slider = screen.getByRole('adjustable', { name: 'Playback position' });

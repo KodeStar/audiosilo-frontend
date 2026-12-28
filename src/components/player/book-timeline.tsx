@@ -11,7 +11,7 @@ import {
 } from '@/components/home/now-card-model';
 import { Icon } from '@/components/ui/icon';
 import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
-import { useSliderControl } from '@/components/ui/use-slider-control';
+import { drawingPointerEvents, useSliderControl } from '@/components/ui/use-slider-control';
 import { chapterLabel } from '@/lib/chapter-label';
 import { formatClock } from '@/lib/format';
 import { percentHeard } from '@/lib/progress-view';
@@ -72,7 +72,7 @@ function Pin({
   const themed = useThemeColors();
   return (
     <View
-      pointerEvents="none"
+      pointerEvents={drawingPointerEvents()}
       testID={`timeline-${kind}`}
       className="absolute top-0 items-center"
       style={{ left: `${at * 100}%`, width: PIN_HEAD, marginLeft: -PIN_HEAD / 2 }}

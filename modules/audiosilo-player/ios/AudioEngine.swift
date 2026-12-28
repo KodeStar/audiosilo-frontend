@@ -108,12 +108,12 @@ final class AudioEngine: NSObject {
   /// still read the place before it, and a skip counts on from here (`remoteSeek(by:)`).
   private var seekOut: (target: ClipTarget, remote: Bool)?
   /// That target when the seek is a remote one: it is the engine's place already
-  /// (`currentPosition`). The progress timer and a natural file change wait for its landing,
-  /// which tells the move first. The app's own seek holds back nothing.
+  /// (`currentPosition`), told to JS as it was made. The progress timer and a natural file change
+  /// wait for its landing. The app's own seek holds back nothing.
   private var remoteSeekTarget: ClipTarget? { seekOut.flatMap { $0.remote ? $0.target : nil } }
   private var queueEndReported = false
   /// The file JS was last told the engine is in (`onProgress`, `onTrackChange`,
-  /// `onRemoteMove`). A remote seek still held back can have left it (`seek(to:)`).
+  /// `onRemoteMove`). The player can have left it while a remote seek is out (`seek(to:)`).
   private var publishedIndex = 0
   /// Items a Voice Boost tap was requested for (see `attachVoiceBoostTaps`). Cleared with the
   /// queue on every rebuild, so an identifier is never compared against a freed item.
@@ -405,14 +405,12 @@ final class AudioEngine: NSObject {
     // Reclaim the audio session so we're the active Now Playing app when (re)starting
     // - another app may have taken it since we last played.
     try? AVAudioSession.sharedInstance().setActive(true)
-    if remoteSeekTarget == nil, pendingSeek == 0, autoRewindMax > 0, let p = pausedAt, let item = player.currentItem {
-      let elapsed = Date().timeIntervalSince(p)
-      let rewind = min(autoRewindMax, elapsed)
-      if rewind > 0.5 {
-        // Auto-rewind is the engine's own move, never a remote one: no onRemoteMove.
-        let target = max(0, item.currentTime().seconds - rewind)
-        item.seek(to: CMTime(seconds: target, preferredTimescale: 1000))
-      }
+    if let p = pausedAt, let item = player.currentItem,
+       let rewind = TransportReports.resumeRewind(max: autoRewindMax, pausedFor: Date().timeIntervalSince(p),
+                                                  seekOut: seekOut != nil || pendingSeek > 0) {
+      // Auto-rewind is the engine's own move, never a remote one: no onRemoteMove.
+      let target = max(0, item.currentTime().seconds - rewind)
+      item.seek(to: CMTime(seconds: target, preferredTimescale: 1000))
     }
     pausedAt = nil
     // A resume/skip seek hasn't landed yet - start the moment it does, so playback
@@ -445,8 +443,10 @@ final class AudioEngine: NSObject {
 
   /// Seek within file `fileIndex` (JS's: the file its scrubber showed; a rebuild when the
   /// player is in another), else the current file. `remote` = the lock screen, a headset or CarPlay asked
-  /// (never the JS API): `onRemoteMove` goes out once the seek has landed, before its
-  /// `onProgress` (one that rebuilds: see `rebuildQueue`). `landed`: run then too, superseded or
+  /// (never the JS API): `onRemoteMove` goes out at once with the place asked for, as for one that
+  /// rebuilds (`rebuildQueue`), so a kill while a slow link still seeks keeps it (fe#724). The
+  /// landing then tells only the place, unless it is not the one told (`TransportReports.landed`):
+  /// a second `onRemoteMove` puts JS where the engine is. `landed`: run then too, superseded or
   /// not (the JS `seekTo` resolves on it, fe#351, so no tick from before the seek reaches JS
   /// after it).
   func seek(to seconds: Double, fileIndex: Int? = nil, remote: Bool = false, landed: (() -> Void)? = nil) {
@@ -455,8 +455,8 @@ final class AudioEngine: NSObject {
       landed?()
       return
     }
-    // The displayed file can lag a remote move. An older caller that supplied no index meant
-    // the last published file.
+    // The displayed file can lag the player's (a file change waits for a remote seek). An older
+    // caller that supplied no index meant the last published file.
     let playing = playingIndex
     let targetFile = fileIndex ?? publishedIndex
     if !remote, targetFile != playing {
@@ -477,10 +477,14 @@ final class AudioEngine: NSObject {
     }
     seekGeneration += 1
     let generation = seekGeneration
-    let fromIndex = currentIndex
-    seekOut = (target: ClipTarget(fileIndex: playing, position: target), remote: remote)
+    let told = ClipTarget(fileIndex: playing, position: target)
+    seekOut = (target: told, remote: remote)
+    if remote, synchronizeCurrentIndex() {
+      publishPlace(remote: true, fileChanged: currentIndex != publishedIndex)
+      updateNowPlayingInfo()
+    }
     // Unclamped: a seek past the last file's end ends the book.
-    player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 1000)) { [weak self] finished in
+    player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 1000)) { [weak self] _ in
       onMain {
         defer { landed?() }
         guard let self, self.seekGeneration == generation else { return }
@@ -490,11 +494,27 @@ final class AudioEngine: NSObject {
           if self.player.currentItem == nil { self.reportQueueEnd() }
           return
         }
+        // A remote seek on an item that failed meanwhile lands nowhere: the place told stands (a
+        // Retry loads there), as for a rebuild whose stream never readies, until the queue
+        // leaves the item (`dropSeekOnFailedItem`).
+        if remote, self.player.currentItem?.status == .failed { return }
         self.seekOut = nil
-        self.publishPlace(remote: remote && finished, fileChanged: self.currentIndex != fromIndex)
+        let at = ClipTarget(fileIndex: self.currentIndex, position: self.currentPosition())
+        self.publishPlace(remote: remote && !TransportReports.landed(at, told: told),
+                          fileChanged: self.currentIndex != self.publishedIndex)
         self.updateNowPlayingInfo()
       }
     }
+  }
+
+  /// The queue has left the item of a remote seek still out. If that item failed, nothing will
+  /// land there: the seek holds back no file change or progress of the item played after it, and
+  /// a completion still to come tells nothing.
+  private func dropSeekOnFailedItem() {
+    guard let target = remoteSeekTarget,
+          queued.first(where: { $0.index == target.fileIndex })?.item.status == .failed else { return }
+    seekGeneration += 1
+    seekOut = nil
   }
 
   /// The skip forward / back commands: always a remote move, one even into another file
@@ -673,11 +693,12 @@ final class AudioEngine: NSObject {
       send("onState", ["state": "ended"])
       return
     }
-    let remote = remoteSeekTarget != nil
+    dropSeekOnFailedItem()
+    let told = remoteSeekTarget
     seekOut = nil
     currentIndex = last.index
     publishedIndex = last.index
-    TransportReports.queueEnded(remoteSeek: remote, index: last.index,
+    TransportReports.queueEnded(told: told, index: last.index,
                                 duration: duration(of: last.item, index: last.index), send: send)
   }
 
@@ -730,6 +751,7 @@ final class AudioEngine: NSObject {
           if match.index != self.currentIndex {
             // A natural file advance: never a remote move.
             self.currentIndex = match.index
+            self.dropSeekOnFailedItem()
             self.updateNowPlayingInfo()
             if self.remoteSeekTarget == nil { self.sendTrackChange() }
           }
@@ -834,7 +856,7 @@ final class AudioEngine: NSObject {
     addCommand(cc.playCommand) { [weak self] _ in self?.togglePlayback(); return .success }
     addCommand(cc.pauseCommand) { [weak self] _ in self?.togglePlayback(); return .success }
     addCommand(cc.togglePlayPauseCommand) { [weak self] _ in self?.togglePlayback(); return .success }
-    // Every move below is a REMOTE move (onRemoteMove once it lands): the JS store treats it
+    // Every move below is a REMOTE move (onRemoteMove as it is made): the JS store treats it
     // as the listener's own and lowers the resume floor, so a scrub back is saved.
     cc.skipForwardCommand.preferredIntervals = [NSNumber(value: jumpForward)]
     addCommand(cc.skipForwardCommand) { [weak self] event in

@@ -6217,16 +6217,18 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     const np = get().nowPlaying;
     if (!np || placeUnread(get())) return;
     const here = get().landingPlace();
-    // No reliable whole-book timeline (file durations unknown): seek within the
-    // current track using the engine's reported position instead.
+    if (!Number.isFinite(here.position)) return;
+    // In play order: never over a file of unknown length.
+    const to = skipPlace(np.queue, here.trackIndex, here.position, delta);
+    // No whole-book timeline (no file's length known): in this file, or to the start of the one
+    // before it.
     if (np.queue.total <= 0) {
-      await get().seekInTrack(here.position + delta);
+      await (to.index === here.trackIndex
+        ? get().seekInTrack(to.positionInTrack)
+        : get().goToTrack(to.index));
       return;
     }
-    if (!Number.isFinite(here.position)) return;
-    // In play order: never over a file of unknown length (`skipPlace`), so the place is
-    // sought as a file place, not by whole-book seconds those files share.
-    const to = skipPlace(np.queue, here.trackIndex, here.position, delta);
+    // As a file place, not by whole-book seconds: files of unknown length share those.
     const file = fileOf(np, to.index);
     await get().seekBook(
       toBookPosition(np.queue.offsets, to.index, to.positionInTrack),

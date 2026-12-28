@@ -3936,6 +3936,24 @@ describe('the open span is kept every 5 s', () => {
     expect(usePlayer.getState().snapshot.position).toBe(40);
   });
 
+  // fe#724: iOS tells a lock-screen skip as it is made, so a kill before it lands keeps it, and
+  // tells the place it landed at as a move of its own when that is not the place told.
+  it('a remote skip is saved before it lands, and put right when it failed', async () => {
+    await start();
+    pushSnapshot(snap('playing', 0, 14));
+    await settle();
+    remoteMove(0, 44);
+    pushSnapshot(snap('playing', 0, 44));
+    await settle();
+    expect(mockWriteMirror.mock.lastCall?.[0]).toMatchObject({ position: 44 });
+    jest.advanceTimersByTime(3_000); // the seek is given up, the engine still where it was
+    remoteMove(0, 14);
+    pushSnapshot(snap('playing', 0, 14));
+    await settle();
+    expect(usePlayer.getState().snapshot.position).toBe(14);
+    expect(mockWriteMirror.mock.lastCall?.[0]).toMatchObject({ position: 14 });
+  });
+
   it('play on after a speed lowered since a short rewind is taken', async () => {
     await start();
     await usePlayer.getState().setRate(3);

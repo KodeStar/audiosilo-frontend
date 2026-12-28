@@ -4825,6 +4825,29 @@ describe('a book whose files have no known length', () => {
     expect((mockSvc.seekTo as jest.Mock).mock.lastCall).toEqual([80, 0]);
   });
 
+  // fe#724: the first press stops at the file's start; the next stayed there.
+  it.each([
+    ['one file', [0, 60]],
+    ['every file', [0, 0]],
+  ] as const)('skips back out of a file before which %s has no known length', async (_w, known) => {
+    const data = {
+      ...chapters,
+      chapters: [],
+      files: chapters.files.map((f, i) => ({ ...f, duration: known[i] ?? 0 })),
+    };
+    await usePlayer.getState().playBook('c1', 2, book, data, 0);
+    pushSnapshot(snap('playing', 10, { trackIndex: 1 }));
+    await usePlayer.getState().skipSeconds(-15);
+    pushSnapshot(snap('playing', 0, { trackIndex: 1 }));
+    expect(usePlayer.getState().landingPlace()).toEqual({ trackIndex: 1, position: 0 });
+    (mockSvc.skipToTrack as jest.Mock).mockClear();
+    await usePlayer.getState().skipSeconds(-15);
+    expect((mockSvc.skipToTrack as jest.Mock).mock.calls).toEqual([[0, 0]]);
+    pushSnapshot(snap('paused', 0, { trackIndex: 0 }));
+    await flushMicrotasks();
+    expect(usePlayer.getState().snapshot).toMatchObject({ trackIndex: 0, position: 0 });
+  });
+
   it('Retry keeps the file that established the floor when a low snapshot names a different tied file', async () => {
     await usePlayer.getState().playBook('c1', 2, book, chapters, 200, { path: files[1], pos: 200 });
     pushSnapshot(snap('playing', 215, { trackIndex: 1 }));

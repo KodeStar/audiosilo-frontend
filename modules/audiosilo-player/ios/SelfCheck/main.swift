@@ -388,19 +388,43 @@ do {
 // MARK: - TransportReports (fe#510)
 
 do {
-  func ended(remoteSeek: Bool, duration: Double = 73) -> [String] {
+  func ended(told: Double?, file: Int = 1, duration: Double = 73) -> [String] {
     var events: [String] = []
-    TransportReports.queueEnded(remoteSeek: remoteSeek, index: 1, duration: duration) { name, body in
+    let place = told.map { ClipTarget(fileIndex: file, position: $0) }
+    TransportReports.queueEnded(told: place, index: 1, duration: duration) { name, body in
       let place = body["trackIndex"].map { "@\($0):\(body["position"]!)" } ?? ""
       events.append(name + place + (body["state"].map { "=\($0)" } ?? ""))
     }
     return events
   }
-  check(ended(remoteSeek: true) == ["onRemoteMove@1:73.0", "onProgress@1:73.0", "onState=ended"],
-        "a remote skip off the queue tells the move to the last file's end, then ended")
-  check(ended(remoteSeek: false) == ["onState=ended"], "a natural end tells ended alone")
-  check(ended(remoteSeek: true, duration: 0) == ["onState=ended"],
+  let toEnd = ["onRemoteMove@1:73.0", "onProgress@1:73.0", "onState=ended"]
+  check(ended(told: 73) == ["onState=ended"],
+        "a remote skip off the queue told its place as it was made: the last file's end is not told twice")
+  check(ended(told: 60) == toEnd && ended(told: 70) == toEnd && ended(told: 73, file: 0) == toEnd,
+        "one told elsewhere moves to the last file's end, then ended")
+  check(ended(told: 100) == toEnd, "so does one told past the end, the length not known yet as it was made")
+  check(ended(told: nil) == ["onState=ended"], "a natural end tells ended alone")
+  check(ended(told: 60, duration: 0) == ["onState=ended"],
         "with no known length there is no end to move to: ended alone")
+}
+
+// MARK: - A seek still landing (fe#724)
+
+do {
+  func rewind(_ max: Double, _ pausedFor: Double, seekOut: Bool = false) -> Double? {
+    TransportReports.resumeRewind(max: max, pausedFor: pausedFor, seekOut: seekOut)
+  }
+  check(rewind(10, 4) == 4 && rewind(10, 60) == 10, "a play steps back as long as the pause, up to the most")
+  check(rewind(0, 60) == nil && rewind(10, 0.5) == nil, "not with it off, nor after a blink")
+  check(rewind(10, 60, seekOut: true) == nil, "never over a seek still on its way, whoever made it")
+
+  func at(_ index: Int, _ position: Double) -> ClipTarget { ClipTarget(fileIndex: index, position: position) }
+  check(TransportReports.landed(at(1, 74.4), told: at(1, 74.4)) && TransportReports.landed(at(1, 73.6), told: at(1, 74.4))
+        && TransportReports.landed(at(1, 77), told: at(1, 74.4)),
+        "a remote seek that lands where it was told, give or take, moves nothing more")
+  check(!TransportReports.landed(at(1, 14), told: at(1, 74.4)) && !TransportReports.landed(at(1, 90), told: at(1, 74.4))
+        && !TransportReports.landed(at(2, 74.4), told: at(1, 74.4)),
+        "one that failed, or ran into another file, is told where it is")
 }
 
 // MARK: - A remote skip on an item not ready yet (fe#510, fe#543)
