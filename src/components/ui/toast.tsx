@@ -7,6 +7,7 @@ import { create } from 'zustand';
 
 import { useLayout } from '@/lib/layout';
 import { screenReaderOn, watchScreenReader } from '@/lib/screen-reader';
+import { useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
@@ -192,6 +193,7 @@ export function ToastHost({ bottomInset, topInset }: { bottomInset?: number; top
 function ToastCard({ item, atTop }: { item: ToastItem; atTop: boolean }) {
   const { t } = useTranslation();
   const themed = useThemeColors();
+  const largeText = useLargeText();
   const { id, title, description, action, onClose, closeLabel } = item;
 
   useEffect(() => {
@@ -199,6 +201,27 @@ function ToastCard({ item, atTop }: { item: ToastItem; atTop: boolean }) {
       AccessibilityInfo.announceForAccessibility(description ? `${title}. ${description}` : title);
     }
   }, [title, description]);
+
+  // Under large text the action goes below the words: beside them it leaves a phone's title a
+  // letter or two a line, and the toast grows down over the play button (fe#724).
+  const actionButton = action ? (
+    <Pressable
+      role="button"
+      onPress={() => {
+        dismissToast(id);
+        action.onPress();
+      }}
+      hitSlop={8}
+      className={cn(
+        'rounded-lg bg-primary-foreground/15 px-2.5 py-1.5 active:bg-primary-foreground/25',
+        Platform.select({
+          web: `cursor-pointer hover:bg-primary-foreground/25 ${FOCUS_RING_CLASS}`,
+        }),
+      )}
+    >
+      <Text className="font-sans-bold text-xs text-primary-foreground">{action.label}</Text>
+    </Pressable>
+  ) : null;
 
   return (
     <Animated.View
@@ -222,25 +245,11 @@ function ToastCard({ item, atTop }: { item: ToastItem; atTop: boolean }) {
           {description ? (
             <Text className="font-sans text-xs text-primary-muted-foreground">{description}</Text>
           ) : null}
+          {largeText && actionButton ? (
+            <View className="mt-1.5 flex-row">{actionButton}</View>
+          ) : null}
         </View>
-        {action ? (
-          <Pressable
-            role="button"
-            onPress={() => {
-              dismissToast(id);
-              action.onPress();
-            }}
-            hitSlop={8}
-            className={cn(
-              'rounded-lg bg-primary-foreground/15 px-2.5 py-1.5 active:bg-primary-foreground/25',
-              Platform.select({
-                web: `cursor-pointer hover:bg-primary-foreground/25 ${FOCUS_RING_CLASS}`,
-              }),
-            )}
-          >
-            <Text className="font-sans-bold text-xs text-primary-foreground">{action.label}</Text>
-          </Pressable>
-        ) : null}
+        {largeText ? null : actionButton}
         <Pressable
           role="button"
           accessibilityLabel={closeLabel ?? t('ui.toast.dismiss')}

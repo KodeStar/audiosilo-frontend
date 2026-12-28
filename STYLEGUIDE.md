@@ -564,7 +564,7 @@ in listening, Switch profile, appearance), Books (cover, server, progress), Seri
 ### Toast, Dialog, Banner, Notice
 Toasts are ink, one line + one description + at most one action (Undo, Add note, Show); bottom-right (above the
 tab bar on phone; over a phone's full player under large text, below its header, clear of the play button,
-unless a sheet is open).
+unless a sheet is open). Under large text the action sits below the words, not beside them.
 Dialogs radius 20 with a 40 px tinted icon badge; on phone they become bottom sheets. Banners sit under
 the top bar for app-wide states. Notices (icon tile + bold headline + one sentence + at most two actions)
 explain local situations; under large text the tile sits above the words.

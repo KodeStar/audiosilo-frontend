@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
 import { AccessibilityInfo, Platform } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import * as screenReader from '@/lib/screen-reader';
+import { setFontScale } from '@/testing/font-scale';
 
 import { dismissToast, pauseToast, resumeToast, toast, toastDuration, ToastHost } from './toast';
 
@@ -68,6 +69,27 @@ describe('toast / ToastHost', () => {
     await fireEvent.press(screen.getByRole('button', { name: 'Undo' }));
     expect(onPress).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('Back where you were')).toBeNull();
+  });
+
+  it('puts the action below the words under large text, beside them otherwise', async () => {
+    const actionIsUnderTheWords = async (fontScale: number) => {
+      await setFontScale(fontScale);
+      let id = 0;
+      await act(async () => {
+        id = toast({ title: 'Bookmark added', action: { label: 'Add note', onPress: jest.fn() } });
+      });
+      const words = within(screen.getByText('Bookmark added').parent!);
+      const under = words.queryByRole('button', { name: 'Add note' }) !== null;
+      await act(async () => dismissToast(id));
+      return under;
+    };
+    await mountHost();
+    try {
+      expect(await actionIsUnderTheWords(1)).toBe(false);
+      expect(await actionIsUnderTheWords(1.3)).toBe(true);
+    } finally {
+      await setFontScale(1);
+    }
   });
 
   it('tells onClose when closed by hand (an answer), not when its action runs or it times out', async () => {
