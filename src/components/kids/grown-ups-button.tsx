@@ -11,6 +11,7 @@ import Animated, {
 
 import { Icon } from '@/components/ui/icon';
 import { FOCUS_RING_OFFSET_CLASS, Text } from '@/components/ui/text';
+import { drawingPointerEvents } from '@/components/ui/touch-target';
 import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
@@ -87,12 +88,12 @@ export function GrownUpsButton({ onExit }: { onExit: () => void }) {
       {reduced ? null : (
         <Animated.View
           testID="kids-grown-ups-fill"
-          pointerEvents="none"
+          pointerEvents={drawingPointerEvents()}
           className="absolute bottom-0 left-0 top-0 bg-foreground/15"
           style={fillStyle}
         />
       )}
-      <View className="flex-row items-center gap-2" pointerEvents="none">
+      <View className="flex-row items-center gap-2" pointerEvents={drawingPointerEvents()}>
         <Icon name="key" size={18} color={themed.foreground} />
         <Text className="font-sans-semibold text-base text-foreground">
           {holding ? t('kids.grownUps.holding') : t('kids.grownUps.button')}

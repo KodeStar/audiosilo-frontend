@@ -47,6 +47,7 @@ jest.mock('@/playback/store', () => {
 /* eslint-disable import/first */
 import { formatWallClock } from '@/lib/format';
 import { setFontScale } from '@/testing/font-scale';
+import { hasStop, onAndroid } from '@/testing/touch-target';
 import { usePlayer } from '@/playback/store';
 import { useSettings } from '@/stores/settings';
 
@@ -262,6 +263,14 @@ describe('seekTextureKey', () => {
 describe('SeekTimes', () => {
   beforeEach(() => jest.useFakeTimers({ now: new Date(2026, 9, 5, 21, 40) }));
   afterEach(() => jest.useRealTimers());
+
+  // fe#739: loose, touching them focused the whole column of controls.
+  it('makes the times one stop of their own on Android', () =>
+    onAndroid(async () => {
+      await render(<SeekTimes elapsed={120} length={600} rate={1} />);
+      for (const text of ['2:00', '-8:00', /left in the chapter/])
+        expect(hasStop(screen.getByText(text))).toBe(true);
+    }));
 
   it('says the time left in the chapter at the speed, and when it ends', async () => {
     await render(<SeekTimes elapsed={120} length={1380 * 1.25 + 120} rate={1.25} />);

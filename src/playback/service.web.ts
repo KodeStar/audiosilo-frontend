@@ -957,9 +957,16 @@ class WebPlaybackService implements PlaybackService {
 
   /** A seek from the OS media controls: through the store when it listens, so the resume
    * floor and the save treat it like any deliberate seek. */
-  private seekFromOs(positionInTrack: number, relative = false) {
-    if (this.remoteSeek) this.remoteSeek(positionInTrack, relative);
+  private seekFromOs(positionInTrack: number) {
+    if (this.remoteSeek) this.remoteSeek(positionInTrack);
     else void this.seekTo(positionInTrack);
+  }
+
+  /** Back and Forward from the OS media controls: the store's skip, which crosses into the file
+   * before or after (this engine alone knows no more than its own file). */
+  private skipFromOs(delta: number) {
+    if (this.remoteSeek) this.remoteSeek(delta, true);
+    else void this.seekTo(Math.max(0, this.snapshot.position + delta));
   }
 
   getSnapshot() {
@@ -986,10 +993,10 @@ class WebPlaybackService implements PlaybackService {
         void this.pause();
       });
       navigator.mediaSession.setActionHandler('seekbackward', () =>
-        this.seekFromOs(Math.max(0, this.snapshot.position - this.config.jumpBackward), true),
+        this.skipFromOs(-this.config.jumpBackward),
       );
       navigator.mediaSession.setActionHandler('seekforward', () =>
-        this.seekFromOs(this.snapshot.position + this.config.jumpForward, true),
+        this.skipFromOs(this.config.jumpForward),
       );
       // Headphones' double and triple press and a keyboard's media keys: the listener's
       // choice (fe#247), so the store runs it.

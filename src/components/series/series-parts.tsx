@@ -309,7 +309,12 @@ export function EntryList({
                 author={copy.book?.author}
               />
             ) : (
-              <GhostCover title={title} position={e.title ? e.position : undefined} width={cover} />
+              <GhostCover
+                title={title}
+                position={e.title ? e.position : undefined}
+                width={cover}
+                decorative
+              />
             )}
             <View className="min-w-0 flex-1 gap-0.5">
               <Text variant="label" className="text-[15px] web:text-[0.9375rem]" numberOfLines={2}>
@@ -326,7 +331,11 @@ export function EntryList({
             </View>
           </>
         );
-        const label = [title, line].filter(Boolean).join(', ');
+        // The number is drawn beside the row and on a ghost's cover, so the row says it (a book
+        // without a title is already called by it).
+        const number =
+          e.title && e.position ? t('covers.bookNumber', { position: e.position }) : '';
+        const label = [title, number, line].filter(Boolean).join(', ');
         return (
           <View
             key={e.key}

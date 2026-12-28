@@ -32,6 +32,7 @@ export function GhostCover({
   width,
   server,
   note: noteOverride,
+  decorative = false,
   className,
 }: {
   title: string;
@@ -42,6 +43,9 @@ export function GhostCover({
   server?: string;
   /** A source-specific absence note, when only one server's holdings are known. */
   note?: string;
+  /** Inside a button that says all this itself: hidden from a screen reader, or the cover is a
+   * stop of its own there and takes a touch on it from the button (fe#739). */
+  decorative?: boolean;
   className?: string;
 }) {
   const { t } = useTranslation();
@@ -55,13 +59,19 @@ export function GhostCover({
   const fs = (k: number, min: number) => Math.max(min, Math.round(width * k));
   return (
     <View
-      accessible
-      accessibilityRole="image"
-      accessibilityLabel={
-        has
-          ? t('covers.ghostLabelNumbered', { title, position, note })
-          : t('covers.ghostLabel', { title, note })
-      }
+      {...(decorative
+        ? {
+            'aria-hidden': true,
+            accessibilityElementsHidden: true,
+            importantForAccessibility: 'no-hide-descendants',
+          }
+        : {
+            accessible: true,
+            accessibilityRole: 'image',
+            accessibilityLabel: has
+              ? t('covers.ghostLabelNumbered', { title, position, note })
+              : t('covers.ghostLabel', { title, note }),
+          })}
       style={{ width, height: width }}
       className={cn(
         'items-center justify-center overflow-hidden rounded-cover border-[1.5px] border-dashed',

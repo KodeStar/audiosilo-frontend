@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ScrollView, useWindowDimensions, View } from 'react-native';
+import { ScrollView, useWindowDimensions, View, type ViewInstance } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -14,15 +14,16 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useBook } from '@/api/hooks';
 import { BookCover } from '@/components/library/book-cover';
 import { CoverWash } from '@/components/library/cover-wash';
-import { setPlayerHeader } from '@/components/shell/shell-metrics';
+import { setPlayerHeader, setPlayerTransportHigh } from '@/components/shell/shell-metrics';
 import { AnimatedPressable } from '@/components/ui/animated-pressable';
 import { Icon } from '@/components/ui/icon';
 import { Spinner } from '@/components/ui/spinner';
 import { Text } from '@/components/ui/text';
+import { ownStop } from '@/components/ui/touch-target';
 import { useBehindModalProps } from '@/components/ui/modal-layer';
 import { chapterLabel } from '@/lib/chapter-label';
 import { useLayout } from '@/lib/layout';
-import { linesFor, useFontScale, useLargeText } from '@/lib/text-scale';
+import { isLargeText, linesFor, useFontScale, useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { prettifyChapterTitle } from '@/playback/prettify-title';
 import { selectCurrentChapter, selectIsPlaying, usePlayer } from '@/playback/store';
@@ -40,7 +41,12 @@ import {
   PlayerHeader,
   PlayerStatusLine,
 } from './player-parts';
-import { PageScrollContext, usePageScrollSource } from './page-scroll';
+import {
+  type PageScroll,
+  PageScrollContext,
+  useOffsetInPage,
+  usePageScrollSource,
+} from './page-scroll';
 import { PlayerSheetHost } from './player-sheet-host';
 import { usePlayerSheets } from './player-sheets';
 import {
@@ -127,13 +133,73 @@ function PlayerTitles({ phone, onChapters }: { phone: boolean; onChapters: () =>
           <Icon name="chevron-down" size={18} color={themed.mutedForeground} />
         </AnimatedPressable>
       ) : (
-        <Text variant="display" accessibilityRole="header" className={titleClass} numberOfLines={2}>
+        <Text
+          {...ownStop()}
+          variant="display"
+          accessibilityRole="header"
+          className={titleClass}
+          numberOfLines={2}
+        >
           {heading}
         </Text>
       )}
-      <Text variant="muted" className="text-center" numberOfLines={linesFor(1, large)}>
+      <Text
+        {...ownStop()}
+        variant="muted"
+        className="text-center"
+        numberOfLines={linesFor(1, large)}
+      >
         {author ? `${title} · ${author}` : title}
       </Text>
+    </View>
+  );
+}
+
+/**
+ * Around the transport row. `on` (a phone under large text, where the toasts sit below the
+ * header), it says when the page is scrolled so far that there is more room under the row than
+ * over it, so they go to the bottom instead of over the play button (`ShellToastHost`, fe#740).
+ * One tree whether on or not: a wrapper that came and went with the text size or the layout
+ * would mount the row again, and drop the keyboard focus on it.
+ */
+function TransportSide({
+  page,
+  on,
+  children,
+}: {
+  page: PageScroll;
+  on: boolean;
+  children: ReactNode;
+}) {
+  const self = useRef<ViewInstance>(null);
+  const { bottom: inset } = useSafeAreaInsets();
+  const [height, setHeight] = useState(0);
+  const { top, measure } = useOffsetInPage(page, self, on);
+  useEffect(() => {
+    if (!on || top === null || height === 0) return;
+    const publish = () => {
+      const { y, height: visible } = page.get();
+      const over = top - y;
+      // Unknown (0) until the page is laid out: not high.
+      setPlayerTransportHigh(visible > 0 && visible - inset - (over + height) > over);
+    };
+    publish();
+    return page.subscribe(publish);
+  }, [on, page, top, height, inset]);
+  useEffect(() => {
+    if (!on) return;
+    return () => setPlayerTransportHigh(false);
+  }, [on]);
+  return (
+    <View
+      ref={self}
+      testID="player-transport"
+      onLayout={(e) => {
+        setHeight(e.nativeEvent.layout.height);
+        measure();
+      }}
+    >
+      {children}
     </View>
   );
 }
@@ -278,7 +344,9 @@ export function PlayerView({ onClose }: { onClose: () => void }) {
           />
           <PlayerBookTimeline pins={pins} onTip={setTimelineTip} />
         </View>
-        <TransportControls size={transportSize} room={room} className="py-1" />
+        <TransportSide page={pageScroll} on={phone && isLargeText(fontScale)}>
+          <TransportControls size={transportSize} room={room} className="py-1" />
+        </TransportSide>
         <PlayerErrorLine />
         <PlayerActions wide={!phone} upNext={!desktop} />
         {phone ? <CompanionChips /> : null}
@@ -322,8 +390,8 @@ export function PlayerView({ onClose }: { onClose: () => void }) {
         <ScrollView
           testID="player-page"
           {...behind}
-          // The tablet's long inline Chapters list follows the page's scroll (`PageRows`). Fed
-          // on a phone too, so a page turned into a tablet's knows where it is.
+          // The tablet's long inline Chapters list follows the page's scroll (`PageRows`), and
+          // on a phone under large text the toasts do (`TransportSide`).
           {...pageScrollProps}
           className="flex-1"
           contentContainerClassName={

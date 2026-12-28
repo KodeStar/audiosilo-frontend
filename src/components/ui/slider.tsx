@@ -3,7 +3,8 @@ import { GestureDetector } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 
 import { FOCUS_RING_CLASS } from '@/components/ui/text';
-import { drawingPointerEvents, useSliderControl } from '@/components/ui/use-slider-control';
+import { drawingPointerEvents } from '@/components/ui/touch-target';
+import { useSliderControl } from '@/components/ui/use-slider-control';
 import { cn } from '@/lib/utils';
 import { colors } from '@/theme/tokens';
 import { useThemeColors } from '@/theme/use-theme-colors';

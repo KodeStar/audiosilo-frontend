@@ -2635,7 +2635,8 @@ media GETs only.
   speed's skips or a file running on into the next. `onRateChange` (iOS's rate command, CarPlay's
   rate button, an Android controller; already applied) sets `rate` (clamped; only an out-of-range
   speed goes back to the engine) and persists. The web has neither: its Media Session seeks go
-  through the store (`onRemoteSeek`) before the element moves.
+  through the store (`onRemoteSeek`) before the element moves, its Back and Forward as seconds to
+  skip by (`skipSeconds`), so they cross file edges as the app's buttons do.
 - **The iOS engine is split into files** (`modules/audiosilo-player/ios/`, read their comments
   before touching them): `AudiosiloPlayerModule.swift` is only the Expo module definition;
   `AudioEngine.swift` is the engine (one per module, `AudioEngine.shared` for CarPlay);
@@ -6370,7 +6371,10 @@ tokens, type and components; its section 17 maps them onto these files.
     it never scrolls or cuts a label. A stepper whose row is wider than its room under
     large text puts its value above its buttons (`StepperFrame`). The desktop top bar
     drops its destinations to icons when their labels do not fit its middle
-    (`tabLabelsFit`), as the tablet's are.
+    (`destinationsFit`), as the tablet's are; where even the icons do not fit (a tablet at 200 %, a
+    long server line), the mark drops the product's name and the server line. Both are asked
+    against the middle's width WITH the name, shown or not, so neither flickers; a layout event
+    reads what shows from a ref (`shown`), as the web's measure lands after a later render.
   - **Controls scale, capped**: the player's transport and scrubber follow the scale up to
     `CONTROL_MAX_SCALE` (1.5) and shrink back to fit the room (`controlScale(size, scale,
     room)`, `transport-controls.tsx`), so the player fits a 320-wide phone at the largest
@@ -6439,11 +6443,20 @@ tokens, type and components; its section 17 maps them onto these files.
     Trigger, and the alert's focus-in only to its own Cancel part, neither of which callers
     use). A new full-page root that can sit
     behind a sheet, or that opens a Dialog, Select or menu of its own, spreads the props too.
-  - **Exploring by touch on Android** (fe#724): a `pointerEvents="none"` view under the finger
-    keeps TalkBack from focusing the control around it (Android's `ViewGroup` leaves the hover
-    report to its child, which React Native never hands it). So what is drawn inside a slider (the
-    bars, playhead, pins, thumb) takes `drawingPointerEvents()` (`use-slider-control.ts`), never a
-    plain `none`; the slider's gestures get the touch either way.
+  - **Exploring by touch on Android** (fe#724, fe#739): a `pointerEvents="none"` view under the
+    finger keeps TalkBack from focusing the control around it (Android's `ViewGroup` leaves the
+    hover report to its child, which React Native never hands it). So what is only drawn INSIDE a
+    control, or inside a chart read as one image (a slider's bars and thumb, a tile's covers and
+    badges, a progress ring, a story's ground), takes `drawingPointerEvents()`
+    (`touch-target.ts`), never a plain `none`; the control gets the press either way. A layer
+    BESIDE the control it lies over (an edge fade, a tooltip, a dock's bookmark tick, a card's
+    foot) keeps `none`: `auto` would take that control's touches, and the hover falls through to
+    it already. So does what has no control around it (a page's wash, a loading spinner, a hidden
+    measuring copy). A `GhostCover` inside a labelled button is `decorative`: else it is a stop of
+    its own and takes the touch. `<Text>` has no `pointerEvents` on Android: nothing to do there.
+    Plain words among controls in a scrolled page make TalkBack focus the whole block around them
+    and read every loose word in it: the full player's titles, status line, times row and grace
+    card spread `ownStop()` (`touch-target.ts`), one stop each on Android.
   - **Toasts** (`toast.tsx`, `toastDuration`): with a screen reader on
     (`src/lib/screen-reader.ts`), a toast with an action stays until dismissed and a
     plain one stays three times as long; on the web pointer hover and focus pause it.
@@ -7426,8 +7439,14 @@ under their empty state).
   tablet/desktop with nothing loaded and over a root modal: just above the home indicator). Over a
   phone's full player under large text they sit below its header instead (`toastTopOffset`, the
   header's bottom edge published by `PlayerView`, `setPlayerHeader`): there the toast and the
-  controls both grow, and one at the bottom covered the play button (fe#724). Not while one of the
-  player's sheets is open (`usePlayerSheets`): there it covered the sheet's title row and Close.
+  controls both grow, and one at the bottom covered the play button (fe#724). Scrolling brings the
+  transport row up under the header, so the toast goes to the side of the row with more room
+  (fe#740): `TransportSide`, always around the row (a wrapper that came and went would drop the
+  keyboard focus on it) but `on` only on a phone under large text, works it out from the row's
+  place in the page (`useOffsetInPage`) less the scroll and publishes only the answer
+  (`playerTransportHigh`), so a scroll writes and renders nothing until the side changes. Not
+  while one of the player's sheets is open (`usePlayerSheets`): there it covered the sheet's title
+  row and Close.
   The web mini player sits on its tab bar through a `100%` bottom offset, no measured height. The
   accessory renders nothing on tablet/desktop (iOS mounts both placements behind the hidden bar).
 - **The device's online signal** (`src/lib/device-online.ts`): `useDeviceOnline()` / `watchDeviceOnline()`

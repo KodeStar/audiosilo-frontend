@@ -85,3 +85,17 @@ describe('a ghost with a release date', () => {
     expect(screen.queryByText(/^Out /)).toBeNull();
   });
 });
+
+it('says the book number in a row, and keeps its ghost cover out of a screen reader', async () => {
+  await render(
+    <EntryList
+      pageLibraryId={1}
+      entries={[ghost({}), ghost({ key: 'w:y', position: '7', title: undefined })]}
+    />,
+  );
+  const rows = screen.getAllByLabelText(/Book/).map((n) => n.props.accessibilityLabel as string);
+  // One stop a row: the covers aren't stops of their own.
+  expect(rows).toHaveLength(2);
+  expect(rows[0]).toMatch(/^Book Six, Book 6, /);
+  expect(rows[1]).toMatch(/^Book 7, (?!Book)/);
+});

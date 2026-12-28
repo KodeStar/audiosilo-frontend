@@ -7,6 +7,7 @@ import { useOptionalApi } from '@/api/provider';
 import { coverSizeFor } from '@/components/library/book-cover';
 import { GhostCover } from '@/components/library/ghost-cover';
 import { CoverImage } from '@/components/ui/cover-image';
+import { drawingPointerEvents } from '@/components/ui/touch-target';
 import { fnv1a } from '@/lib/fnv1a';
 import { railPositionLabel } from '@/lib/series-position';
 import type { SourcedUpcomingItem } from '@/lib/upcoming';
@@ -42,6 +43,8 @@ export function UpcomingCover({ item, width }: { item: SourcedUpcomingItem; widt
       position={railPositionLabel(item.series.position)}
       width={width}
       note={t('upcoming.fromServer', { server: item.connectionName })}
+      // The tile or row around it carries the name and the same words.
+      decorative
     />
   );
   if (!uri || failed === uri) return ghost;
@@ -49,7 +52,7 @@ export function UpcomingCover({ item, width }: { item: SourcedUpcomingItem; widt
     <View style={{ width, height: width }}>
       {ghost}
       <View
-        pointerEvents="none"
+        pointerEvents={drawingPointerEvents()}
         aria-hidden
         className="absolute inset-0 overflow-hidden rounded-cover"
       >

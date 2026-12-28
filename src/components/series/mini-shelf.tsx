@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 
 import { Skeleton } from '@/components/ui/skeleton';
+import { drawingPointerEvents } from '@/components/ui/touch-target';
 import { hashString } from '@/lib/monogram';
 import { useDomId } from '@/lib/use-dom-id';
 import { useThemeColors } from '@/theme/use-theme-colors';
@@ -94,7 +95,10 @@ function Ledge({ top }: { top: number }) {
   const themed = useThemeColors();
   const id = useDomId('ledge');
   return (
-    <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top }}>
+    <View
+      pointerEvents={drawingPointerEvents()}
+      style={{ position: 'absolute', left: 0, right: 0, top }}
+    >
       <View
         className="border-b-2 border-t border-b-foreground/10 border-t-card/70 bg-shelf-edge"
         style={{ height: LEDGE }}

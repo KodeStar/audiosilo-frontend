@@ -16,6 +16,7 @@ import {
 import { HORIZONTAL_SCROLLER } from '@/components/ui/horizontal-scroller';
 import { Icon, type IconName } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
+import { ownStop } from '@/components/ui/touch-target';
 import { openUpNext } from '@/components/upnext/up-next-store';
 import { useUpNextBadge } from '@/components/upnext/use-up-next';
 import { sameConnection } from '@/lib/connection-id';
@@ -225,7 +226,7 @@ export function PlayerStatusLine() {
     left,
   ].filter(Boolean);
   return (
-    <View className="min-h-[34px] flex-row items-center justify-center gap-1.5 px-2">
+    <View {...ownStop()} className="min-h-[34px] flex-row items-center justify-center gap-1.5 px-2">
       {sync ? <Icon name={sync.icon} size={13} color={themed.mutedForeground} /> : null}
       <Text
         variant="caption"
@@ -476,7 +477,11 @@ export function PlayerErrorLine() {
   const error = usePlayer((s) => s.snapshot.state === 'error');
   if (!error) return null;
   return (
-    <View className="flex-row items-center justify-center gap-1.5" accessibilityLiveRegion="polite">
+    <View
+      {...ownStop()}
+      className="flex-row items-center justify-center gap-1.5"
+      accessibilityLiveRegion="polite"
+    >
       <Icon name="circle-exclamation" size={13} color={themed.destructive} />
       <Text variant="caption" className="text-destructive">
         {t('player.full.errorLine')}

@@ -74,7 +74,7 @@ export function UpNextButton({ variant }: { variant: 'bar' | 'header' | 'dock' }
           importantForAccessibility="no-hide-descendants"
           accessibilityElementsHidden
           className={cn(
-            'absolute min-h-[17px] min-w-[17px] items-center justify-center rounded-full border-2 border-background bg-primary px-1',
+            'absolute min-h-[17px] min-w-[17px] items-center justify-center rounded-full border-2 border-background bg-primary px-1 web:px-[min(0.25rem,5px)]',
             variant === 'header' ? 'right-0.5 top-1' : 'right-0 top-0.5',
           )}
         >
@@ -84,7 +84,7 @@ export function UpNextButton({ variant }: { variant: 'bar' | 'header' | 'dock' }
           <Text
             style={tabularNums}
             maxFontSizeMultiplier={SLOT_TEXT_MAX_SCALE}
-            className="font-sans-bold text-[10px] web:text-[0.625rem] leading-[12px] web:leading-[0.75rem] text-primary-foreground"
+            className="font-sans-bold text-[10px] web:text-[length:min(0.625rem,13px)] leading-[12px] web:leading-[length:min(0.75rem,15.6px)] text-primary-foreground"
           >
             {badgeText(count)}
           </Text>

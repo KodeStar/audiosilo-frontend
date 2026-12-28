@@ -1,6 +1,8 @@
 import { useMemo } from 'react';
 import Svg, { Circle, Path } from 'react-native-svg';
 
+import { drawingPointerEvents } from '@/components/ui/touch-target';
+
 import { type ClockPetal, clockGeometry, clockPetals, clockRings } from './stats-model';
 
 /**
@@ -25,7 +27,7 @@ export function ClockFace({
   const petals = useMemo(() => clockPetals(hours, size), [hours, size]);
   const { c } = clockGeometry(size);
   return (
-    <Svg width={size} height={size} pointerEvents="none">
+    <Svg width={size} height={size} pointerEvents={drawingPointerEvents()}>
       {clockRings(size).map((r) => (
         <Circle
           key={r}

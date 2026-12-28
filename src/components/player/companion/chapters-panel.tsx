@@ -1,13 +1,4 @@
-import {
-  memo,
-  type ReactNode,
-  useCallback,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from 'react';
+import { memo, type ReactNode, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   FlatList,
@@ -35,7 +26,7 @@ import { wholeSecondsLeft } from '@/playback/time-left';
 import { tabularNums } from '@/theme/tabular-nums';
 import { useThemeColors } from '@/theme/use-theme-colors';
 
-import { type PageScroll, usePageScroll } from '../page-scroll';
+import { type PageScroll, useOffsetInPage, usePageScroll } from '../page-scroll';
 import { SeekPressable } from '../seek-lock';
 import { trackLabel } from '../transport';
 import { chapterRows, type ChapterRow } from './companion-model';
@@ -108,31 +99,7 @@ function PageRows({
 }) {
   const { height: windowHeight } = useWindowDimensions();
   const self = useRef<ViewInstance>(null);
-  const [top, setTop] = useState<number | null>(null);
-  // Both measured in the same pass, so a scroll moves them alike and the difference holds.
-  const measure = useCallback(() => {
-    const view = self.current;
-    const origin = page.origin();
-    if (!view || !origin) return;
-    let listY: number | undefined;
-    let originY: number | undefined;
-    const done = () => {
-      if (listY !== undefined && originY !== undefined) setTop(listY - originY);
-    };
-    origin.measureInWindow((_x, y) => {
-      originY = y;
-      done();
-    });
-    view.measureInWindow((_x, y) => {
-      listY = y;
-      done();
-    });
-  }, [page]);
-  const layoutOf = () => page.get().layout;
-  const layout = useSyncExternalStore(page.subscribe, layoutOf, layoutOf);
-  // Before the paint (the new architecture reads layout synchronously here): a list that
-  // mounts while the page is scrolled far down never shows the spacer where its rows go.
-  useLayoutEffect(() => measure(), [layout, measure]);
+  const { top, measure } = useOffsetInPage(page, self);
   const rows = () => {
     const { y, height } = page.get();
     return inlineRows(count, rowHeight, top, y, height || windowHeight);
