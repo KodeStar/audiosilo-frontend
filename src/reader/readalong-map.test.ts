@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { locate } from '@/playback/book-queue';
 
 import {
@@ -8,6 +11,7 @@ import {
   MAX_READALONG_CFI_BYTES,
   parseReadalongMap,
   readerMapOf,
+  START_SLACK_S,
   timeAtCfi,
 } from './readalong-map';
 import type { BookAudio } from './book-audio';
@@ -206,6 +210,25 @@ describe('mapOnAudio (fe#725)', () => {
     expect(placed.map(([start]) => locate(starts, start).index)).toEqual(lengths.map((_, i) => i));
   });
 
+  // A map's times are rounded to 0.01 s: on the very files it was made with, about half of the
+  // first sentences come out a few milliseconds before their file (fe#732).
+  it("puts a file's first sentence in that file when no file moved, and leaves the rest", () => {
+    const lengths = files(100.004, 100.004, 100.004);
+    const spans = [span(99, 100), span(100, 102), span(102, 103), span(200.01, 201)];
+    const map = mapOf(lengths, spans);
+    const placed = mapOnAudio(map, audioOf(lengths));
+    expect(times(placed)).toEqual([
+      [99, 100],
+      [100.004, 102],
+      [102, 103],
+      [200.01, 201],
+    ]);
+    expect(placed.sections[0].spans[0]).toBe(spans[0]);
+    expect(mapOnAudio(map, audioOf(lengths))).toBe(placed);
+    const alone = mapOf(lengths, [spans[0], spans[2]]);
+    expect(mapOnAudio(alone, audioOf(lengths))).toBe(alone);
+  });
+
   it('places every sentence whatever order the map lists them in', () => {
     const map = mapOf(files(10, 10, 10), [span(25, 26), span(5, 6), span(15, 16)]);
     expect(times(mapOnAudio(map, audioOf(files(9, 9, 9))))).toEqual([
@@ -261,6 +284,12 @@ describe('cfiAt', () => {
     expect(cfiAt(map, 13)).toBe('epubcfi(/6/4!/4/4)');
     expect(cfiAt(map, 20)).toBe('epubcfi(/6/4!/4/2)');
     expect(cfiAt(map, 9.5)).toBe('epubcfi(/6/2!/4/2)');
+    // A player at a sentence's start can say a millisecond less.
+    expect(cfiAt(map, 11.999)).toBe('epubcfi(/6/4!/4/4)');
+  });
+  it('starts a sentence as early as the reader document lights it', () => {
+    const reader = readFileSync(join(__dirname, '../../reader/src/readalong.js'), 'utf8');
+    expect(reader).toContain(`export const START_SLACK = ${START_SLACK_S};`);
   });
   it('names nothing before the first sentence', () => {
     expect(cfiAt(map, 1)).toBeUndefined();

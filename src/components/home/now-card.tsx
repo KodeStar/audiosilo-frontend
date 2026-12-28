@@ -41,7 +41,8 @@ import { percentHeard } from '@/lib/progress-view';
 import { linesFor, useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { bookSeriesNumber } from '@/lib/series-position';
-import { useDelayed } from '@/lib/use-delayed';
+import { useOutOfReach } from '@/lib/server-away';
+import { useHoldFigures } from '@/lib/use-delayed';
 import { useWidth } from '@/lib/use-width';
 import { fileOf } from '@/playback/book-queue';
 import { type PlacedProgress, savedTimeline } from '@/playback/progress-sync';
@@ -65,9 +66,6 @@ import {
 /** The live position is read in steps this long, so the card redraws every few
  * seconds rather than on every engine tick (its figures are minutes). */
 const LIVE_STEP_S = 10;
-
-/** How long the card's figures wait for the book's chapters. */
-const FIGURES_WAIT_MS = 2_000;
 
 /**
  * Home's hero (STYLEGUIDE section 8, "Now card"): the book the listener is on, on a card
@@ -179,13 +177,10 @@ function NowCardBody({ at, saved, playable }: NowCardProps) {
     loaded ? (s.nowPlaying?.queue.offsets[s.snapshot.trackIndex] ?? 0) : 0,
   );
 
-  const savedPlace = savedTimeline(saved, chapterData, book?.duration);
+  const outOfReach = useOutOfReach()(at.connectionId);
+  const savedPlace = savedTimeline(saved, chapterData, book?.duration, outOfReach);
   const total = queue?.total || savedPlace.total;
-  // The figures wait for the chapters they are counted on: shown from the save's own length,
-  // the percent changed as they landed. Not for long, on a server slow to answer.
-  const counting = chaptersLoading && !queue;
-  const waitedEnough = useDelayed(counting, FIGURES_WAIT_MS);
-  const holdFigures = counting && !waitedEnough;
+  const holdFigures = useHoldFigures(chaptersLoading && !queue);
   // While a book is still loading the player reports 0: keep the saved place until it
   // has really moved. The saved place as Resume plays it: this device's file place read on
   // these chapters' files (`savedTimeline`).

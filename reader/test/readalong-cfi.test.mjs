@@ -279,6 +279,13 @@ test('a tap on a sentence seeks to its start and follows', async () => {
   // A sample from before the player moved is ignored; the clock stays at the tap.
   r.readalong.position({ t: spans[2].start + 1, rate: 1, playing: true });
   assert.ok(Math.abs(r.readalong.state().t - spans[6].start) < 0.5);
+  // The player reports the place it took a hair short of the sentence, while it plays and once
+  // it is paused there: the tapped sentence stays lit, never the one before it (fe#732).
+  for (const playing of [true, false]) {
+    r.readalong.position({ t: spans[6].start - 0.001, rate: 1, playing });
+    await r.tick();
+    assert.deepEqual(r.view.annotations, [spans[6].cfi], `playing ${playing}`);
+  }
   delete chapter.doc.caretRangeFromPoint;
 });
 

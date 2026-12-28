@@ -148,6 +148,7 @@ jest.mock('@/api/hooks', () => ({
   useSetRating: () => ({ mutateAsync: jest.fn(), isPending: false }),
 }));
 jest.mock('@/api/provider', () => ({
+  queryClient: new (jest.requireActual('@tanstack/react-query').QueryClient)(),
   useOptionalApi: () => null,
   // The route's scope ('' for a link without `?connection=`) falls back to the default.
   useCid: (id?: string) => id ?? (mockScope || 'home'),

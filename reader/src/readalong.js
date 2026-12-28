@@ -31,6 +31,11 @@ import { clickTaken } from './taps.js';
  * highlight does not flicker off between sentences; a longer gap (music, a passage the
  * text does not have) shows none. */
 export const HOLD_GAP = 2;
+/** A sentence counts as started this long (seconds) before its time. The place a player reports
+ * after a seek to a sentence's start can be a little short of it (whole milliseconds of its
+ * file, or the start of the audio frame there), and on time alone the sentence before was lit,
+ * for as long as the player stayed paused there (fe#732). One tick: too short to see. */
+export const START_SLACK = 0.05;
 /** A sample this far (seconds) from where the clock says the narration is, is a seek. */
 export const JUMP = 3;
 /** The clock never runs further than this (seconds) past its last sample. */
@@ -116,21 +121,24 @@ function lastAtOrBefore(n, atOrBefore) {
   return ans;
 }
 
+/** The last span started at whole-book time `t` (within START_SLACK of its start), or -1. */
+const lastStarted = ({ starts }, t) =>
+  lastAtOrBefore(starts.length, (i) => starts[i] <= t + START_SLACK);
+
 /**
- * The span to highlight at whole-book time `t`, or -1: the last one starting at or before
- * `t` (a binary search), while `t` is within `holdGap` of its end.
+ * The span to highlight at whole-book time `t`, or -1: the last one started (`lastStarted`),
+ * while `t` is within `holdGap` of its end.
  */
 export function spanAt(idx, t, holdGap = HOLD_GAP) {
-  const { starts, spans } = idx;
-  const ans = lastAtOrBefore(starts.length, (i) => starts[i] <= t);
+  const ans = lastStarted(idx, t);
   if (ans < 0) return -1;
-  return t <= spans[ans].end + holdGap ? ans : -1;
+  return t <= idx.spans[ans].end + holdGap ? ans : -1;
 }
 
 /** The first span starting after whole-book time `t` (where the narration goes on from a
  * gap), or -1. */
 export function spanAfter(idx, t) {
-  const next = lastAtOrBefore(idx.starts.length, (i) => idx.starts[i] <= t) + 1;
+  const next = lastStarted(idx, t) + 1;
   return next < idx.starts.length ? next : -1;
 }
 

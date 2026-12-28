@@ -5953,6 +5953,9 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       // play pressed again while this one still asks looks the place up again, never reloading the
       // book at the 0 it shows.
       const { connectionId, libraryId, book, chapterData } = lastPlayRequest;
+      // A start of a file the listener chose since (`placeShown`), as no save holds a 0:00: the
+      // lookup would find the place before it. Any other place chosen is saved, and found.
+      const chosenStart = get().nowPlaying && !placeUnread(get()) && selectBookPosition(get()) <= 0;
       // Like the reload below, never rejects (its callers are presses): a start that fails
       // shows where the book is, in its error state.
       await get()
@@ -5962,7 +5965,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
           book,
           chapterData,
           undefined,
-          undefined,
+          chosenStart ? get().snapshot.trackIndex : undefined,
           undefined,
           undefined,
           undefined,
@@ -7698,7 +7701,7 @@ export const selectIsTransportLive = (s: PlayerState): boolean =>
 export const selectIsEnded = (s: PlayerState): boolean => s.snapshot.state === 'ended';
 
 /** The loaded book's length for a percent heard: the queue's, but a partial queue's is the
- * book's on its server when known, as its saves send, so the player's
- * percent is Home's. */
+ * book's on its server when known, as its saves send. Home and the lists count on the
+ * download's own length while the server is away, so their percent can be higher then. */
 export const selectBookLength = (s: PlayerState): number =>
   s.nowPlaying ? bookLengthOf(s.nowPlaying.queue) : 0;

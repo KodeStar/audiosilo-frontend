@@ -6,6 +6,7 @@ import { fnv1a } from '@/lib/fnv1a';
 import { playerParams } from '@/lib/paths';
 import { progressFractionRemaining } from '@/lib/progress-view';
 import { wallClockSeconds } from '@/playback/rate';
+import { atShownPlace } from '@/playback/shown-place';
 import type { SleepTimerState } from '@/playback/sleep-timer';
 import {
   selectBookKey,
@@ -96,12 +97,14 @@ function compact<T extends object>(o: T): T {
   return out as T;
 }
 
-/** The widget's props for the book that is loaded, or null when nothing is. */
+/** The widget's props for the book that is loaded, at the place the app's own screens show
+ * (`atShownPlace`), or null when nothing is. */
 export function continueListeningProps(
-  player: PlayerState,
+  state: PlayerState,
   t: TFunction,
   coverFile: string | undefined,
 ): ContinueListeningProps | null {
+  const player = atShownPlace(state);
   const np = player.nowPlaying;
   if (!np) return null;
   const position = selectBookPosition(player);
@@ -150,7 +153,8 @@ export type WidgetMark = {
   at: number;
 };
 
-export function widgetMark(player: PlayerState, now: number): WidgetMark {
+export function widgetMark(state: PlayerState, now: number): WidgetMark {
+  const player = atShownPlace(state);
   return {
     bookKey: selectBookKey(player),
     chapterIndex: selectCurrentChapter(player)?.index ?? null,
@@ -223,7 +227,8 @@ export function sleepTiming(
       : { endsAt: timer.endsAt };
   }
   if (timer.pauseAtPosition === null) return null;
-  const left = wallClockSeconds(timer.pauseAtPosition - selectBookPosition(player), player.rate);
+  const position = selectBookPosition(atShownPlace(player));
+  const left = wallClockSeconds(timer.pauseAtPosition - position, player.rate);
   const endsAt = Math.round(now + left * 1000);
   return selectIsTransportLive(player) ? { endsAt } : { endsAt, pausedAt: now };
 }
@@ -257,7 +262,7 @@ export function sleepActivityProps(
   if (!np) return null;
   return compact({
     title: np.title,
-    chapterTitle: currentChapterTitle(player, t),
+    chapterTitle: currentChapterTitle(atShownPlace(player), t),
     coverFile,
     endsAt: timing.endsAt,
     pausedAt: timing.pausedAt,

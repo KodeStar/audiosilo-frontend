@@ -22,6 +22,8 @@ jest.mock('@/lib/layout', () => ({
   ...jest.requireActual('@/lib/layout'),
   useLayout: () => 'desktop',
 }));
+// The chapters are those of a download that ends before its book does.
+let mockPart = false;
 // The loaded book (none unless a test says) and its live place.
 let mockNowPlaying: object | null = null;
 let mockLive = 0;
@@ -100,41 +102,40 @@ jest.mock('@/api/hooks', () => ({
       ...(mockEpisode ? { episode: { show_path: 'Daily News' } } : {}),
     },
   }),
-  useChapters: () => ({
-    isLoading: mockChaptersLoading,
-    data: mockChaptersLoading
-      ? undefined
-      : {
-          duration: 3000,
-          files: mockFiles,
-          chapters: [
-            {
-              title: 'Prologue',
-              book_offset: 0,
-              file_index: 0,
-              file_path: 'a',
-              start: 0,
-              end: 1000,
-            },
-            {
-              title: mockSecondTitle,
-              book_offset: 1000,
-              file_index: 0,
-              file_path: 'a',
-              start: 1000,
-              end: 2000,
-            },
-            {
-              title: 'Bobbie',
-              book_offset: 2000,
-              file_index: 0,
-              file_path: 'a',
-              start: 2000,
-              end: 3000,
-            },
-          ].slice(0, mockChapterCount),
+  useChapters: () => {
+    const data = {
+      duration: 3000,
+      files: mockFiles,
+      chapters: [
+        {
+          title: 'Prologue',
+          book_offset: 0,
+          file_index: 0,
+          file_path: 'a',
+          start: 0,
+          end: 1000,
         },
-  }),
+        {
+          title: mockSecondTitle,
+          book_offset: 1000,
+          file_index: 0,
+          file_path: 'a',
+          start: 1000,
+          end: 2000,
+        },
+        {
+          title: 'Bobbie',
+          book_offset: 2000,
+          file_index: 0,
+          file_path: 'a',
+          start: 2000,
+          end: 3000,
+        },
+      ].slice(0, mockChapterCount),
+    };
+    if (mockPart) jest.requireActual('@/downloads/kept-offline').notePartChapters(data);
+    return { isLoading: mockChaptersLoading, data: mockChaptersLoading ? undefined : data };
+  },
   useBookmarks: () => ({ data: [{ position: 500 }] }),
   useBookMeta: (_lib: number, _path: string, enabled: boolean) => ({
     data: enabled
@@ -190,6 +191,7 @@ beforeEach(() => {
   mockState = 'paused';
   mockPush.mockClear();
   mockDeviceOnline = true;
+  mockPart = false;
 });
 
 describe('NowCard', () => {
@@ -242,6 +244,17 @@ describe('NowCard', () => {
     expect(screen.getByText('16m')).toBeTruthy();
     expect(screen.getByText('left at 1.5×')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Resume chapter 2' })).toBeTruthy();
+  });
+
+  // fe#734: 55% before the book was loaded, 83% once it was.
+  it("counts a book on its download's part only offline, as the player does", async () => {
+    mockPart = true;
+    const row = { ...saved, duration: 6000 };
+    await render(<NowCard at={at} playable saved={row} />);
+    expect(screen.getByText('25%')).toBeTruthy();
+    mockDeviceOnline = false;
+    await render(<NowCard at={at} playable saved={row} />);
+    expect(screen.getByText('50%')).toBeTruthy();
   });
 
   // fe#716's follow-up: "55%" showed until the chapters said 54%.

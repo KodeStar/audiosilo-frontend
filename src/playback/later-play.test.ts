@@ -752,6 +752,19 @@ describe("a start whose place can't be read, of a book this device has a row of"
     expect(shown()).toBe(900);
   });
 
+  // fe#734: no save holds a 0:00, so Retry found the place before it.
+  it('loads the start when the listener chose it, whatever the server holds', async () => {
+    queryClient.setQueryData(qk.allProgress('c1'), [row]);
+    await failP();
+    await store().seekBook(0);
+    mockPlace.mockClear();
+    await store().retry();
+    expect(mockPlace).not.toHaveBeenCalled();
+    expect(mockSvc.load.mock.calls.map((c) => c.slice(1, 3))).toEqual([[0, 0]]);
+    report('playing', 0);
+    expect(shown()).toBe(0);
+  });
+
   // Counted from the last known place, a skip saved over a newer one of another device's.
   it.each([
     ['known', [row]],
