@@ -869,11 +869,17 @@ let startsInFlight = 0;
  * before it (`playBook`). */
 let emptiedFor: NowPlaying | null = null;
 
-/** Whether a load of the store's holds the engine (`loadingBook`, `startOnItsWay`): a report
- * naming another book then is the book that load replaces, not one the car plays. Not a start
- * still looking its book up: it has loaded nothing, and the book reported is the engine's. */
+/** Whether a load of the store's holds the engine (`loadingBook`, `startOnItsWay`), or the store
+ * is emptying it for the book shown (`emptiedFor`): a report naming another book then is the book
+ * that goes, not one the car plays. Not a start still looking its book up: it has loaded nothing,
+ * and the book reported is the engine's. */
 function ownLoadHoldsEngine(): boolean {
-  return usePlayer.getState().loadingBook !== null || startOnItsWay !== null;
+  const { loadingBook, nowPlaying } = usePlayer.getState();
+  return (
+    loadingBook !== null ||
+    startOnItsWay !== null ||
+    (emptiedFor !== null && emptiedFor === nowPlaying)
+  );
 }
 
 /** A book's start (`playBook`), as `retry()` runs it again. */

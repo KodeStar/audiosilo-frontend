@@ -3249,8 +3249,9 @@ media GETs only.
   loaded book) leaves it playing and saved. `lastPlayRequest` is the loaded book's start,
   `claimedStart` the latest one asked. No await between `leaveLoaded` and that swap, and nothing
   of the new book set before it. A start whose place can't be read
-  shows its error before it empties the engine, whose reports are not heard meanwhile
-  (`emptiedFor`): a press from there is that book's. A Retry of a failed lookup is a start like
+  shows its error before it empties the engine, whose reports are not heard meanwhile, nor its
+  book named as another one the engine plays (`emptiedFor`, `ownLoadHoldsEngine`): a press from
+  there is that book's. A Retry of a failed lookup is a start like
   any other: `resumeLookupFailed` stands until `leaveLoaded`, so a second press looks the place up
   again. A `stop` unloads the book it stops also while another one is still looked up.
 - **Never navigate while the app is in the background.** `/player` and `/finished` are

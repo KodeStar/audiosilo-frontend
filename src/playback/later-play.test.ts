@@ -35,7 +35,7 @@ const mockSvc = {
   reset: jest.fn(async () => {}),
   isCasting: jest.fn(() => false),
   // Undefined: an engine that names no book. Null: a route switch under way.
-  reportedBook: jest.fn((): null | undefined => undefined),
+  reportedBook: jest.fn((): ReturnType<typeof at> | null | undefined => undefined),
   getSnapshot: jest.fn(),
   subscribe: jest.fn((listener: (s: PlaybackSnapshot) => void) => {
     mockEngine.push = listener;
@@ -109,7 +109,7 @@ import { tellOutsidePress } from './outside-presses';
 import { bookPlayPressed } from './playing-claim';
 import { atShownPlace } from './shown-place';
 import { useSleepTimer } from './sleep-timer';
-import { onPickedUpAgain, selectBookPosition, usePlayer } from './store';
+import { engineOtherBook, onPickedUpAgain, selectBookPosition, usePlayer } from './store';
 import { runTrackKey } from './track-keys';
 /* eslint-enable import/first */
 
@@ -685,6 +685,29 @@ describe("a start whose place can't be read, while the engine is emptied for its
       expect.anything(),
       expect.objectContaining({ position: 55 }),
     );
+  });
+
+  // The car sync writes the book a headset's Play resumes as the player's book changes: it named P.
+  it('leaves no other book for a headset to resume', async () => {
+    await loadP('playing');
+    mockSvc.reportedBook.mockReturnValue(at('P'));
+    mockSvc.getSnapshot.mockReturnValue({ state: 'playing' });
+    let emptied!: () => void;
+    mockSvc.reset.mockImplementationOnce(() => new Promise<void>((r) => (emptied = r)));
+    mockPlace.mockResolvedValueOnce({ kind: 'failed' });
+    const named: unknown[] = [];
+    const stop = usePlayer.subscribe(() => void named.push(engineOtherBook()));
+    const q = startBookInPlace(at('Q'));
+    await flush();
+    stop();
+    expect(loaded()).toBe('Q');
+    expect(named.length).toBeGreaterThan(0);
+    expect(named.filter((book) => book !== null)).toEqual([]);
+    expect(engineOtherBook()).toBeNull();
+    mockSvc.reportedBook.mockReturnValue(null);
+    mockSvc.getSnapshot.mockReset();
+    emptied();
+    await q;
   });
 
   it('gives way to a later start, whose book stays', async () => {
