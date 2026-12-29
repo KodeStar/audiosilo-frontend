@@ -78,6 +78,7 @@ import { queryClient } from '@/api/provider';
 import { contentKey } from '@/lib/content-key';
 import { finishedHref } from '@/lib/paths';
 import { useEpisodeFetch } from '@/playback/episode-fetch';
+import { pausePressed, playPressed, startPressed } from '@/playback/latest-press';
 import { useSleepTimer } from '@/playback/sleep-timer';
 import { usePlayer } from '@/playback/store';
 import { useSettings } from '@/stores/settings';
@@ -273,6 +274,44 @@ describe('the end-of-book flow', () => {
       mockUnderWay = false;
       mockSettled = Promise.resolve(true);
     }
+  });
+
+  // Started, and loaded, or paused again, while Up next was still being looked up (the car, a
+  // headset): the next book replaced it. The same with the screen on after an episode.
+  describe.each([
+    ['a book, in the background', 'background', FINISHED],
+    ['an episode, in the foreground', 'active', { ...FINISHED, episode: true as const }],
+  ])('the lookup after %s', (_what, state, finished) => {
+    let answer!: (a: UpNextAnswer) => void;
+    beforeEach(async () => {
+      appState = state;
+      mockFinishBook.mockReturnValue(finished);
+      mockResolve.mockReturnValue(new Promise<UpNextAnswer>((resolve) => (answer = resolve)));
+      // Presses from before the end hold nothing back.
+      startPressed();
+      pausePressed();
+      playPressed();
+      await playThenEnd();
+    });
+    const other = { connectionId: 'c1', libraryId: 1, path: 'Other/Car' };
+
+    it.each<[string, () => void]>([
+      ['a start', () => void startPressed()],
+      ['a pause', pausePressed],
+      [
+        'a book the player took over with no press told',
+        () => setPlayer({ nowPlaying: other, snapshot: { state: 'playing' } }),
+      ],
+    ])('starts nothing over %s meanwhile', async (_press, press) => {
+      press();
+      await act(async () => answer(headAnswer));
+      expect(mockStart).not.toHaveBeenCalled();
+    });
+
+    it('starts the next book, slow as it was, with nothing pressed', async () => {
+      await act(async () => answer(headAnswer));
+      expect(mockStart).toHaveBeenCalledWith(headAnswer.next);
+    });
   });
 
   it('finishes a book already ended when the watch starts (the activity came back)', async () => {

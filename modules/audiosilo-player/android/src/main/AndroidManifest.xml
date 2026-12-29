@@ -2,6 +2,8 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- The module's own wake lock (OneTick); Media3 merges it in too. -->
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
 
   <!-- Android 11+ package visibility: read the Android Auto host's car connection state
        (CarConnectionMonitor, the same provider androidx.car.app's CarConnection queries). -->

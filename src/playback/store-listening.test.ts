@@ -1101,6 +1101,36 @@ describe('with listening_sync', () => {
       await settle();
       expect((mockSvc.load as jest.Mock).mock.calls[0].slice(1, 3)).toEqual([0, 188.003]);
     });
+
+    // fe#717: the refused load had already made the engine the store's, so its next report, of no
+    // book, showed the emptied queue's place.
+    it.each([false, true])(
+      'keeps it once a reload over it is refused (paused meanwhile: %s)',
+      async (paused) => {
+        await usePlayer.getState().playBook('c1', 2, phoneBook, phoneChapters, 188.003);
+        engineBook = own;
+        pushSnapshot(phoneTick('playing', 188.003));
+        pushSnapshot(phoneTick('paused', 188.003));
+        engineBook = null;
+        pushSnapshot(snap('idle', 2, 45));
+        await settle();
+        let refuse!: (err: Error) => void;
+        (mockSvc.load as jest.Mock).mockImplementationOnce(
+          () => new Promise((_, reject) => (refuse = reject)),
+        );
+        const pressed = expect(usePlayer.getState().toggle()).rejects.toThrow('not connected');
+        await settle();
+        if (paused) await usePlayer.getState().pause();
+        refuse(new Error('not connected'));
+        await pressed;
+        pushSnapshot(snap('idle', 2, 45));
+        await settle();
+        expect(usePlayer.getState()).toMatchObject({
+          nowPlaying: { path: own.path },
+          snapshot: { state: paused ? 'paused' : 'error', trackIndex: 0, position: 188.003 },
+        });
+      },
+    );
   });
 
   it('the 15 s tick cuts the span while reachable; the next one continues', async () => {
@@ -4333,4 +4363,122 @@ it('a cast that skips a refused file tail closes each listen at a reported place
   } finally {
     delete mockSvc.isCasting;
   }
+});
+
+describe('a playing book under a start still looking its book up (fe#717, fe#723)', () => {
+  const other = { ...book, rel_path: 'Other/Book', title: 'Other' };
+  const startOther = async () => {
+    let looked!: (r: ResumeLookup | Error) => void;
+    mockLoadInitialProgress.mockImplementationOnce(
+      () =>
+        new Promise<ResumeLookup>((resolve, reject) => {
+          looked = (r) => (r instanceof Error ? reject(r) : resolve(r));
+        }),
+    );
+    const starting = usePlayer.getState().playBook('c1', 2, other);
+    await settle();
+    return { starting, looked: (r: ResumeLookup | Error) => looked(r) };
+  };
+
+  it('is recorded and saved up to where the new book takes its place', async () => {
+    await start(5);
+    pushSnapshot(snap('playing', 0, 5));
+    await settle();
+    const { starting, looked } = await startOther();
+    pushSnapshot(snap('playing', 0, 8));
+    expect(mockClosed).toEqual([]);
+    looked({ kind: 'empty' });
+    await starting;
+    expect(usePlayer.getState().nowPlaying?.path).toBe('Other/Book');
+    expect(mockClosed).toHaveLength(1);
+    expect(mockClosed[0]).toMatchObject({ path: folder, to: { pos: 8 } });
+    expect(mockWriteMirror).toHaveBeenCalledWith(
+      expect.objectContaining({ path: folder, position: 8 }),
+    );
+  });
+
+  it('is saved where it stops when that one is marked finished meanwhile, and never after', async () => {
+    await start(5);
+    pushSnapshot(snap('playing', 0, 5));
+    await settle();
+    const { starting, looked } = await startOther();
+    await leaveFinishedBook({ connectionId: 'c1', libraryId: 2, path: 'Other/Book' });
+    pushSnapshot(snap('playing', 0, 9));
+    expect(mockClosed).toEqual([]);
+    // What the engine says as it is emptied is no place of this book's.
+    (mockSvc.reset as jest.Mock).mockImplementationOnce(async () => {
+      pushSnapshot(snap('paused', 0, 0.5));
+    });
+    looked({ kind: 'empty' });
+    await starting;
+    await settle();
+    expect(mockSvc.reset).toHaveBeenCalled();
+    expect(usePlayer.getState().nowPlaying).toBeNull();
+    expect(mockClosed).toEqual([expect.objectContaining({ path: folder })]);
+    expect(mockClosed[0].to.pos).toBe(9);
+    expect(mockWriteMirror).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: folder, position: 9 }),
+    );
+  });
+
+  it('started again itself, has its place saved before that place is looked up', async () => {
+    await start(5);
+    pushSnapshot(snap('playing', 0, 5));
+    await settle();
+    pushSnapshot(snap('playing', 0, 8));
+    mockWriteMirror.mockClear();
+    let looked!: (r: ResumeLookup) => void;
+    let savedBefore: unknown;
+    mockLoadInitialProgress.mockImplementationOnce(() => {
+      savedBefore = mockWriteMirror.mock.calls.at(-1)?.[0];
+      return new Promise<ResumeLookup>((resolve) => (looked = resolve));
+    });
+    const starting = usePlayer.getState().playBook('c1', 2, book, chapters);
+    await settle(20);
+    expect(savedBefore).toMatchObject({ path: folder, position: 8 });
+    looked({ kind: 'empty' });
+    await starting;
+  });
+
+  it('goes on in the same span when that start fails', async () => {
+    await start(5);
+    pushSnapshot(snap('playing', 0, 5));
+    await settle();
+    const { starting, looked } = await startOther();
+    looked(new Error('offline'));
+    await expect(starting).rejects.toThrow('offline');
+    pushSnapshot(snap('playing', 0, 9));
+    pushSnapshot(snap('paused', 0, 9));
+    await settle();
+    expect(mockClosed).toHaveLength(1);
+    expect(mockClosed[0]).toMatchObject({ path: folder, from: { pos: 5 }, to: { pos: 9 } });
+  });
+
+  it('ends where it was last heard when the car starts a book of its own meanwhile', async () => {
+    const os = Platform.OS;
+    Platform.OS = 'android';
+    try {
+      engineBook = { connectionId: 'c1', libraryId: 2, path: folder };
+      await start(5);
+      pushSnapshot(snap('playing', 0, 5));
+      await settle();
+      const { starting, looked } = await startOther();
+      pushSnapshot(snap('playing', 0, 8));
+      engineBook = { connectionId: 'c1', libraryId: 2, path: 'Car/Book' };
+      pushSnapshot(snap('playing', 0, 30));
+      await settle();
+      expect(mockClosed).toHaveLength(1);
+      expect(mockClosed[0]).toMatchObject({ path: folder, to: { pos: 8 } });
+      // Nor is its place saved again, dated now, while that book plays.
+      mockWriteMirror.mockClear();
+      jest.advanceTimersByTime(LOCAL_SAVE_MS);
+      await settle();
+      expect(mockWriteMirror).not.toHaveBeenCalled();
+      engineBook = null;
+      looked({ kind: 'empty' });
+      await starting;
+    } finally {
+      Platform.OS = os;
+    }
+  });
 });

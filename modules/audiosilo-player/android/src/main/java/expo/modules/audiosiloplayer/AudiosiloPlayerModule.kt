@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -130,6 +131,28 @@ class AudiosiloPlayerModule : Module() {
     },
   )
 
+  private val ticks = OneTick(
+    schedule = { r, ms -> handler.postDelayed(r, ms) },
+    cancel = { handler.removeCallbacks(it) },
+    keepAwake = ::keepAwake,
+    tick = { sendEvent("onTick") },
+  )
+  private var wakeLock: PowerManager.WakeLock? = null
+
+  /** Holds the CPU for [ms], or lets it go (0): with the book over and the screen off, the phone
+   * would sleep through the tick, and through the answer JS waits for. Always with a timeout. */
+  private fun keepAwake(ms: Long) {
+    if (ms <= 0) {
+      wakeLock?.takeIf { it.isHeld }?.release()
+      return
+    }
+    val lock = wakeLock ?: appContext.reactContext?.getSystemService(PowerManager::class.java)
+      ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AudioSilo:tick")
+      ?.apply { setReferenceCounted(false) }
+      ?.also { wakeLock = it }
+    lock?.acquire(ms)
+  }
+
   /** The JS seeks waiting for the controller to report their new place (fe#351). */
   private val landings = MoveLandings(
     schedule = { r, ms -> handler.postDelayed(r, ms) },
@@ -148,6 +171,10 @@ class AudiosiloPlayerModule : Module() {
     override fun rateChange(rate: Double, book: BookRef?, load: Double?) {
       sendEvent("onRateChange", rateChangeEvent(rate, book, load))
     }
+
+    override fun remotePause() = sendEvent("onRemotePause")
+
+    override fun playAtEnd() = sendEvent("onPlayAtEnd")
 
     override fun remoteBookmark(fileIndex: Int, position: Double, book: BookRef?, relPath: String?) {
       val place: Map<String, Any> = mapOf("trackIndex" to fileIndex, "position" to position) +
@@ -172,6 +199,8 @@ class AudiosiloPlayerModule : Module() {
       sendEvent("onCarPlayCancel", mapOf("id" to id, "replaced" to replaced))
     }
 
+    override fun carPlayLoaded() = sendEvent("onCarPlayLoaded")
+
     override val observingBookmarks: Boolean get() = this@AudiosiloPlayerModule.observingBookmarks
     override val observingCar: Boolean get() = this@AudiosiloPlayerModule.observingCar
   }
@@ -189,10 +218,14 @@ class AudiosiloPlayerModule : Module() {
       "onTrackChange",
       "onRemoteMove",
       "onRateChange",
+      "onRemotePause",
+      "onPlayAtEnd",
+      "onTick",
       "onRemoteBookmark",
       "onCarConnection",
       "onCarPlayRequest",
       "onCarPlayCancel",
+      "onCarPlayLoaded",
     )
 
     OnCreate {
@@ -282,48 +315,50 @@ class AudiosiloPlayerModule : Module() {
     // once): every progress sample sent from then on is the new queue's.
     AsyncFunction("load") { tracks: List<TrackRecord>, startIndex: Int, position: Double, chapters: List<ChapterRecord>?, book: BookRecord?, promise: Promise ->
       handler.post {
-        val c = connectedOrRefuse(controller, promise) ?: return@post
-        // A remote move not reported yet belongs to the queue this load replaces.
-        remoteMoves.clear()
-        // Every streamed track in a book shares the same auth header, for its server.
-        val authed = tracks.firstOrNull { !it.headers.isNullOrEmpty() }
-        AuthHolder.set(authed?.headers, authed?.url)
-        lastTrackIndex = -1
-        // A streamed cover's URL carries the media token: the items name it by a token-free
-        // URI that only the service's bitmap loader resolves (RemoteArtwork, fe#349). A
-        // downloaded cover file goes as the artwork provider's URI, which the car can open
-        // (LocalArtwork).
-        val specs = MediaItems.withItemArtwork(
-          tracks.map { TrackSpec(it.id, it.url, it.title, it.album, it.artist, it.artwork, it.duration ?: 0.0) },
-          ArtworkProvider.authority(context),
-        )
-        val clips = chapters.orEmpty().map { ClipSpec(it.fileIndex, it.startInFile, it.endInFile, it.title) }
-        val ref = book?.takeIf { it.connectionId.isNotEmpty() && it.path.isNotEmpty() }
-          ?.let { BookRef(it.connectionId, it.libraryId.toLong(), it.path) }
-        val queue = MediaItems.buildQueue(specs, clips, ref, startIndex, position, load = book?.load)
-        // The old queue goes before the new one prepares (fe#202): setting a new queue on a
-        // prepared player keeps the old items' extractors (a long m4b's sample tables, two at
-        // a chapter boundary) alive while the new ones load, a heap peak a small device can't
-        // hold. `stop` releases them and keeps playWhenReady; its idle and the old place are
-        // the old queue's, so none of it reaches JS (`replacing`).
-        if (c.mediaItemCount > 0 && c.playbackState != Player.STATE_IDLE) {
-          replacing = true
-          try {
-            c.stop()
-          } finally {
-            replacing = false
+        connect {
+          val c = connectedOrRefuse(controller, promise) ?: return@connect
+          // A remote move not reported yet belongs to the queue this load replaces.
+          remoteMoves.clear()
+          // Every streamed track in a book shares the same auth header, for its server.
+          val authed = tracks.firstOrNull { !it.headers.isNullOrEmpty() }
+          AuthHolder.set(authed?.headers, authed?.url)
+          lastTrackIndex = -1
+          // A streamed cover's URL carries the media token: the items name it by a token-free
+          // URI that only the service's bitmap loader resolves (RemoteArtwork, fe#349). A
+          // downloaded cover file goes as the artwork provider's URI, which the car can open
+          // (LocalArtwork).
+          val specs = MediaItems.withItemArtwork(
+            tracks.map { TrackSpec(it.id, it.url, it.title, it.album, it.artist, it.artwork, it.duration ?: 0.0) },
+            ArtworkProvider.authority(context),
+          )
+          val clips = chapters.orEmpty().map { ClipSpec(it.fileIndex, it.startInFile, it.endInFile, it.title) }
+          val ref = book?.takeIf { it.connectionId.isNotEmpty() && it.path.isNotEmpty() }
+            ?.let { BookRef(it.connectionId, it.libraryId.toLong(), it.path) }
+          val queue = MediaItems.buildQueue(specs, clips, ref, startIndex, position, load = book?.load)
+          // The old queue goes before the new one prepares (fe#202): setting a new queue on a
+          // prepared player keeps the old items' extractors (a long m4b's sample tables, two at
+          // a chapter boundary) alive while the new ones load, a heap peak a small device can't
+          // hold. `stop` releases them and keeps playWhenReady; its idle and the old place are
+          // the old queue's, so none of it reaches JS (`replacing`).
+          if (c.mediaItemCount > 0 && c.playbackState != Player.STATE_IDLE) {
+            replacing = true
+            try {
+              c.stop()
+            } finally {
+              replacing = false
+            }
+            // The controller masks `stop` as an idle only: a queue that was playing gets no
+            // `onIsPlayingChanged(false)` (then or once the new queue buffers), so the 1 s
+            // loop is stopped here. The new queue's `playing` starts it again; one that
+            // never plays (paused or failed while it loads) would otherwise tick on.
+            stopProgressLoop()
           }
-          // The controller masks `stop` as an idle only: a queue that was playing gets no
-          // `onIsPlayingChanged(false)` (then or once the new queue buffers), so the 1 s
-          // loop is stopped here. The new queue's `playing` starts it again; one that
-          // never plays (paused or failed while it loads) would otherwise tick on.
-          stopProgressLoop()
+          timelineMap = timelineOf(queue.items)
+          c.setMediaItems(queue.items, queue.index, queue.positionMs)
+          c.prepare()
+          emitTrackChange(c)
+          promise.resolve(null)
         }
-        timelineMap = timelineOf(queue.items)
-        c.setMediaItems(queue.items, queue.index, queue.positionMs)
-        c.prepare()
-        emitTrackChange(c)
-        promise.resolve(null)
       }
     }
 
@@ -335,6 +370,17 @@ class AudiosiloPlayerModule : Module() {
 
     AsyncFunction("pause") {
       handler.post { controller?.pause() }
+    }
+
+    // JS plays on from the end of the loaded queue itself: a play pressed there from outside the
+    // app comes to it (`onPlayAtEnd`).
+    AsyncFunction("holdPlayAtEnd") { held: Boolean ->
+      handler.post { PlayerBridge.holdsPlayAtEnd = held }
+    }
+
+    // One tick for JS's earliest limit (`tickNatively`), in place of the one asked before; 0: none.
+    AsyncFunction("tickIn") { ms: Double ->
+      handler.post { ticks.askIn(ms.toLong()) }
     }
 
     // The two moves resolve once the controller reported the new place ([MoveLandings]).
@@ -384,12 +430,9 @@ class AudiosiloPlayerModule : Module() {
 
     AsyncFunction("reset") {
       handler.post {
-        remoteMoves.clear()
-        controller?.stop()
-        controller?.clearMediaItems()
-        lastTrackIndex = -1
-        timelineMap = TimelineMap(emptyList())
-        sendEvent("onState", mapOf("state" to "idle"))
+        // Behind a load that waits for the controller ([connect]): run now, the reset would find
+        // no controller to empty, and that load would land after it and stay.
+        if (controller == null && controllerFuture != null) connect { emptyQueue() } else emptyQueue()
       }
     }
 
@@ -406,6 +449,12 @@ class AudiosiloPlayerModule : Module() {
     AsyncFunction("setCarSnapshot") { json: String ->
       CarSnapshotStore.write(context, json)
       handler.post { PlayerBridge.service?.onSnapshotChanged() }
+    }
+
+    // JS ended the start of the car play [id] for a later press of the listener's: the service
+    // waits for its load no more, and the car hears of no failure.
+    AsyncFunction("endCarPlay") { id: String ->
+      handler.post { PlayerBridge.service?.endCarPlay(id) }
     }
 
     // The book the SERVICE has loaded (the car started it, or JS restarted while the
@@ -436,8 +485,14 @@ class AudiosiloPlayerModule : Module() {
     }
 
     OnDestroy {
-      if (PlayerBridge.sink === sink) PlayerBridge.sink = null
-      handler.post { releaseController() }
+      if (PlayerBridge.sink === sink) {
+        PlayerBridge.sink = null
+        handler.post { PlayerBridge.holdsPlayAtEnd = false }
+      }
+      handler.post {
+        ticks.askIn(0)
+        releaseController()
+      }
     }
   }
 
@@ -492,6 +547,15 @@ class AudiosiloPlayerModule : Module() {
     return false
   }
 
+  private fun emptyQueue() {
+    remoteMoves.clear()
+    controller?.stop()
+    controller?.clearMediaItems()
+    lastTrackIndex = -1
+    timelineMap = TimelineMap(emptyList())
+    sendEvent("onState", mapOf("state" to "idle"))
+  }
+
   /** Connect (once) the module's MediaController; [done] runs on the main thread. The
    * connection hint marks it as the app's own controller (see [PlayerBridge.HINT_APP]). */
   private fun connect(done: (Exception?) -> Unit) {
@@ -510,7 +574,17 @@ class AudiosiloPlayerModule : Module() {
     }
     val token = SessionToken(ctx, ComponentName(ctx, AudiosiloPlayerService::class.java))
     val hints = Bundle().apply { putBoolean(PlayerBridge.HINT_APP, true) }
-    val future = MediaController.Builder(ctx, token).setConnectionHints(hints).buildAsync()
+    val future = MediaController.Builder(ctx, token)
+      .setConnectionHints(hints)
+      .setListener(object : MediaController.Listener {
+        // The service went (or its session was released): every call on this controller would do
+        // nothing from here, and a load read as landed (fe#717). The next load connects again.
+        override fun onDisconnected(controller: MediaController) {
+          if (controller !== this@AudiosiloPlayerModule.controller) return
+          releaseController()
+        }
+      })
+      .buildAsync()
     controllerFuture = future
     future.addListener({
       val waiters = connectWaiters.toList()

@@ -98,7 +98,7 @@ import { useReachability } from '@/api/reachability';
 import PlayerScreen from '@/app/player';
 import {
   rememberRouteStart,
-  ROUTE_READ_WAIT_MS,
+  READ_WAIT_MS,
   ROUTE_START_WAIT_MS,
   startBookInPlace,
   startUnderWay,
@@ -379,7 +379,7 @@ describe('the player route', () => {
         const r = await render(<PlayerScreen />);
         expect(startUnderWay()).toBe(true);
         // By an engine event: with the screen off the request's own timeout never runs.
-        jest.setSystemTime(Date.now() + ROUTE_READ_WAIT_MS);
+        jest.setSystemTime(Date.now() + READ_WAIT_MS);
         await act(async () => engineTick());
         expect(startUnderWay()).toBe(false);
         mockBookQuery = null;
@@ -397,7 +397,7 @@ describe('the player route', () => {
         let loads!: () => void;
         mockPlayBook.mockReturnValue(new Promise<void>((done) => (loads = done)));
         await render(<PlayerScreen />);
-        jest.setSystemTime(Date.now() + ROUTE_READ_WAIT_MS - 1);
+        jest.setSystemTime(Date.now() + READ_WAIT_MS - 1);
         await act(async () => engineTick());
         expect(startUnderWay()).toBe(true);
         jest.setSystemTime(Date.now() + 1);
@@ -452,6 +452,22 @@ describe('the player route', () => {
 
     // fe#729: the same link opened again named the book the route already named, and started
     // nothing.
+    it('called off by a play of the loaded book, the same link starts it again at once', async () => {
+      const r = await render(<PlayerScreen />);
+      await act(async () => playPressed());
+      // Still being read: the page is the loaded book's already.
+      expect(startUnderWay()).toBe(false);
+      expect(mockSetParams).toHaveBeenCalledTimes(1);
+      mockParams = {};
+      await r.rerender(<PlayerScreen />);
+      routeTo({});
+      await r.rerender(<PlayerScreen />);
+      expect(startUnderWay()).toBe(true);
+      mockBookQuery = null;
+      await r.rerender(<PlayerScreen />);
+      expect(mockPlayBook).toHaveBeenCalledTimes(1);
+    });
+
     it('called off by a play of the loaded book, the same link starts it again', async () => {
       const r = await render(<PlayerScreen />);
       playPressed();
@@ -563,6 +579,22 @@ describe('the player route', () => {
       await act(async () => end());
       expect(await r.findByText(COULD_NOT)).toBeTruthy();
     });
+  });
+
+  // A link by one of the book's own files (a stale Up next entry, fe#147): the store has the book
+  // under its own path.
+  it("keeps its book when that is played again, also on a link by a part's path", async () => {
+    routeTo({});
+    mockParams.path = 'Author/Book/part-1.m4b';
+    rememberRouteStart('c:1:Author/Book/part-1.m4b');
+    await render(<PlayerScreen />);
+    expect(mockPlayBook).toHaveBeenCalledTimes(1);
+    await act(async () => setNowPlaying(THIS_BOOK));
+    await act(async () => {
+      pausePressed();
+      playPressed();
+    });
+    expect(mockSetParams).not.toHaveBeenCalled();
   });
 
   // The dock opens the loaded book's player while a start of another one is on its way.

@@ -28,6 +28,8 @@ const mockNative = {
   connection: null as ((connected: boolean) => void) | null,
   playRequest: null as ((id: string) => void) | null,
   playCancel: null as ((id: string, replaced?: boolean) => void) | null,
+  loadedPlayed: null as (() => void) | null,
+  endPlayRequest: jest.fn(async (_id: string) => {}),
   bookmark: null as MockBookmarkHandler | null,
   onConnection: jest.fn((h: (connected: boolean) => void) => {
     mockNative.connection = h;
@@ -45,6 +47,12 @@ const mockNative = {
     mockNative.playCancel = h;
     return () => {
       mockNative.playCancel = null;
+    };
+  }),
+  onLoadedPlayed: jest.fn((h: () => void) => {
+    mockNative.loadedPlayed = h;
+    return () => {
+      mockNative.loadedPlayed = null;
     };
   }),
   onBookmark: jest.fn((h: MockBookmarkHandler) => {
@@ -213,7 +221,7 @@ import type { DownloadEntry } from '@/downloads/types';
 import { bootstrapPlayback } from '@/lib/bootstrap';
 import { switchLanguage } from '@/i18n';
 import { setConnectionAliases } from '@/lib/connection-id';
-import { playedAfter, startPressed } from '@/playback/latest-press';
+import { playedAfter, playPressed, startPressed } from '@/playback/latest-press';
 import * as store from '@/playback/store';
 import { useLibrarySelection } from '@/stores/library-selection';
 import { resetProfilesForTests, useProfiles } from '@/stores/profiles';
@@ -1887,6 +1895,86 @@ describe('play requests', () => {
     warn.mockRestore();
   });
 
+  // fe#723: native waits up to 10 s for the load of a book the car asked for, then the car says it
+  // can't play.
+  it("ends native's wait for a tap a later play replaced, at once, and for no other", async () => {
+    mockNative.endPlayRequest.mockClear();
+    let finish!: (started: boolean) => void;
+    mockStartBookInPlace.mockImplementationOnce(() => {
+      startPressed();
+      return new Promise<boolean>((resolve) => (finish = resolve));
+    });
+    const request = handleCarPlayRequest(carItemId(ref));
+    await settle();
+    expect(mockNative.endPlayRequest).not.toHaveBeenCalled();
+    // The loaded book is played on the phone while this one's server is still asked.
+    playPressed();
+    expect(mockNative.endPlayRequest).toHaveBeenCalledTimes(1);
+    expect(mockNative.endPlayRequest).toHaveBeenCalledWith(carItemId(ref));
+    finish(false);
+    await request;
+
+    // One that started waits for nothing: a press since is no news of it.
+    mockStartBookInPlace.mockImplementationOnce(async () => {
+      startPressed();
+      return true;
+    });
+    await handleCarPlayRequest(carItemId(ref));
+    playPressed();
+    expect(mockNative.endPlayRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the wait of a second tap on the same item, which a pause between made a new start', async () => {
+    mockNative.endPlayRequest.mockClear();
+    const finish: ((started: boolean) => void)[] = [];
+    const start = () => {
+      startPressed();
+      return new Promise<boolean>((resolve) => finish.push(resolve));
+    };
+    mockStartBookInPlace.mockImplementationOnce(start).mockImplementationOnce(start);
+    const first = handleCarPlayRequest(carItemId(ref));
+    await settle();
+    const second = handleCarPlayRequest(carItemId(ref));
+    await settle();
+    expect(finish).toHaveLength(2);
+    // Native's wait is the second tap's, under the same id.
+    expect(mockNative.endPlayRequest).not.toHaveBeenCalled();
+    playPressed();
+    expect(mockNative.endPlayRequest).toHaveBeenCalledTimes(1);
+    finish.forEach((end) => end(false));
+    await Promise.all([first, second]);
+  });
+
+  it("the car's tap on the loaded book, which native answers, ends a start on its way", async () => {
+    usePlayer.setState({
+      nowPlaying: { ...ref, queue: { offsets: [0], total: 100 } },
+      snapshot: { state: 'playing', trackIndex: 0, position: 10, duration: 100, rate: 1 },
+      loadingBook: null,
+    });
+    stop = startCarSync();
+    await settle();
+    const start = startPressed();
+    mockNative.getLoadedBook.mockClear();
+    const os = Platform.OS;
+    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+    try {
+      mockNative.loadedPlayed?.();
+      expect(playedAfter(start)).toBe(true);
+      await settle();
+      // The service's book can be one the store has not adopted: it is read.
+      expect(mockNative.getLoadedBook).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(Platform, 'OS', { value: os, configurable: true });
+    }
+
+    // Not one whose book the engine is being given: that tap was on the book it replaces.
+    const loading = startPressed();
+    usePlayer.setState({ loadingBook: 'another' });
+    mockNative.loadedPlayed?.();
+    expect(playedAfter(loading)).toBe(false);
+    usePlayer.setState({ loadingBook: null });
+  });
+
   it('finding 9: casting, a play from the car ends the cast first and plays in the car', async () => {
     const order: string[] = [];
     mockEndCastForCar.mockImplementationOnce(async () => {
@@ -1940,36 +2028,19 @@ describe('play requests', () => {
   });
 
   // fe#350: the car taps X (a slow server holds its start), then the loaded book P, which
-  // native plays on in X's place: X loads nothing, and the store takes P back.
+  // native plays on in X's place: X loads nothing.
   describe('a request another play replaced (the last tap wins)', () => {
-    const loadedP = {
-      connectionId: 'c1',
-      libraryId: 2,
-      path: 'P',
-      trackIndex: 0,
-      position: 12,
-      rate: 1,
-      playing: true,
-    };
-    /** A start that holds until `finish`: a started one switched the store to its book. */
+    /** A start that holds until `finish`. */
     let finish: (v: boolean) => void = () => undefined;
     const holdStart = () =>
-      mockStartBookInPlace.mockImplementationOnce(
-        () =>
-          new Promise<boolean>((r) => {
-            finish = (v) => {
-              if (v) usePlayer.setState({ nowPlaying: { ...ref, queue: { offsets: [0] } } });
-              r(v);
-            };
-          }),
-      );
+      mockStartBookInPlace.mockImplementationOnce(() => new Promise<boolean>((r) => (finish = r)));
 
     beforeEach(() => {
       // Native gives up on a car play on Android only (CarPlay keeps no wait of its own).
       Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
     });
 
-    it('is superseded, not just unwanted, and the store adopts the book the engine plays', async () => {
+    it('is superseded, not just unwanted', async () => {
       stop = startCarSync();
       await settle();
       holdStart();
@@ -1984,11 +2055,8 @@ describe('play requests', () => {
       expect(how.wanted()).toBe(false);
       expect(how.superseded()).toBe(true);
 
-      mockNative.getLoadedBook.mockResolvedValue(loadedP);
-      usePlayer.getState().adoptLoaded.mockClear();
-      finish(true);
+      finish(false);
       await settle();
-      expect(usePlayer.getState().adoptLoaded).toHaveBeenCalledWith(loadedP, expect.any(Function));
     });
 
     // Its wait ran out (it would load paused), then the car tapped the loaded book before it
@@ -2009,67 +2077,8 @@ describe('play requests', () => {
       mockNative.playCancel?.(carItemId(ref), true);
       expect(how.superseded()).toBe(true);
 
-      mockNative.getLoadedBook.mockResolvedValue(loadedP);
-      usePlayer.getState().adoptLoaded.mockClear();
-      finish(true);
-      await settle();
-      expect(usePlayer.getState().adoptLoaded).toHaveBeenCalledWith(loadedP, expect.any(Function));
-    });
-
-    // Called off while its place was looked up: the store never named X (`playBook` sets the
-    // book after the lookup), yet X's switch let P's saves, save loop and span go. P, the book
-    // the store still names and the engine plays, is taken back all the same.
-    it('takes the engine book back when the store still names it (called off in its lookup)', async () => {
-      usePlayer.setState({
-        nowPlaying: { ...loadedP, queue: { offsets: [0] } },
-        snapshot: { state: 'playing', trackIndex: 0, position: 12, duration: 100, rate: 1 },
-      });
-      stop = startCarSync();
-      await settle();
-      mockStartBookInPlace.mockImplementationOnce(() => new Promise<boolean>((r) => (finish = r)));
-      mockNative.playRequest?.(carItemId(ref));
-      await settle();
-      mockNative.playCancel?.(carItemId(ref), true);
-      mockNative.getLoadedBook.mockResolvedValue(loadedP);
-      usePlayer.getState().adoptLoaded.mockClear();
-      finish(true);
-      await settle();
-      expect(usePlayer.getState().adoptLoaded).toHaveBeenCalledWith(loadedP, expect.any(Function));
-    });
-
-    it('adopts nothing for a timed-out one, nor when the engine holds the book that gave way', async () => {
-      stop = startCarSync();
-      await settle();
-      mockNative.getLoadedBook.mockResolvedValue(loadedP);
-      usePlayer.getState().adoptLoaded.mockClear();
-      // Its wait ran out (not replaced): it loads paused, and the store keeps it.
-      holdStart();
-      mockNative.playRequest?.(carItemId(ref));
-      await settle();
-      mockNative.playCancel?.(carItemId(ref), false);
-      finish(true);
-      await settle();
-      expect(usePlayer.getState().adoptLoaded).not.toHaveBeenCalled();
-
-      // Replaced during its own load: the engine holds it (paused), and it stays.
-      mockNative.getLoadedBook.mockResolvedValue({ ...loadedP, path: ref.path });
-      holdStart();
-      mockNative.playRequest?.(carItemId(ref));
-      await settle();
-      mockNative.playCancel?.(carItemId(ref), true);
-      finish(true);
-      await settle();
-      expect(usePlayer.getState().adoptLoaded).not.toHaveBeenCalled();
-
-      // A start that never began (called off before its book was read) switched nothing.
-      mockNative.getLoadedBook.mockResolvedValue(loadedP);
-      holdStart();
-      mockNative.playRequest?.(carItemId(ref));
-      await settle();
-      mockNative.playCancel?.(carItemId(ref), true);
       finish(false);
       await settle();
-      expect(usePlayer.getState().adoptLoaded).not.toHaveBeenCalled();
     });
   });
 

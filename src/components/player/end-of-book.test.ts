@@ -15,6 +15,7 @@ let mockClient: object | null;
 jest.mock('@/api/connection-clients', () => ({ resolveClient: () => mockClient }));
 const mockStart = jest.fn();
 jest.mock('./start-book', () => ({ startBookInPlace: (t: unknown) => mockStart(t) }));
+jest.mock('@/playback/store', () => ({ usePlayer: { getState: () => ({ nowPlaying: null }) } }));
 
 /* eslint-disable import/first */
 import { qk } from '@/api/hooks';

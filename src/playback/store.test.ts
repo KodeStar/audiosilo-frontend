@@ -2102,6 +2102,25 @@ describe('a stop whose save is still out when a start is made', () => {
     expect(usePlayer.getState().nowPlaying).toBeNull();
   });
 
+  // Else the stopped book would sound on, with nothing saving it, until the other one loads, and
+  // for good when that start fails.
+  it('unloads the book while another one is still looked up, which then loads', async () => {
+    const { stopping, save } = await stopHeld();
+    let looked: (r: ResumeLookup) => void = () => {};
+    mockLoadInitialProgress.mockImplementationOnce(
+      () => new Promise<ResumeLookup>((resolve) => (looked = resolve)),
+    );
+    const starting = usePlayer.getState().playBook('c1', 2, makeBook({ rel_path: 'B/Other.m4b' }));
+    await flushMicrotasks();
+    save();
+    await stopping;
+    expect(mockSvc.reset).toHaveBeenCalled();
+    expect(usePlayer.getState().nowPlaying).toBeNull();
+    looked({ kind: 'empty' });
+    await starting;
+    expect(usePlayer.getState().nowPlaying?.path).toBe('B/Other.m4b');
+  });
+
   it('still unloads the book when nothing was started meanwhile', async () => {
     const { stopping, save } = await stopHeld();
     save();
@@ -2152,12 +2171,16 @@ describe('connection scoping', () => {
       playing();
       mockSaveProgress.mockClear();
       const { resume, starting } = await startOnOtherServer();
-      expect(mockSaveProgress).toHaveBeenCalledWith(
-        fakeClient,
-        expect.objectContaining({ connectionId: 'c1', path: 'A/Book.m4b', position: 40 }),
-      );
+      // It sounds on while the next one is looked up: the place saved is where it stops.
+      pushSnapshot(snap('playing', 43));
+      expect(mockSaveProgress).not.toHaveBeenCalled();
       resume({ kind: 'empty' });
       await starting;
+      expect(
+        mockSaveProgress.mock.calls.filter(
+          ([, s]) => (s as { path: string }).path === 'A/Book.m4b',
+        ),
+      ).toEqual([[fakeClient, expect.objectContaining({ connectionId: 'c1', position: 43 })]]);
     });
 
     it("a save before the next book is loaded (a lock-screen pause) is the previous book's, to its server", async () => {
@@ -2442,6 +2465,26 @@ describe('the download hot-swap', () => {
     expect((mockSvc.play as jest.Mock).mock.invocationCallOrder[0]).toBeGreaterThan(
       (mockSvc.load as jest.Mock).mock.invocationCallOrder[0],
     );
+  });
+
+  // Its load would land beside the start's own, which owns the engine next.
+  it('waits for a start of another book, and is made once that comes to nothing', async () => {
+    await startBook(makeBook(), 0);
+    pushSnapshot(snap('playing', 10));
+    let fail!: (err: Error) => void;
+    mockLoadInitialProgress.mockImplementationOnce(
+      () => new Promise<ResumeLookup>((_, reject) => (fail = reject)),
+    );
+    const other = usePlayer.getState().playBook('c1', 2, makeBook({ rel_path: 'B/Other.m4b' }));
+    const failed = expect(other).rejects.toThrow('offline');
+    await flushMicrotasks();
+    downloadLands();
+    await flushMicrotasks();
+    expect(loadedUrls()).toEqual(['stream:2:A/Book.m4b']);
+    fail(new Error('offline'));
+    await failed;
+    await flushMicrotasks();
+    expect(loadedUrls()).toEqual(['stream:2:A/Book.m4b', 'file:///dl/0.m4b']);
   });
 
   it('plays on when the download lands while the book plays', async () => {
@@ -5488,6 +5531,33 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
     expect(lastLoad()).toEqual([0, 30]);
   });
 
+  it('a cast hand-back during a Retry is a pause, also with another book asked for before it', async () => {
+    await resume(30);
+    pushSnapshot(snap('playing', 40, { trackIndex: 0 }));
+    pushSnapshot(snap('error', 40, { trackIndex: 0 }));
+    // Another book is tapped, its place still being looked up when this one's Retry is pressed.
+    let looked!: (lookup: ResumeLookup) => void;
+    mockLoadInitialProgress.mockImplementationOnce(
+      () => new Promise<ResumeLookup>((resolve) => (looked = resolve)),
+    );
+    const other = usePlayer.getState().playBook('c1', 2, makeBook());
+    await flushMicrotasks();
+    (mockSvc.play as jest.Mock).mockClear();
+    // The Cast session ends before the receiver plays it: the phone has the book, paused.
+    (mockSvc.load as jest.Mock).mockImplementationOnce(async () => {
+      ownLoad!(0, 40, Promise.resolve(), ref);
+    });
+    await usePlayer.getState().retry();
+    looked({ kind: 'empty' });
+    await other;
+    await flushMicrotasks();
+    expect(mockSvc.play).not.toHaveBeenCalled();
+    expect(usePlayer.getState()).toMatchObject({
+      nowPlaying: { path: 'A/Vbr' },
+      snapshot: { state: 'paused', trackIndex: 0, position: 40 },
+    });
+  });
+
   it('a book the route switch loaded back on the phone is asked for: a run off it stops there', async () => {
     await resume(30);
     pushSnapshot(snap('playing', 50, { trackIndex: 0 })); // played on: no ask stands
@@ -5927,6 +5997,8 @@ describe('an engine that measured a file short (a VBR MP3 with no seek header)',
     pushSnapshot(snap('error', 40, { trackIndex: 0 }));
     (mockSvc.load as jest.Mock).mockRejectedValueOnce(new Error('not connected'));
     await expect(usePlayer.getState().toggle()).rejects.toThrow('not connected');
+    // At once, not with the stall watchdog (fe#717).
+    expect(usePlayer.getState().snapshot).toMatchObject({ state: 'error', position: 40 });
     jest.advanceTimersByTime(60_000);
     await flushMicrotasks();
     const { snapshot, loadingBook } = usePlayer.getState();

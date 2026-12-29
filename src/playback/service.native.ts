@@ -4,10 +4,14 @@ import { Platform } from 'react-native';
 import { routed } from '@/cast/routed-service';
 import { contentKeyOf } from '@/lib/content-key';
 import { nativeNumber } from '@/lib/native-number';
+import { quietly } from '@/lib/quietly';
 
 import AudiosiloPlayer from '../../modules/audiosilo-player';
 
+import { nativeTick, tickNatively } from './engine-ticks';
+import { reportedByItself } from './latest-press';
 import { nativeBookOf } from './native-book';
+import { answerPlayAtEnd, tellOutsidePress } from './outside-presses';
 import {
   type BookRef,
   bookRefOf,
@@ -378,7 +382,7 @@ class NativePlaybackService implements PlaybackService {
   async setup() {
     if (this.setupDone) return;
     this.subscriptions.push(
-      AudiosiloPlayer.addListener('onState', ({ state, playWhenReady, book, load }) => {
+      AudiosiloPlayer.addListener('onState', ({ state, playWhenReady, resumed, book, load }) => {
         if (!this.name(book, load)) return;
         // Android: the engine turned to wanting to play, or stopped (asked by anyone), told
         // first.
@@ -389,7 +393,9 @@ class NativePlaybackService implements PlaybackService {
           if (asked) this.playAsked?.();
           if (stopped) this.pauseAsked?.();
         }
-        this.update({ state });
+        // iOS: a call ended, and its engine plays on with nobody's press.
+        if (resumed) reportedByItself(() => this.update({ state }));
+        else this.update({ state });
       }),
       AudiosiloPlayer.addListener('onProgress', (tick) => {
         const { position, duration, silenceSaved, book, load } = tick;
@@ -444,6 +450,8 @@ class NativePlaybackService implements PlaybackService {
           }
         },
       ),
+      AudiosiloPlayer.addListener('onRemotePause', () => tellOutsidePress('pause')),
+      AudiosiloPlayer.addListener('onPlayAtEnd', () => tellOutsidePress('playAtEnd')),
       AudiosiloPlayer.addListener('onRateChange', ({ rate, book, load }) => {
         if (!Number.isFinite(rate) || rate <= 0) return;
         if (!this.name(book, load)) return;
@@ -452,6 +460,11 @@ class NativePlaybackService implements PlaybackService {
       }),
     );
     await AudiosiloPlayer.setup();
+    if (AudiosiloPlayer.tickIn) {
+      this.subscriptions.push(AudiosiloPlayer.addListener('onTick', nativeTick));
+      tickNatively((ms) => quietly(AudiosiloPlayer.tickIn?.(ms)));
+    }
+    answerPlayAtEnd((held) => quietly(AudiosiloPlayer.holdPlayAtEnd?.(held)));
     this.setupDone = true;
   }
 

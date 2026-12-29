@@ -20,6 +20,15 @@ interface PlayerEventSink {
    * the engine already applied it. */
   fun rateChange(rate: Double, book: BookRef?, load: Double?)
 
+  /** A controller other than the app paused the player: the lock screen, a headset, the car. The
+   * state that follows is the same as for the app's own pause. Of no book: it is the listener's
+   * press, also while JS is loading another one over it. */
+  fun remotePause()
+
+  /** A controller other than the app pressed play on a queue that has played out, while JS holds
+   * that press ([PlayerBridge.holdsPlayAtEnd]): the engine starts nothing. */
+  fun playAtEnd()
+
   /** The bookmark button was pressed at (fileIndex, seconds within that file) of [book], the
    * book the engine has loaded (null when its items carry none, e.g. an older JS load).
    * [relPath] names that file by its library-relative path (null when its media id has
@@ -43,6 +52,11 @@ interface PlayerEventSink {
    * timed out is told again, [replaced], when another play is made before its load. */
   fun carPlayCancel(id: String, replaced: Boolean)
 
+  /** The car asked for the book the player holds: the service answered from its own queue, and the
+   * book plays on. JS hears of the tap from here alone (one that played already changes
+   * nothing in the player), and a start still on its way there ends: the last press wins. */
+  fun carPlayLoaded()
+
   /** True while JS listens for bookmarks (else the service stores them as pending). */
   val observingBookmarks: Boolean
 
@@ -64,6 +78,11 @@ object PlayerBridge {
 
   @Volatile var sink: PlayerEventSink? = null
   @Volatile var service: AudiosiloPlayerService? = null
+
+  /** JS plays on from the end of the loaded queue itself (a partial download, whose rest its server
+   * holds): a play pressed there is told ([PlayerEventSink.playAtEnd]), never made here, where it
+   * would start the last file over. Main thread only; false once the module is gone. */
+  var holdsPlayAtEnd: Boolean = false
 
   /** Whether an Android Auto / Automotive controller is connected right now. */
   @Volatile var carConnected: Boolean = false

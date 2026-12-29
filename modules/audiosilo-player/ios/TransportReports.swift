@@ -62,6 +62,14 @@ enum TransportReports {
     return ClipTarget(fileIndex: i, position: max(0, at))
   }
 
+  /// The body of an `onState` report. The first `playing` after the engine resumed by itself
+  /// (`resuming`: a call or Siri ended) carries `resumed`, once.
+  static func state(_ state: String, resuming: inout Bool) -> [String: Any] {
+    guard resuming, state == "playing" else { return ["state": state] }
+    resuming = false
+    return ["state": state, "resumed": true]
+  }
+
   /// The queue ran out in file `index`. A remote seek still out (`told`, the place JS has for it)
   /// tells the move to that file's end first, unless that is the place it told; a natural end
   /// tells `ended` alone.

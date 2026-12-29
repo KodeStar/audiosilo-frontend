@@ -73,7 +73,7 @@ import {
 import { bookSourceOf, downloadedSourceOf } from '@/playback/book-source';
 import { listenerSettings } from '@/playback/listener-settings';
 import { noteInteraction } from '@/playback/last-interaction';
-import { noPress, overtaken, playPressed } from '@/playback/latest-press';
+import { noPress, onOvertaken, overtaken, playPressed } from '@/playback/latest-press';
 import { placeSavedAt, readLocalPlaces, resumeLookupOf } from '@/playback/progress-sync';
 import { spanRecovered } from '@/playback/span-recovery';
 import {
@@ -1137,8 +1137,12 @@ function bookOfItem(id: string): string {
   return ref ? contentKeyOf(ref) : id;
 }
 
+/** The car's requests so far: the latest is the one its native side waits for. */
+let playRequests = 0;
+
 /** The car asked to play a book (its item id). */
 export async function handleCarPlayRequest(id: string): Promise<void> {
+  const request = ++playRequests;
   for (const mark of marksOn(id)) cancelledPlays.delete(mark);
   const wanted = () => marksOn(id).length === 0;
   const superseded = () => marksOn(id).some((mark) => cancelledPlays.get(mark));
@@ -1183,10 +1187,17 @@ export async function handleCarPlayRequest(id: string): Promise<void> {
   // An item of a snapshot written before a switch may name another person's book: the
   // start refuses it (`mayActFor`), quietly.
   let started = false;
+  let stopWatching = () => {};
   try {
     const start = startBookInPlace(ref, {}, { wanted, superseded });
     // The start's own press is made by now, so what overtakes this came after it.
     const press = noPress();
+    // A later press ends it here, on the phone or a headset: native, which waits up to 10 s for
+    // its load, is told at once, or the car would say the book can't play. Not when the later
+    // press is the car's own: native waits for that one by now, which can be the same item.
+    stopWatching = onOvertaken(press, () => {
+      if (request === playRequests) void carNative.endPlayRequest(id);
+    });
     started = await start;
     // One the listener replaced ended on purpose, and is no failure (fe#659).
     if (!started && wanted() && !overtaken(press)) {
@@ -1194,18 +1205,23 @@ export async function handleCarPlayRequest(id: string): Promise<void> {
     }
   } catch (err) {
     console.warn('[car] the book could not start', err);
+  } finally {
+    stopWatching();
   }
-  // Gave way to a play native made in its place (fe#350): the store takes the engine's book
-  // back (`checkLoadedBook`), which this start's switch let go of (its saves' server, its
-  // save loop, its listening span). Called off while its place was looked up, the store
-  // still names that book (the switch never set another), so it is adopted all the same;
-  // nothing is adopted when the engine holds the book that gave way (called off during its
-  // own load: it stays loaded, paused). A check already running read the store before the
-  // switch: it ends first, and this one is never joined to it.
-  if (started && superseded()) {
-    while (checking) await checking;
-    await checkLoadedBook(ref);
-  }
+}
+
+/**
+ * Android: the car asked for the book the service holds, which the service answered from its own
+ * queue. A press on that book, so a start still being looked up ends (`latest-press.ts`): with
+ * the book playing already, nothing else says so. Not while a load holds the store: the tap was on
+ * the book that load replaces, and its book is past being called off. The service's book can be
+ * one the store has not adopted: it is read, and again as the start that keeps it off ends (the
+ * store tells of it, `onOtherBookReported`).
+ */
+function onLoadedPlayed(): void {
+  if (usePlayer.getState().loadingBook) return;
+  playPressed();
+  checkServiceChange();
 }
 
 // --- Bookmarks ------------------------------------------------------------------------------
@@ -1434,12 +1450,9 @@ let checkAgain = false;
  * it, or it kept playing while JS restarted), adopt it. Never while a book the store started
  * is still loading (the service then still reports the previous one), and never when the
  * store changed its book while the service was asked (a book finished or stopped: the
- * service is about to drop the one it reported, which must not come back). `gaveWay`: a car
- * start of that book gave way to the engine's (`handleCarPlayRequest`, fe#350); its switch let
- * the store's book go, so the engine's book is adopted even when the store names it, unless
- * it is the one that gave way.
+ * service is about to drop the one it reported, which must not come back).
  */
-function checkLoadedBook(gaveWay?: BookRef): Promise<void> {
+function checkLoadedBook(): Promise<void> {
   if (Platform.OS !== 'android') return Promise.resolve();
   checking ??= (async () => {
     try {
@@ -1463,9 +1476,8 @@ function checkLoadedBook(gaveWay?: BookRef): Promise<void> {
         request(true);
         return;
       }
-      const named = !!player.nowPlaying && contentKeyOf(player.nowPlaying) === contentKeyOf(loaded);
       // The store's own book: nothing to adopt.
-      if (named && (!gaveWay || contentKeyOf(gaveWay) === contentKeyOf(loaded))) return;
+      if (player.nowPlaying && contentKeyOf(player.nowPlaying) === contentKeyOf(loaded)) return;
       // Read again once the book's source is read (the engine plays on meanwhile).
       if (await player.adoptLoaded(loaded, () => carNative.getLoadedBook())) {
         request(true);
@@ -1623,6 +1635,7 @@ export function startCarSync(): () => void {
     carNative.onConnection(onConnection),
     carNative.onPlayRequest((id) => void handleCarPlayRequest(id)),
     carNative.onPlayCancel((id, replaced) => void cancelledPlays.set(id, replaced)),
+    carNative.onLoadedPlayed(onLoadedPlayed),
     carNative.onBookmark(onBookmarkPressed),
     usePlayer.subscribe((s, prev) => {
       if (s.nowPlaying || prev.nowPlaying) loadedHere = true;

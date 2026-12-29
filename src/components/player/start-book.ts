@@ -132,21 +132,16 @@ export function startBookInPlace(
     !!how.wanted,
   ]);
   const running = starting.get(key);
-  if (running && latest?.key === key && !overtaken(latest.press) && !pausedAfter(latest.press)) {
-    return running;
+  if (running && latest === running && !overtaken(running.press) && !pausedAfter(running.press)) {
+    return running.start;
   }
   // Taken only here: a tap that joins is the press of the start it joins.
   const press = how.press ?? startPressed();
-  const self: LatestStart = { key, book: contentKeyOf(target), press };
-  latest = self;
   const askedAt = how.askedAt ?? bookPlayPressed(target.connectionId);
-  const start: Promise<boolean> = startNow(target, opts, how, askedAt, self).finally(() => {
-    // Only its own entry: a later start of the same book may have replaced it.
-    if (starting.get(key) === start) starting.delete(key);
-  });
-  self.start = start;
-  starting.set(key, start);
-  return start;
+  // On its way before the start's first line runs, which reads it.
+  const self = enrol(key, contentKeyOf(target), press);
+  self.start = startNow(target, opts, how, askedAt, self).finally(self.end);
+  return self.start;
 }
 
 /** How a start is made (`startBookInPlace`), beside where it starts. */
@@ -181,14 +176,20 @@ async function needsFetch(target: PlayTarget, book: Book): Promise<boolean> {
 }
 
 /** The starts on their way, by book and options (`startBookInPlace`). */
-const starting = new Map<string, Promise<boolean>>();
+const starting = new Map<string, LatestStart>();
 /** A start asked for (`startBookInPlace`, `routeStartPressed`): its key, its book
- * (`contentKeyOf`), its press and the start. */
+ * (`contentKeyOf`), its press, and the start itself. */
 type LatestStart = {
   key: string;
   book: string;
   press: StartPress;
-  start?: Promise<boolean>;
+  start: Promise<boolean>;
+  /** Settles once nothing waits for it any more: it ended, or `READ_WAIT_MS` passed. */
+  over: Promise<void>;
+  /** Its book is read: the store's read of its place has as long again. */
+  read: () => void;
+  /** It ended. */
+  end: () => void;
 };
 /** The start asked for last, by the start itself, not its key: the same book asked again after
  * another book is a new start (fe#468). */
@@ -235,42 +236,61 @@ async function playsOnLoaded(
  * whether its book started. */
 export type RouteStart = {
   press: StartPress;
-  /** The route has read its book and hands the start to the store, whose own read of the place
-   * has `ROUTE_READ_WAIT_MS` from here. */
+  /** The route has read its book and hands the start to the store (`LatestStart.read`). */
   read: () => void;
   /** It is over: its book plays (or its server fetches the episode), or nothing starts. Told
    * once; a later word changes nothing. */
   end: (started: boolean) => void;
 };
 
-/** How long a start stands while the route reads its book, and again while the store reads its
- * place: a little longer than the client's own two tries (15 s each, a second apart). With the
- * screen off on Android neither those timeouts nor the retry ever run, and the end of the loaded
- * book would wait for good. A book read later still starts, unless something else was started or
- * played since. */
-export const ROUTE_READ_WAIT_MS = 35_000;
+/** How long a start stands while its book is read, by the route or in place, and again while the
+ * store reads its place: a little longer than the client's own two tries (15 s each, a second
+ * apart). With the screen off on Android neither those timeouts nor the retry ever run, and the end
+ * of the loaded book would wait for good. A book read later still starts, unless something else was
+ * started or played since. */
+export const READ_WAIT_MS = 35_000;
+
+/** A start is on its way (`startUnderWay`) from here until its `end`, or for `READ_WAIT_MS`,
+ * counted afresh from its `read`. Its caller sets `start`. */
+function enrol(key: string, book: string, press: StartPress): LatestStart {
+  let settle!: () => void;
+  const over = new Promise<void>((resolve) => (settle = resolve));
+  // Only its own entry: a later start of the same book may have replaced it.
+  const own = () => starting.get(key) === self;
+  const end = () => {
+    timer.cancel();
+    if (own()) starting.delete(key);
+    settle();
+  };
+  const read = () => {
+    if (!own()) return;
+    // The new limit first: with none for a moment, the native tick would be let go and asked for
+    // again (`engineTimeout`).
+    const before = timer;
+    timer = engineTimeout(end, READ_WAIT_MS);
+    before.cancel();
+  };
+  const self: LatestStart = { key, book, press, start: Promise.resolve(false), over, read, end };
+  let timer = engineTimeout(end, READ_WAIT_MS);
+  latest = self;
+  starting.set(key, self);
+  return self;
+}
 
 /** The player route was asked to start `book` (its content key): by a link, now, or by Retry.
  * The route reads the book's item and chapters itself, so it says when the start is over. */
 export function routeStartPressed(book: string): RouteStart {
   const press = startPressed();
-  const key = `route ${press}`;
+  const self = enrol(`route ${press}`, book, press);
   let settle!: (started: boolean) => void;
-  const start = new Promise<boolean>((resolve) => (settle = resolve));
-  latest = { key, book, press, start };
-  starting.set(key, start);
-  const wait = () => engineTimeout(() => end(false), ROUTE_READ_WAIT_MS);
-  let reading = wait();
+  self.start = new Promise<boolean>((resolve) => (settle = resolve));
+  // Read for too long, it is over with nothing started.
+  void self.over.then(() => settle(false));
   const end = (started: boolean) => {
-    reading.cancel();
-    starting.delete(key);
     settle(started);
+    self.end();
   };
-  const read = () => {
-    reading.cancel();
-    if (starting.has(key)) reading = wait();
-  };
-  return { press, read, end };
+  return { press, read: self.read, end };
 }
 
 /** How long a tap's start stands without the player route taking it, or while the route waits
@@ -316,14 +336,14 @@ export function dropRouteStart(): void {
  * on: one the player would make by itself (the next book after an end, a move to another
  * address) waits for the listener's. */
 export function startUnderWay(): boolean {
-  return latest !== null && starting.get(latest.key) === latest.start && !overtaken(latest.press);
+  return latest !== null && starting.get(latest.key) === latest && !overtaken(latest.press);
 }
 
 /** Resolves once no start is on its way (`startUnderWay`), however the last one ended:
  * a book that one won over knows then whether anything is loaded in its place. False when the
  * listener played the loaded book since the last of them. */
 export async function startsSettled(): Promise<boolean> {
-  while (startUnderWay()) await latest?.start?.catch(() => false);
+  while (startUnderWay()) await latest?.over;
   return !latest || !overtaken(latest.press);
 }
 
@@ -401,6 +421,7 @@ async function startNow(
     // on its way ends, or it would start it a second time once ready.
     cancelEpisodeFetchOf(key);
   }
+  self.read();
   // The speed goes in with the start: set after it, the book audibly began at another.
   await usePlayer
     .getState()

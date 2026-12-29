@@ -42,7 +42,14 @@ import {
   useEpisodeFetch,
 } from '@/playback/episode-fetch';
 import { isAbsentEpisode } from '@/playback/episode-fetch-rules';
-import { noPress, overtaken, pausedAfter, type StartPress } from '@/playback/latest-press';
+import {
+  noPress,
+  onOvertaken,
+  overtaken,
+  pausedAfter,
+  playedAfter,
+  type StartPress,
+} from '@/playback/latest-press';
 import { takePlayerPress } from '@/playback/playing-claim';
 import { usePlayer } from '@/playback/store';
 
@@ -58,6 +65,8 @@ type Asked = {
   /** Another book was loaded at the press: its player shows meanwhile, so a start that fails
    * says so in a toast. */
   overAnother: boolean;
+  /** The book's own path once it is read: the route can name it by one of its files. */
+  path?: string;
 };
 
 export default function PlayerScreen() {
@@ -141,6 +150,27 @@ export default function PlayerScreen() {
   // is on its way for the rest of the app from the press (`startUnderWay`, fe#731), so the route
   // says when it is over, however it ends.
   const pressRef = useRef<Asked | null>(null);
+  // The route's book won't start while another one is loaded: it is that one's player from here
+  // on, so the same link opened again is a new start (fe#729).
+  const showLoaded = useCallback(() => {
+    navigation.setParams(NO_PLAYER_PARAMS);
+  }, [navigation]);
+  // A play of another loaded book ends the start: at once, not when this book has been read, or
+  // the same link opened meanwhile would name the book the route still names, and start nothing.
+  const watchPress = useCallback(
+    (asked: Asked) => {
+      onOvertaken(asked.press, () => {
+        if (pressRef.current !== asked || !playedAfter(asked.press)) return;
+        const player = usePlayer.getState();
+        const isHere = selectIsLoaded({ connectionId: cid, libraryId, path: asked.path ?? path });
+        if (!player.nowPlaying || isHere(player)) return;
+        asked.start?.end(false);
+        pressRef.current = null;
+        showLoaded();
+      });
+    },
+    [cid, libraryId, path, showLoaded],
+  );
   useEffect(() => {
     const key = contentKey(cid, libraryId, path);
     if (routeNamesBook && !gated && pressRef.current?.key === key) return;
@@ -162,7 +192,8 @@ export default function PlayerScreen() {
       start,
       overAnother: !shown && player.nowPlaying !== null,
     };
-  }, [cid, libraryId, path, routeNamesBook, gated]);
+    if (start) watchPress(pressRef.current);
+  }, [cid, libraryId, path, routeNamesBook, gated, watchPress]);
   // Closed before its book was read: nothing starts. Later, the store has the start.
   useEffect(
     () => () => {
@@ -171,11 +202,6 @@ export default function PlayerScreen() {
     },
     [],
   );
-  // The route's book won't start while another one is loaded: it is that one's player from here
-  // on, so the same link opened again is a new start (fe#729).
-  const showLoaded = useCallback(() => {
-    navigation.setParams(NO_PLAYER_PARAMS);
-  }, [navigation]);
   // Closing the player takes its "Bookmark added" toast along (fe#197 PLAYER-13).
   useEffect(() => dismissBookmarkToast, []);
   // An episode not on its server yet starts through the fetch (`episode-fetch.ts`), and
@@ -232,6 +258,7 @@ export default function PlayerScreen() {
     // playBook every render (hammering getProgress + restarting playback).
     const asked = pressRef.current;
     if (!asked) return;
+    asked.path = book.rel_path;
     if (routePlaying) {
       asked.start?.end(true);
       startedKeyRef.current = key; // this target is handled; don't auto-start it again
@@ -367,6 +394,7 @@ export default function PlayerScreen() {
     asked.start?.end(false);
     const start = routeStartPressed(asked.key);
     pressRef.current = { key: asked.key, press: start.press, start, overAnother: false };
+    watchPress(pressRef.current);
   };
   // The effect above starts the book again.
   const startAgain = () => {

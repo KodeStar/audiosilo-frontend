@@ -60,11 +60,10 @@ import { RatingStars } from './rating-stars';
 import { useBookRating } from './use-book-rating';
 import type { PlayTarget } from './use-play-book';
 import { useBookSpeed } from './use-time-left';
-import { advanceTo, useAutoPlayHold } from './end-of-book';
+import { advanceTo, mayPlayOn, useAutoPlayHold } from './end-of-book';
 import { playFailedToast } from './play-failed';
 import { dropFromQueue } from './queue-drop';
 import { selectIsLoaded } from './playing-target';
-import { startUnderWay } from './start-book';
 
 /** Spines on the year shelf at most (the oldest go first when the row is narrower). */
 const SHELF_MAX = { phone: 9, wide: 14 };
@@ -240,11 +239,13 @@ function EndCreditsBody({
     [next, cid, libraryId, path, target, ended, t],
   );
   const playNow = useCallback(() => start(startPressed), [start]);
-  // The countdown is no press: a book the listener asked for meanwhile (the car) is what plays.
-  const playOn = useCallback(() => {
-    if (startUnderWay()) setCancelled(true);
-    else start(noPress);
-  }, [start]);
+  const playOn = useCallback(
+    (began: StartPress) => {
+      if (mayPlayOn(target, began)) start(noPress);
+      else setCancelled(true);
+    },
+    [start, target],
+  );
 
   // Opened by the book's end (or "Mark as finished"): it is no longer up next. Once.
   const dropped = useRef(false);
@@ -530,7 +531,8 @@ function NextUp({
   phone: boolean;
   starting: boolean;
   onPlay: () => void;
-  onCountedDown: () => void;
+  /** The grace countdown ran out; `began`: its place among the listener's presses. */
+  onCountedDown: (began: StartPress) => void;
   onNotNow: () => void;
 }) {
   // Wall-clock time at the playing speed (frontend#50's one speed rule): the book ends
@@ -552,9 +554,11 @@ function NextUp({
   // book out loud at once, with no countdown ever shown. A step far longer than a tick is
   // such a gap: it is left out, and the countdown carries on from where it stopped.
   const [elapsedGrace, setElapsedGrace] = useState(0);
+  const began = useRef<StartPress>(0);
   const graceActive = autoPlayNext && !held && !stillPlaying;
   useEffect(() => {
     if (!graceActive) return;
+    began.current = noPress();
     let counted = 0;
     let last = Date.now();
     const id = setInterval(() => {
@@ -576,7 +580,7 @@ function NextUp({
     elapsedGrace,
   });
   useEffect(() => {
-    if (decision.fireNext) onCountedDown();
+    if (decision.fireNext) onCountedDown(began.current);
   }, [decision.fireNext, onCountedDown]);
 
   return (

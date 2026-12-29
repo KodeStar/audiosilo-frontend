@@ -45,8 +45,14 @@ export type BookReport = {
 export type LoadTag = BookRef & { load?: number };
 
 /** `playWhenReady` (Android only): whether the engine wants to play, so the app hears of a
- * play asked from outside it (the car, a headset). Absent on iOS and on older binaries. */
-export type StateEvent = { state: NativeState; playWhenReady?: boolean } & BookReport;
+ * play asked from outside it (the car, a headset). Absent on iOS and on older binaries.
+ * `resumed` (iOS only, on a `playing`): the engine plays again by itself, as a call or Siri that
+ * paused it ended, and nobody pressed play. Absent otherwise and on older binaries. */
+export type StateEvent = {
+  state: NativeState;
+  playWhenReady?: boolean;
+  resumed?: boolean;
+} & BookReport;
 /** Position/duration within the current track, in seconds. `silenceSaved` (Android only):
  * book seconds removed by Smart speed since the app's process started, summed over every
  * player the service builds, so it never goes down. Absent on iOS (no Smart speed there) and on
@@ -152,8 +158,22 @@ export type AudiosiloPlayerModuleEvents = {
   onTrackChange: (event: TrackChangeEvent) => void;
   onRemoteMove: (event: RemoteMoveEvent) => void;
   onRateChange: (event: RateChangeEvent) => void;
+  /** Android: a controller other than the app paused (the lock screen, a headset, the car), which
+   * `onState` tells of just as it does of the app's own pause. Of no book: it is the listener's
+   * press, also while another book loads. Never sent by iOS or an older binary. */
+  onRemotePause: () => void;
+  /** A play pressed outside the app at the end of a queue JS plays on from itself
+   * (`holdPlayAtEnd`): the engine started nothing. On iOS any play or pause press there, as its
+   * lock screen and headsets send either for the one button. Never sent by an older binary. */
+  onPlayAtEnd: () => void;
   onRemoteBookmark: (event: RemoteBookmarkEvent) => void;
   onCarConnection: (event: CarConnectionEvent) => void;
   onCarPlayRequest: (event: CarPlayRequestEvent) => void;
   onCarPlayCancel: (event: CarPlayCancelEvent) => void;
+  /** Android: the tick asked for with `tickIn`. */
+  onTick: () => void;
+  /** Android: the car asked for the book the service holds, which plays on: a press on it, that no
+   * other report tells when it played already. Never sent by iOS (JS answers CarPlay's taps) or an
+   * older binary. */
+  onCarPlayLoaded: () => void;
 };

@@ -2535,9 +2535,10 @@ media GETs only.
   book?)` (the chapter clips drive both lock screens; `book`, a `BookRef`, names the queue so an
   engine that outlives the JS can say later which book it holds), `setConfig` (auto-rewind, skip
   lengths, `smartSpeed`, `voiceBoost`, `headphoneKeys`), `setCarSnapshot(json)`, `getLoadedBook()` (Android; iOS
-  null) and `consumePendingBookmarks()` (Android; iOS `[]`); events `onRemoteMove`,
-  `onRateChange`, `onRemoteBookmark`, `onCarConnection`, `onCarPlayRequest`,
-  `onCarPlayCancel` (Android), `onProgress.silenceSaved` and `onProgress.trackIndex` (the file
+  null) and `consumePendingBookmarks()` (Android; iOS `[]`), `endCarPlay(id)` (Android),
+  `tickIn(ms)` (Android) and `holdPlayAtEnd(held)`, all optional (an older binary has none);
+  events `onRemoteMove`, `onRateChange`, `onRemotePause` (Android), `onPlayAtEnd`, `onTick`
+  (Android), `onRemoteBookmark`, `onCarConnection`, `onCarPlayRequest`, `onCarPlayCancel` and `onCarPlayLoaded` (Android), `onProgress.silenceSaved` and `onProgress.trackIndex` (the file
   the tick is in, both platforms: Media3 reports a new item's place before its item change, so
   `TimelineMap.sample` names the file, and the service takes the tick under it, never the old
   file's place or length). `onProgress.duration` is the engine's own measure of the FILE
@@ -2665,7 +2666,8 @@ media GETs only.
     back only with no seek out, the app's own or a remote one (`seekOut`, `pendingSeek`;
     `TransportReports.resumeRewind`). The player can still read the place before the seek, and a
     rewind from there would replace it.
-  - **Interruption auto-resume.** Only resume on interruption `.ended` if we were
+  - **Interruption auto-resume.** It says so (`onState.resumed`), as nobody pressed play. Only
+    resume on interruption `.ended` if we were
     actually playing when it began (`wasPlayingBeforeInterruption`) - otherwise the
     charging chime (a brief interruption) resumes a paused book.
   - **Chapter Now Playing (parity with Android).** `load` keeps the chapter clips (the same
@@ -3081,7 +3083,11 @@ media GETs only.
   at the seek discontinuity its own call reported (`MoveLandings`); a seek the controller
   never reported within a second rejects, as a refused one does, and so does one that threw
   (logged, never rethrown on the main thread) or one made while the controller is not
-  connected (`ERR_NO_CONTROLLER`; a `load` then too, `connectedOrRefuse`), so a press that
+  connected (`ERR_NO_CONTROLLER`; a `load` connects first, also after the service went
+  (`onDisconnected` drops the controller; a `reset` asked meanwhile takes its turn behind it, or the
+  load would land after it and stay), and is refused when it can't, `connectedOrRefuse`: a
+  `retry` shows its error at once then, and the emptied engine's reports stay held,
+  `namedQueue`, fe#717), so a press that
   fires a move or a play (`toggle`, `retry`) and forgets it wraps it in `quietly`
   (`src/lib/quietly.ts`) instead, leaving no unhandled rejection. No old-binary fallback: the
   app has no `expo-updates`, so a JS bundle only ever runs on the binary it shipped with, and a
@@ -3200,7 +3206,8 @@ media GETs only.
   asked for can still fail its own reads). The player route waits for the start that won over its
   own (`startsSettled`), and with nothing loaded then it says the book couldn't start, with a
   Retry and a Close; with another book loaded the route drops its params (it is that book's player
-  now), so the same link opened again is a new start. A start the player makes by itself (the next book
+  now), at once for a play of that book (`onOvertaken`), so the same link opened again is a new
+  start. A start the player makes by itself (the next book
   after an end, `followPlayingBook`, a fetched episode, a retry) takes no press (`noPress`): it
   ends no start, a press after it ends it, and the next book and the address move stand back
   while a start is on its way (`startUnderWay`; the credits don't open over one, nor does an
@@ -3211,18 +3218,25 @@ media GETs only.
   (`end`), on every way out: handed on and answered by the store, handed to the episode's fetch,
   pressed over, its book unreadable (said in a toast when another book was loaded, whose player
   shows), the player closed. A tap no route takes, and a wait for a server's flags, end after
-  `ROUTE_START_WAIT_MS`, and a route still reading its book after `ROUTE_READ_WAIT_MS` (from
-  `read` on, the store its place: as long again), timed by `engineTimeout` (Android stops plain timers with the screen
-  off, the client's own request timeout among them). A book read later still starts, unless
+  `ROUTE_START_WAIT_MS`, and a start still reading its book after `READ_WAIT_MS` (from
+  `read` on, the store its place: as long again), the route's or one in place (`startBookInPlace`),
+  timed by `engineTimeout` (Android stops plain timers with the screen
+  off, the client's own request timeout among them; with the loaded book over its engine sends no
+  event either, so the native side ticks for the earliest limit, below). A book read later still starts, unless
   something else was started or played since.
   An address move ended by a press is
-  made at a later report. The play-on past a partial download (`playOnNow`) ends only for a start
-  of another book: a play of its own book asks for the same, and it starts again. **A pause
+  made at a later report. The credits' countdown, and Up next's lookup before a next book that starts
+  with no credits shown (`playNextInPlace`), end for any press since they began, a pause too, and
+  for another book loaded since (one Android's service started tells of no press): `mayPlayOn` in
+  `end-of-book.ts`. The play-on past a partial download (`playOnNow`) ends only for a stop
+  (`playOnDue`) or a start of another book: a play of its own book asks for the same, and it starts again. **A pause
   since** (`pausedAfter`) wins too: the book loads paused, as one pressed off while it loads
   (`pressDuringStart`), and an episode still to fetch is not fetched. Counted: the store's
   `toggle` and `retry`, a play of the loaded book while it plays already (a chapter row, the
-  car, a story, an Up next entry whose old path is the loaded book: `playPressed`), Android's `onPlayAsked`, the web's Media Session, and on iOS and
-  a Cast receiver, which never say who asked, a `playing` the store did not ask for. Not
+  car's tap Android's service answered itself, `onCarPlayLoaded`, a story, an Up next entry whose old path is the loaded book: `playPressed`), Android's `onPlayAsked`, the web's Media Session, and on iOS and
+  a Cast receiver, which never say who asked, a `playing` the store did not ask for (but the one
+  iOS says it resumed by itself, `onState.resumed` as a call or Siri ends, `reportedByItself`, fe#723:
+  a call that began before the start read as a press, and dropped it). Not
   counted: Android's focus back after a moment (its engine never stopped wanting to play), an
   iOS or Cast play after a pause reported since the start (it can be a call ending), the sleep
   timer's shake (`playedOnByItself`; a `toggle` or `retry` given `askedAt` counts nothing, its
@@ -3232,15 +3246,19 @@ media GETs only.
   pause. Android's audio taken for good by another app reads as one too: its engine says only
   that it stopped wanting to play. A start whose book is on its way into the engine is past
   this ("a press during a start's load", `startOnItsWay`), and so is an episode's fetch, under
-  which the loaded book plays on. `playBook` clears the loaded book's state as it begins
-  (`switchBook`), so a play of that book first gives it back (`leaveLoaded`,
-  `takeBackLoaded`): its failed lookup, its pick-up check, its next span's reason, its saves.
-  Add what a start clears there too, and tell of a press before the snapshot shows the book
-  playing, as `takeBackLoaded` reads it. A move made in the book since stands (`keepMovesSince`,
-  by `localMoves`), never the other tab's place from before it. A start whose place can't be read
-  shows its error before it empties the engine, whose reports are not heard meanwhile
-  (`emptiedFor`): a press from there is that book's. A Retry of a failed lookup leaves the book the same way
-  (`resumeLookupFailed` stands until `switchBook`), so a second press looks the place up again.
+  which the loaded book plays on. **The loaded book stays whole until the new one takes its
+  place** (fe#723): `playBook` only claims the player as it begins (`claimPlayer`,
+  `claimedStart`), and takes the old book down (`leaveLoaded`: its last save, its span, its save
+  loop, `switchBook`) in the turn that swaps `nowPlaying`, so its place and its listening are kept
+  up to where its sound stops, and a start that comes to nothing (its reads fail, a press on the
+  loaded book) leaves it playing and saved. `lastPlayRequest` is the loaded book's start,
+  `claimedStart` the latest one asked. No await between `leaveLoaded` and that swap, and nothing
+  of the new book set before it. A start whose place can't be read
+  shows its error before it empties the engine, whose reports are not heard meanwhile, nor its
+  book named as another one the engine plays (`emptiedFor`, `ownLoadHoldsEngine`): a press from
+  there is that book's. A Retry of a failed lookup is a start like
+  any other: `resumeLookupFailed` stands until `leaveLoaded`, so a second press looks the place up
+  again. A `stop` unloads the book it stops also while another one is still looked up.
 - **Never navigate while the app is in the background.** `/player` and `/finished` are
   root `fullScreenModal`s and iOS cannot present one from the background (a book that
   ended locked with auto-play on came back to a black screen until a relaunch). Code
@@ -3266,7 +3284,12 @@ media GETs only.
   off, so the periodic work that must run while a book plays there (the periodic save, the sleep
   timer's countdown and fade, auto sleep's poll) is an `engineTicker` (`engine-ticks.ts`):
   its interval OR the engine's own events (the store calls `engineTick` on every snapshot),
-  whichever comes first, at most once per period. A new periodic job that must survive the
+  whichever comes first, at most once per period. A one-shot limit is an `engineTimeout`
+  (`withTimeout` too), which Android ticks for itself also when the engine sends nothing (the book
+  over or paused, the screen off: fe#723): JS asks for one tick at the earliest limit
+  (`tickNatively`, the module's `tickIn`, its `onTick`), and `OneTick.kt` keeps the phone awake
+  until it, never for a wait over a minute. A later limit asks for nothing while an earlier tick is
+  still to come. A new periodic job that must survive the
   screen being off uses it rather than a bare `setInterval`/`ticker`.
 - **The periodic save's pace** (perf P4; `saveIntervalMs` in `store.ts`). The save loop
   (`saveLoop`: what the save sends, which is the legacy PUT, or on the sync path Sync v2's
@@ -4289,13 +4312,15 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
   `StartHow.wanted` false, so the start stops before its load, or `playBook` loads it paused,
   or loads nothing once another start took the player (`replaced`) or native played another
   play in its place (`replaced: true` on the event, `StartHow.superseded`, fe#350: the last
-  tap wins; the car then takes the engine's book back, `checkLoadedBook`'s `gaveWay`, which
-  its switch let go of; the service's `giveWayTo` also says so, late, for a play whose wait
+  tap wins; the engine's book, when it is not the store's, is read once no start keeps every
+  adoption off it: the store tells of it then, `tellUnadopted`; the service's `giveWayTo` also says so, late, for a play whose wait
   had run out when the next play is made before its load, and never calls a play off for a
   second tap on its own row, whose request joins the start under way); an episode's fetch it
   was handed to ends with it, starting nothing (`requestEpisodeFetch`'s `wanted`); natively
   its late load never completes the play that took its place (`PlayerBridge.completesCarPlay`);
-  a new request for the item takes the mark off) and **bookmarks**: `carNative.onBookmark` (the module's
+  a new request for the item takes the mark off; the other way round, a later press here that ends
+  the start (`onOvertaken`) ends native's wait at once, `endCarPlay`, or the car said "unavailable"
+  over the book it was pressed for, fe#723) and **bookmarks**: `carNative.onBookmark` (the module's
   `onRemoteBookmark`, carrying the engine's own book) adds one through the framework-free
   `addBookmark` (no label, so the `annotations` gate has nothing to hold back) at the engine's
   place on the book the engine names, else the loaded one; Android's bookmarks pressed with no
@@ -4362,7 +4387,9 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
   the app's own, never `content`: the provider does not serve it, and the car and the lock
   screen show the session's bitmap, as they did with the https URL. An item never carries a
   server URL as its artwork, whoever built it (`MediaItems.artworkUriOf`).
-  `playFromCar`: the book already loaded plays on; a downloaded book starts from its
+  `playFromCar`: the book already loaded plays on, and JS is told of the tap (`onCarPlayLoaded`: a
+  book that played already changes nothing in the player, so a start still looked up there went on
+  and took the car's book away, fe#723); a downloaded book starts from its
   spec **only when no JS runtime exists** (with JS running, JS may hold another book as
   `nowPlaying`, and swapping the engine under it would save one book's place as another's);
   anything else emits `onCarPlayRequest` and completes with the module's next `load` (10 s, then
@@ -4482,14 +4509,22 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     it an error: the notice again. A Play on the web's media controls does the same
     (`onRemotePlay` answers true and the web engine starts nothing, fe#729), and a Pause there
     (`onPauseAsked`) ends the play-on below while it asks the server (on the web only: Android tells
-    of the app's own pause too, late enough to end a Play pressed since); on Android the
-    media session plays before JS hears of it, so its Play there still restarts the last file.
+    of the app's own pause too, late enough to end a Play pressed since; it tells of a pause by any
+    other controller apart, `onRemotePause`, which the store takes as the app's own pause while it
+    plays on or a start loads: `outside-presses.ts`, fe#723). On the phones the store tells the engine that a play at that end is its own to make
+    (`holdPlayAtEnd`): a Play by any controller but the app then starts nothing there and comes to the
+    store (`onPlayAtEnd`, fe#729: Media3 answered it with the last file again before JS heard, and
+    iOS had nothing left to play). iOS tells of any press there, one button toggling, so a second one
+    ends the play-on; Android's Play turns off nothing, the next book's start included.
     **Online again in the same session** it streams on
     (`playOnPastPart`): a Play pressed at that end, or the engine reaching it with the device
     online and the server marked reachable, asks the server's chapters (for
     `SERVED_ORDER_WAIT_MS`; a press asks a server marked down too, as the mark can predate
     the network coming back) and, when they go on past the queue's last file, starts the book
-    again (`playBook`) with them, where that file ends; no answer, the notice. **A partial
+    again (`playBook`) with them, where that file ends; no answer, the notice. A press with the app
+    away (`isAway`: a headset, the lock screen, the car) that finds no network waits up to 3 s for
+    it first (`networkBack`, `NETWORK_BACK_WAIT_MS`): Android blocks the network of an app about ten
+    minutes in the background and tells that the press gave it back only a moment later. **A partial
     queue's length**: its own audio is the downloaded part's, more than 10 s off the indexed
     book's whenever a whole file is missing, and the server refused every listen over it
     (`duration_mismatch`). Each partial queue carries the book's length on its server

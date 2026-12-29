@@ -484,6 +484,16 @@ class AudiosiloPlayerService : MediaLibraryService() {
       PlayerBridge.sink?.rateChange(rate.toDouble(), loadedBook(), loadedTag())
     }
 
+    override fun onRemotePause() {
+      PlayerBridge.sink?.remotePause()
+    }
+
+    override fun holdsPlayAtEnd(): Boolean = PlayerBridge.holdsPlayAtEnd && PlayerBridge.sink != null
+
+    override fun onPlayAtEnd() {
+      PlayerBridge.sink?.playAtEnd()
+    }
+
     override fun requester(): String? = mediaSession?.controllerForCurrentRequest?.let(::describe)
   }
 
@@ -801,10 +811,7 @@ class AudiosiloPlayerService : MediaLibraryService() {
     // The book already loaded (the first Continue listening row, so the most common tap): it
     // plays on from where it is, as on iOS. Sent to JS, the request waited for a `load` JS
     // never makes for its own book, and the car said "unavailable" 10 s later while it played.
-    item.book?.let { playingQueue(it) }?.let {
-      giveWayTo(null)
-      return Futures.immediateFuture(it)
-    }
+    item.book?.let { playingQueue(it) }?.let { return loadedPlaysOn(it) }
     // Natively only with no JS runtime at all: one that runs may hold another book as
     // `nowPlaying` (even with its car sync not listening yet), and swapping the engine under
     // it would map this book's place onto that one.
@@ -845,6 +852,14 @@ class AudiosiloPlayerService : MediaLibraryService() {
     return absorbed(p)
   }
 
+  /** The loaded book plays on, from [queue], for the car's tap or voice play: JS is told, as no
+   * change of the player's says so when it played already ([PlayerEventSink.carPlayLoaded]). */
+  private fun loadedPlaysOn(queue: MediaItemsWithStartPosition): ListenableFuture<MediaItemsWithStartPosition> {
+    giveWayTo(null)
+    if (loadedBook() != null) PlayerBridge.sink?.carPlayLoaded()
+    return Futures.immediateFuture(queue)
+  }
+
   /** The player's own queue at its place, as the answer Media3 sets again: that set is absorbed
    * ([AudiobookPlayer.absorbedQueue]). [answer] hands it over where the caller does not return
    * it. */
@@ -873,10 +888,7 @@ class AudiosiloPlayerService : MediaLibraryService() {
     val q = query?.trim().orEmpty()
     val match = if (q.isEmpty()) null else snapshot?.findByTitle(q)
     if (match != null) return playFromCar(match, requirePlaySpec = false)
-    playingQueue(null)?.let {
-      giveWayTo(null)
-      return Futures.immediateFuture(it)
-    }
+    playingQueue(null)?.let { return loadedPlaysOn(it) }
     val first = snapshot?.firstContinue()
     if (first == null) {
       sendUnavailable()
@@ -945,9 +957,7 @@ class AudiosiloPlayerService : MediaLibraryService() {
     val pending = pendingPlay
     if (pending != null) {
       if (pending.id == id) {
-        handler.removeCallbacks(pendingTimeout)
-        pendingPlay = null
-        pending.future.setException(IllegalStateException("The car asked for it again"))
+        dropPendingPlay(pending, "The car asked for it again")
       } else {
         endPendingPlay("Another play took its place", replaced = true)
       }
@@ -959,16 +969,28 @@ class AudiosiloPlayerService : MediaLibraryService() {
     PlayerBridge.cancelCarPlay(late.id, replaced = true)
   }
 
+  /** JS ended the start of the car play [id] itself (a later press of the listener's, on the
+   * phone or a headset, won over it): its load never comes, so nothing waits for it any more and
+   * the car hears of no failure. Not of another play's wait, which began since. */
+  internal fun endCarPlay(id: String) {
+    pendingPlay?.takeIf { it.id == id }?.let { dropPendingPlay(it, "A later press took its place") }
+  }
+
+  /** Ends the wait of [pending] with [error], telling neither JS nor the car. */
+  private fun dropPendingPlay(pending: PendingPlay, error: String) {
+    handler.removeCallbacks(pendingTimeout)
+    pendingPlay = null
+    pending.future.setException(IllegalStateException(error))
+  }
+
   /** Fails the pending car play with [error] and tells JS to drop it ([replaced]: another
    * play took its place); false with none. */
   private fun endPendingPlay(error: String, replaced: Boolean): Boolean {
-    handler.removeCallbacks(pendingTimeout)
     val pending = pendingPlay ?: return false
-    pendingPlay = null
     calledOff = pending.book
     lateLoad = GivenUp(pending.id, pending.book, replaced)
     PlayerBridge.cancelCarPlay(pending.id, replaced)
-    pending.future.setException(IllegalStateException(error))
+    dropPendingPlay(pending, error)
     return true
   }
 

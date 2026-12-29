@@ -1,5 +1,6 @@
 import {
   noPress,
+  onOvertaken,
   overtaken,
   pausedAfter,
   pausedByItself,
@@ -9,6 +10,7 @@ import {
   playedOnByItself,
   playPressed,
   playReported,
+  reportedByItself,
   startPressed,
 } from './latest-press';
 
@@ -73,6 +75,30 @@ describe('the last press wins (fe#716)', () => {
       expect(ends(start)).toBe('plays');
     });
 
+    it('a play it says is its own (iOS after a call) is no press, whenever the call began', () => {
+      pauseReported();
+      const start = startPressed();
+      reportedByItself(playReported);
+      expect(ends(start)).toBe('plays');
+      // Only that report's: the next play is the listener's.
+      pauseReported();
+      const next = startPressed();
+      reportedByItself(() => {});
+      playReported();
+      expect(ends(next)).toBe('gives way');
+      // A call that began under the start holds it paused no more once it ended.
+      const during = startPressed();
+      pauseReported();
+      expect(ends(during)).toBe('loads paused');
+      reportedByItself(playReported);
+      expect(ends(during)).toBe('plays');
+      // Nor does it undo a pause pressed since.
+      const last = startPressed();
+      pausePressed();
+      reportedByItself(playReported);
+      expect(ends(last)).toBe('loads paused');
+    });
+
     it('a play after a pause pressed in the app is a press', () => {
       const start = startPressed();
       pausePressed();
@@ -98,5 +124,21 @@ describe('the last press wins (fe#716)', () => {
     const again = startPressed();
     playReported();
     expect(ends(again)).toBe('gives way');
+  });
+
+  it('tells who asked, once, as a later press ends a start, and not a pause', () => {
+    const start = startPressed();
+    const told = jest.fn();
+    onOvertaken(start, told);
+    pausePressed();
+    expect(told).not.toHaveBeenCalled();
+    startPressed();
+    expect(told).toHaveBeenCalledTimes(1);
+    playPressed();
+    expect(told).toHaveBeenCalledTimes(1);
+    const off = onOvertaken(startPressed(), told);
+    off();
+    playPressed();
+    expect(told).toHaveBeenCalledTimes(1);
   });
 });

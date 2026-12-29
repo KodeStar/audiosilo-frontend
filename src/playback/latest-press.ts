@@ -32,12 +32,14 @@ let lastPause = 0;
 let pauseUnnamed = false;
 /** The player paused the loaded book itself, to play it on (`pausedByItself`). */
 let heldByItself = false;
-let onPlay: (() => void) | null = null;
+/** Who is told as a later press ends a start (`onOvertaken`), with that start's press. */
+const waiting = new Map<() => void, StartPress>();
 
 /** A book was asked to start. Taken at the press, before anything is read, and handed on with
  * the start. */
 export function startPressed(): StartPress {
   lastStart = ++presses;
+  tellOvertaken();
   return lastStart;
 }
 
@@ -49,7 +51,7 @@ export const noPress = (): StartPress => presses;
 export function playPressed(): void {
   lastPlay = ++presses;
   heldByItself = false;
-  onPlay?.();
+  tellOvertaken();
 }
 
 /** The listener paused, or the sleep timer they set did. */
@@ -80,14 +82,27 @@ export function pauseReported(): void {
 }
 
 /** Such an engine plays again. After a pause it reported since the last start it may be a call
- * ending, so it is no press, nor is a play the player goes on with (`pausedByItself`); any other
- * is the listener's. */
+ * ending (a receiver never says; iOS does, `reportedByItself`), so it is no press, nor is a play
+ * the player goes on with (`pausedByItself`); any other is the listener's. */
 export function playReported(): void {
   const byItself = heldByItself;
   heldByItself = false;
   if (byItself) return;
   if (pauseUnnamed && lastPause > lastStart) playedOnByItself();
   else playPressed();
+}
+
+/** The engine says itself that the play it now reports (`report`) is nobody's press: iOS going on
+ * after a call or Siri (fe#723). The pause it ends, when the engine reported that one too, holds
+ * no start any more; one the listener pressed since stands. */
+export function reportedByItself(report: () => void): void {
+  if (pauseUnnamed) playedOnByItself();
+  heldByItself = true;
+  try {
+    report();
+  } finally {
+    heldByItself = false;
+  }
 }
 
 /** Whether the listener played the loaded book after `press`. */
@@ -99,6 +114,21 @@ export const startedAfter = (press: StartPress): boolean => lastStart > press;
 /** Whether a start pressed at `press` is over: the listener played the loaded book, or asked for
  * another start, after it. */
 export const overtaken = (press: StartPress): boolean => playedAfter(press) || startedAfter(press);
+
+/** Be told, once, as a later press ends the start pressed at `press` (`overtaken`), while its own
+ * reads still go on. Returns the unsubscribe. */
+export function onOvertaken(press: StartPress, tell: () => void): () => void {
+  waiting.set(tell, press);
+  return () => void waiting.delete(tell);
+}
+
+function tellOvertaken() {
+  for (const [tell, press] of waiting) {
+    if (!overtaken(press)) continue;
+    waiting.delete(tell);
+    tell();
+  }
+}
 
 /** A start not overtaken reached the store (`playBook`): it takes the player from those pressed
  * before it that are still reading there (`playerTakenAfter`). */
@@ -112,9 +142,3 @@ export const playerTakenAfter = (press: StartPress): boolean => reachedStart > p
 
 /** Whether the listener paused after `press`, with nothing played on since. */
 export const pausedAfter = (press: StartPress): boolean => lastPause > press;
-
-/** Be told of each play press as it is made (one listener: the store, which gives the loaded
- * book back what a start on its way took from it). */
-export function onPlayPressed(listener: () => void): void {
-  onPlay = listener;
-}

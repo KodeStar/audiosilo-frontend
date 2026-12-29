@@ -469,6 +469,20 @@ do {
   check(skip(1, 50, 30, [600, 60]) == at(1, 80), "off the last file's end, as ever: the player ends")
 }
 
+// MARK: - TransportReports.state (fe#723)
+
+do {
+  var resuming = true
+  let told = ["loading", "playing", "playing"].map {
+    TransportReports.state($0, resuming: &resuming)["resumed"] as? Bool ?? false
+  }
+  check(told == [false, true, false] && !resuming,
+        "the first playing after a call says the engine resumed by itself, once")
+  resuming = false
+  check(TransportReports.state("playing", resuming: &resuming)["resumed"] == nil,
+        "a pressed play says nothing")
+}
+
 // MARK: - TrackKeys (fe#247)
 
 do {

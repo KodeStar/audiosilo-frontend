@@ -112,6 +112,14 @@ final class AudioEngine: NSObject {
   /// wait for its landing. The app's own seek holds back nothing.
   private var remoteSeekTarget: ClipTarget? { seekOut.flatMap { $0.remote ? $0.target : nil } }
   private var queueEndReported = false
+  /// The loaded queue has played out: the player holds nothing of it any more.
+  private var queueRanOut: Bool { player.currentItem == nil && !tracks.isEmpty }
+  /// JS plays on from the end of the loaded queue itself (a partial download, whose rest its server
+  /// holds): a press there is told (`onPlayAtEnd`), as the player has nothing left to play.
+  var holdsPlayAtEnd = false
+  /// The engine plays again by itself (`handleInterruption`): the next `playing` report says so.
+  /// Over at any play or pause.
+  private var resumingByItself = false
   /// The file JS was last told the engine is in (`onProgress`, `onTrackChange`,
   /// `onRemoteMove`). The player can have left it while a remote seek is out (`seek(to:)`).
   private var publishedIndex = 0
@@ -394,6 +402,10 @@ final class AudioEngine: NSObject {
   /// toggles, even when iOS's idea of our state is stale. A pending resume seek
   /// (wantsPlay) counts as "playing" so the press pauses it.
   private func togglePlayback() {
+    if holdsPlayAtEnd, queueRanOut {
+      send("onPlayAtEnd", [:])
+      return
+    }
     if isPlaying {
       pause()
     } else {
@@ -402,6 +414,7 @@ final class AudioEngine: NSObject {
   }
 
   func play() {
+    resumingByItself = false
     // Reclaim the audio session so we're the active Now Playing app when (re)starting
     // - another app may have taken it since we last played.
     try? AVAudioSession.sharedInstance().setActive(true)
@@ -429,6 +442,7 @@ final class AudioEngine: NSObject {
   }
 
   func pause() {
+    resumingByItself = false
     let cancelledStart = wantsPlay && player.timeControlStatus == .paused
     wantsPlay = false
     player.pause()
@@ -584,6 +598,7 @@ final class AudioEngine: NSObject {
     startObs = nil
     pendingSeek = 0
     wantsPlay = false
+    resumingByItself = false
     seekOut = nil
     player.pause()
     player.removeAllItems()
@@ -723,7 +738,7 @@ final class AudioEngine: NSObject {
           // promotes a stall that doesn't recover within its grace to 'error'.
           state = "loading"
         case .paused:
-          if p.currentItem == nil && !self.tracks.isEmpty {
+          if self.queueRanOut {
             self.syncPlaybackState()
             self.reportQueueEnd()
             return
@@ -737,7 +752,7 @@ final class AudioEngine: NSObject {
           state = "paused"
         }
         self.syncPlaybackState()
-        self.send("onState", ["state": state])
+        self.send("onState", TransportReports.state(state, resuming: &self.resumingByItself))
       }
     }
     itemObs = player.observe(\.currentItem, options: [.new]) { [weak self] p, _ in
@@ -755,7 +770,7 @@ final class AudioEngine: NSObject {
             self.updateNowPlayingInfo()
             if self.remoteSeekTarget == nil { self.sendTrackChange() }
           }
-        } else if p.currentItem == nil && !self.tracks.isEmpty {
+        } else if self.queueRanOut {
           self.reportQueueEnd()
         }
       }
@@ -813,6 +828,8 @@ final class AudioEngine: NSObject {
       if let optsRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt,
          AVAudioSession.InterruptionOptions(rawValue: optsRaw).contains(.shouldResume) {
         play()
+        // Nobody pressed play: JS never takes it for the listener's (fe#723).
+        resumingByItself = true
       }
     @unknown default:
       break

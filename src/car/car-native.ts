@@ -34,6 +34,12 @@ export type CarNative = {
    * of it still on its way must not play (fe#252 follow-up), nor load when replaced (fe#350).
    * Never fires on iOS or an older binary. */
   onPlayCancel: (handler: (id: string, replaced: boolean) => void) => () => void;
+  /** Android: the car asked for the book the service holds, which plays on (a tap no engine
+   * report tells when it played already). Never fires on iOS or an older binary. */
+  onLoadedPlayed: (handler: () => void) => () => void;
+  /** Android: the start of the play request `id` ended for a later press, so native waits for its
+   * load no more and the car shows no failure. Nothing on iOS and an older binary. */
+  endPlayRequest: (id: string) => Promise<void>;
   /** A bookmark button outside the app was pressed (CarPlay's Now Playing button, the
    * Android notification / Android Auto) while JS runs: the engine's place at the press
    * (file index + seconds in that file) of the book it has loaded, and that book when the
@@ -59,5 +65,7 @@ export const carNative: CarNative = {
   onConnection: none,
   onPlayRequest: none,
   onPlayCancel: none,
+  onLoadedPlayed: none,
+  endPlayRequest: async () => undefined,
   onBookmark: none,
 };

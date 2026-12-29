@@ -24,6 +24,15 @@ interface AudiobookPlayerHooks {
   /** A remote controller changed the speed; [rate] is already applied. */
   fun onRemoteRate(rate: Float)
 
+  /** A remote controller paused the player. */
+  fun onRemotePause()
+
+  /** Whether the app plays on itself from the end of the queue ([PlayerBridge.holdsPlayAtEnd]). */
+  fun holdsPlayAtEnd(): Boolean
+
+  /** A remote controller pressed play there; the player was asked for nothing. */
+  fun onPlayAtEnd()
+
   /** Who sent the Player call in progress, for [MediaKeyLog] only (null when unknown). */
   fun requester(): String? = null
 }
@@ -53,6 +62,9 @@ interface AudiobookPlayerHooks {
  *    auto-rewind inside [play] ([internal]), Smart speed's silence skips and a file/clip
  *    advancing at its end (neither calls a seek method on this wrapper).
  *  - **Remote speed**: a controller other than the app changing the speed is reported too.
+ *  - **Remote pause**: so is one that pauses, so the app can tell the listener's pause from its
+ *    own (fe#723: a play the app is about to make must not sound over it).
+ *  - **Remote play at the end of a partial download** is the app's to make ([playIsTheApps]).
  *  - **A failed engine reads as stopped** (fe#157): idle with an error, its getters read ready
  *    with no error ([failed], [getPlaybackState], [getPlayerError]), and the service clears
  *    its playWhenReady, so the platform session (built from the getters) says paused with
@@ -128,8 +140,18 @@ class AudiobookPlayer(
     super.prepare()
   }
 
+  /** A remote play at the end of a queue the app plays on from itself (fe#729). Media3 answers a
+   * play on an ended player with a seek to the item's start, then the play
+   * (`Util.handlePlayButtonAction`), so both ask: the seek does nothing, the play is told. */
+  private fun playIsTheApps(): Boolean =
+    super.getPlaybackState() == Player.STATE_ENDED && isRemote() && hooks.holdsPlayAtEnd()
+
   override fun play() {
     MediaKeyLog.d { "player: play from ${origin()}" }
+    if (playIsTheApps()) {
+      hooks.onPlayAtEnd()
+      return
+    }
     val maxMs = PlayerConfig.autoRewindMaxMs
     if (maxMs > 0 && pausedAt > 0L) {
       val rewind = minOf(maxMs, System.currentTimeMillis() - pausedAt)
@@ -145,7 +167,9 @@ class AudiobookPlayer(
   override fun pause() {
     MediaKeyLog.d { "player: pause from ${origin()}" }
     pausedAt = System.currentTimeMillis()
+    val remote = isRemote()
     super.pause()
+    if (remote) hooks.onRemotePause()
   }
 
   // Seek by the user-configured Settings intervals (live from PlayerConfig) - NOT ExoPlayer's
@@ -177,7 +201,9 @@ class AudiobookPlayer(
   // (seekToPrevious, seekToNextMediaItem...) internally, so each needs its own wrapper.
   override fun seekTo(positionMs: Long) = move { super.seekTo(positionMs) }
   override fun seekTo(mediaItemIndex: Int, positionMs: Long) = move { super.seekTo(mediaItemIndex, positionMs) }
-  override fun seekToDefaultPosition() = move { super.seekToDefaultPosition() }
+  override fun seekToDefaultPosition() {
+    if (!playIsTheApps()) move { super.seekToDefaultPosition() }
+  }
   override fun seekToDefaultPosition(mediaItemIndex: Int) = move { super.seekToDefaultPosition(mediaItemIndex) }
   override fun seekToPrevious() = if (commandSkips()) seekBack() else move { super.seekToPrevious() }
   override fun seekToPreviousMediaItem() = move { super.seekToPreviousMediaItem() }
@@ -233,15 +259,19 @@ class AudiobookPlayer(
   }
 
   /** Car and resumption loads can replace a prepared queue directly through Media3.
-   * Release the old extractors first, then restore the prepared state. The app controller
+   * Release the old extractors first, then restore the prepared state, also when the set throws
+   * (fe#468: the queue it held is then still there, and stayed stopped). The app controller
    * already stopped its queue and will prepare it itself. */
   private inline fun replaceQueue(items: List<MediaItem>, setItems: () -> Unit) {
     val prepared = items.isNotEmpty() && mediaItemCount > 0 && super.getPlaybackState() != Player.STATE_IDLE
     pausedAt = 0L
     if (prepared) super.stop()
-    setItems()
-    updatePlaylistTitle()
-    if (prepared) super.prepare()
+    try {
+      setItems()
+      updatePlaylistTitle()
+    } finally {
+      if (prepared) super.prepare()
+    }
   }
 
   /** Run [block] as the service's own move: it is never reported as a remote move or rate. */

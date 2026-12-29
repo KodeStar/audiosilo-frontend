@@ -35,7 +35,7 @@ const mockSvc = {
   reset: jest.fn(async () => {}),
   isCasting: jest.fn(() => false),
   // Undefined: an engine that names no book. Null: a route switch under way.
-  reportedBook: jest.fn((): null | undefined => undefined),
+  reportedBook: jest.fn((): ReturnType<typeof at> | null | undefined => undefined),
   getSnapshot: jest.fn(),
   subscribe: jest.fn((listener: (s: PlaybackSnapshot) => void) => {
     mockEngine.push = listener;
@@ -98,11 +98,18 @@ import { useDownloads } from '@/downloads/store';
 import type { DownloadEntry } from '@/downloads/types';
 import { narrationOf } from '@/reader/narration';
 import { cancelEpisodeFetch, requestEpisodeFetch, useEpisodeFetch } from './episode-fetch';
-import { noPress, playedOnByItself, playPressed, startPressed } from './latest-press';
+import {
+  noPress,
+  playedOnByItself,
+  playPressed,
+  reportedByItself,
+  startPressed,
+} from './latest-press';
+import { tellOutsidePress } from './outside-presses';
 import { bookPlayPressed } from './playing-claim';
 import { atShownPlace } from './shown-place';
 import { useSleepTimer } from './sleep-timer';
-import { onPickedUpAgain, selectBookPosition, usePlayer } from './store';
+import { engineOtherBook, onPickedUpAgain, selectBookPosition, usePlayer } from './store';
 import { runTrackKey } from './track-keys';
 /* eslint-enable import/first */
 
@@ -213,6 +220,27 @@ describe.each<Held>(['item', 'place'])('a start still reading its %s', (held) =>
     const q = await startQ(held);
     q.answer(new Error('offline'));
     await expect(q.start).rejects.toThrow('offline');
+  });
+
+  it('leaves the loaded book playing and saved when it fails', async () => {
+    await loadP('playing');
+    const q = await startQ(held);
+    q.answer(new Error('offline'));
+    await expect(q.start).rejects.toThrow('offline');
+    expect(loaded()).toBe('P');
+    expect(store().snapshot.state).toBe('playing');
+    // Its save loop still runs, and a pause still counts as one.
+    mockSave.mockClear();
+    const later = Date.now() + 2 * 60_000;
+    const now = jest.spyOn(Date, 'now').mockImplementation(() => later);
+    try {
+      report('playing', 55);
+      await flush();
+      expect(mockSave).toHaveBeenCalledTimes(1);
+      expect(mockSave.mock.calls[0][1]).toMatchObject({ path: 'P', position: 55 });
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('plays when nothing was pressed since', async () => {
@@ -351,6 +379,17 @@ describe('a play that is no press of the listener', () => {
     expect(mockSvc.play).toHaveBeenCalled();
   });
 
+  it('iOS: a call that began before the start and ends in it, which the engine says it resumed from', async () => {
+    await loadP('playing');
+    report('paused');
+    const q = await startQ('item');
+    reportedByItself(() => report('playing'));
+    q.answer();
+    await expect(q.start).resolves.toBe(true);
+    expect(loaded()).toBe('Q');
+    expect(mockSvc.play).toHaveBeenCalled();
+  });
+
   it("the sleep timer's resume", async () => {
     await loadP('playing');
     const q = await startQ('item');
@@ -482,7 +521,73 @@ describe('a press outside the app', () => {
   });
 });
 
-describe('the loaded book given back', () => {
+describe('a pause outside the app on Android (fe#723)', () => {
+  it('holds a start whose book is on its way into the engine', async () => {
+    Platform.OS = 'android';
+    await loadP('playing');
+    let land!: () => void;
+    mockSvc.load.mockImplementationOnce(() => new Promise<void>((resolve) => (land = resolve)));
+    const q = await startQ('item');
+    q.answer();
+    await flush();
+    expect(mockSvc.load).toHaveBeenCalledTimes(1);
+    tellOutsidePress('pause');
+    await flush();
+    expect(store().snapshot.state).toBe('paused');
+    land();
+    await q.start;
+    expect(loaded()).toBe('Q');
+    expect(mockSvc.play).not.toHaveBeenCalled();
+  });
+
+  it('is over once Play is pressed there too, before that book has landed', async () => {
+    Platform.OS = 'android';
+    await loadP('playing');
+    let land!: () => void;
+    mockSvc.load.mockImplementationOnce(() => new Promise<void>((resolve) => (land = resolve)));
+    const q = await startQ('item');
+    q.answer();
+    await flush();
+    tellOutsidePress('pause');
+    await flush();
+    mockEngine.playAsked?.();
+    await flush();
+    expect(store().snapshot.state).toBe('loading');
+    land();
+    await q.start;
+    expect(loaded()).toBe('Q');
+    expect(mockSvc.play).toHaveBeenCalledTimes(1);
+  });
+
+  // Media3 presses play itself as the car's load lands (the play it waits on): no press.
+  it("holds a car's start that was paused while its book was looked up", async () => {
+    Platform.OS = 'android';
+    await loadP('playing');
+    let land!: () => void;
+    mockSvc.load.mockImplementationOnce(() => new Promise<void>((resolve) => (land = resolve)));
+    const start = startBookInPlace(at('Q'), {}, { wanted: () => true });
+    await store().toggle();
+    await flush();
+    expect(mockSvc.load).toHaveBeenCalledTimes(1);
+    mockEngine.playAsked?.();
+    land();
+    await start;
+    expect(loaded()).toBe('Q');
+    expect(mockSvc.play).not.toHaveBeenCalled();
+    expect(store().snapshot.state).toBe('paused');
+  });
+
+  it('of a playing book is left to its engine, which reports it', async () => {
+    Platform.OS = 'android';
+    await loadP('playing');
+    mockSvc.pause.mockClear();
+    tellOutsidePress('pause');
+    await flush();
+    expect(mockSvc.pause).not.toHaveBeenCalled();
+  });
+});
+
+describe('the loaded book under a start that comes to nothing', () => {
   it('asks for a newer place on its next play, as before the start left it', async () => {
     const now = jest.spyOn(Date, 'now');
     const pickedUp = jest.fn();
@@ -580,6 +685,29 @@ describe("a start whose place can't be read, while the engine is emptied for its
       expect.anything(),
       expect.objectContaining({ position: 55 }),
     );
+  });
+
+  // The car sync writes the book a headset's Play resumes as the player's book changes: it named P.
+  it('leaves no other book for a headset to resume', async () => {
+    await loadP('playing');
+    mockSvc.reportedBook.mockReturnValue(at('P'));
+    mockSvc.getSnapshot.mockReturnValue({ state: 'playing' });
+    let emptied!: () => void;
+    mockSvc.reset.mockImplementationOnce(() => new Promise<void>((r) => (emptied = r)));
+    mockPlace.mockResolvedValueOnce({ kind: 'failed' });
+    const named: unknown[] = [];
+    const stop = usePlayer.subscribe(() => void named.push(engineOtherBook()));
+    const q = startBookInPlace(at('Q'));
+    await flush();
+    stop();
+    expect(loaded()).toBe('Q');
+    expect(named.length).toBeGreaterThan(0);
+    expect(named.filter((book) => book !== null)).toEqual([]);
+    expect(engineOtherBook()).toBeNull();
+    mockSvc.reportedBook.mockReturnValue(null);
+    mockSvc.getSnapshot.mockReset();
+    emptied();
+    await q;
   });
 
   it('gives way to a later start, whose book stays', async () => {

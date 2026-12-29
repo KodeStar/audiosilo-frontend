@@ -1,4 +1,11 @@
-import { engineTick, engineTicker, engineTimeout, engineTimeoutsTick } from './engine-ticks';
+import {
+  engineTick,
+  engineTicker,
+  engineTimeout,
+  engineTimeoutsTick,
+  nativeTick,
+  tickNatively,
+} from './engine-ticks';
 
 /** `seconds` of engine events, one a second, with no JS timer firing (Android with the
  * screen off). */
@@ -224,5 +231,52 @@ describe('engineTimeout', () => {
     eventsOnly(3);
     jest.advanceTimersByTime(10_000);
     expect(second).not.toHaveBeenCalled();
+  });
+});
+
+// Android with the screen off and the loaded book over: no JS timer, and no engine event either.
+describe('the native tick (fe#723)', () => {
+  const ask = jest.fn((_ms: number) => {});
+  beforeEach(() => {
+    jest.useFakeTimers();
+    ask.mockClear();
+    tickNatively(ask);
+  });
+  afterEach(() => {
+    tickNatively(() => {});
+    jest.useRealTimers();
+  });
+
+  it('is asked for the earliest limit, and for none once none is left', () => {
+    const late = engineTimeout(() => {}, 35_000);
+    const early = engineTimeout(() => {}, 10_000);
+    engineTimeout(() => {}, 20_000).cancel();
+    expect(ask.mock.calls).toEqual([[35_000], [10_000]]);
+    jest.setSystemTime(Date.now() + 4_000);
+    early.cancel();
+    // The earlier tick stands, and asks for the next as it lands.
+    expect(ask).toHaveBeenCalledTimes(2);
+    jest.setSystemTime(Date.now() + 6_000);
+    nativeTick();
+    expect(ask).toHaveBeenLastCalledWith(25_000);
+    late.cancel();
+    expect(ask).toHaveBeenLastCalledWith(0);
+  });
+
+  it('runs what is due and asks for the next; one that came early is asked for again', () => {
+    const first = jest.fn();
+    const second = jest.fn();
+    engineTimeout(first, 3_000);
+    const rest = engineTimeout(second, 10_000);
+    jest.setSystemTime(Date.now() + 2_990);
+    nativeTick();
+    expect(first).not.toHaveBeenCalled();
+    expect(ask).toHaveBeenLastCalledWith(10);
+    jest.setSystemTime(Date.now() + 10);
+    nativeTick();
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).not.toHaveBeenCalled();
+    expect(ask).toHaveBeenLastCalledWith(7_000);
+    rest.cancel();
   });
 });

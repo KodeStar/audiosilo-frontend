@@ -31,6 +31,14 @@ declare class AudiosiloPlayerModule extends NativeModule<AudiosiloPlayerModuleEv
   ): Promise<void>;
   play(): Promise<void>;
   pause(): Promise<void>;
+  /** Android: one `onTick` in `ms`, also with the screen off, where JS timers stop; it replaces the
+   * one asked for before, and 0 asks for none. Absent on iOS (its timers run while the app does) and
+   * on older binaries. */
+  tickIn?(ms: number): Promise<void>;
+  /** JS plays on from the end of the loaded queue itself (a partial download, whose rest its
+   * server holds): a play pressed there outside the app is told (`onPlayAtEnd`) and the engine
+   * starts nothing. Absent on older binaries. */
+  holdPlayAtEnd?(held: boolean): Promise<void>;
   /** Older binaries accept only the position. */
   readonly supportsIndexedSeek?: boolean;
   /** Seek in the specified file, or the last published file for an older caller. */
@@ -59,6 +67,10 @@ declare class AudiosiloPlayerModule extends NativeModule<AudiosiloPlayerModuleEv
   /** Both platforms: hand native the car snapshot (JSON) for CarPlay / Android Auto. Native
    * keeps the last one on disk so the car shows it at once next time. Absent on older binaries. */
   setCarSnapshot?(json: string): Promise<void>;
+  /** Android: JS ended the start of the car play `id` (`onCarPlayRequest`) for a later press, so
+   * the service stops waiting for its load and the car shows no failure. Absent on iOS and on
+   * older binaries. */
+  endCarPlay?(id: string): Promise<void>;
   /** Android: the book the service has loaded, else null (iOS: always null). Absent on
    * older binaries. */
   getLoadedBook?(): Promise<LoadedBook | null>;

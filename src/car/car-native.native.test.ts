@@ -156,3 +156,32 @@ describe('car-native: a car play native gave up on', () => {
     expect(mockHandlers.has('onCarPlayCancel')).toBe(false);
   });
 });
+
+describe("car-native: the car's tap on the book the service holds, and a wait ended here (fe#723)", () => {
+  const os = Platform.OS;
+  afterEach(() => Object.defineProperty(Platform, 'OS', { value: os, configurable: true }));
+
+  it('Android tells of the tap; iOS never listens', () => {
+    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+    const played = jest.fn();
+    carNative.onLoadedPlayed(played);
+    mockHandlers.get('onCarPlayLoaded')!(undefined as never);
+    expect(played).toHaveBeenCalledTimes(1);
+    mockHandlers.delete('onCarPlayLoaded');
+    Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
+    carNative.onLoadedPlayed(played);
+    expect(mockHandlers.has('onCarPlayLoaded')).toBe(false);
+  });
+
+  it("ends the wait where the binary can, and does nothing where it can't", async () => {
+    await expect(carNative.endPlayRequest('book:c1/2/A')).resolves.toBeUndefined();
+    const endCarPlay = jest.fn(async () => {});
+    Object.assign(mockModule, { endCarPlay });
+    try {
+      await carNative.endPlayRequest('book:c1/2/A');
+      expect(endCarPlay).toHaveBeenCalledWith('book:c1/2/A');
+    } finally {
+      Object.assign(mockModule, { endCarPlay: undefined });
+    }
+  });
+});
