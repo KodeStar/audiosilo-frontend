@@ -43,6 +43,7 @@ import {
   fileOf,
   endsBeforeBook,
   filePlaceIn,
+  fileStartsOf,
   endsShortOfBook,
   fileDurationOf,
   FINISHED_TOLERANCE,
@@ -58,6 +59,7 @@ import {
   trackIdOf,
   trackIndexById,
   type BookQueue,
+  type FileSpec,
   type FilePlaceAt,
 } from './book-queue';
 import {
@@ -7369,6 +7371,36 @@ type PlayingOn = {
 /** The latest one on its way, if any. */
 let playingOn: PlayingOn | null = null;
 
+/** This device's own last record of a book's place; null when it keeps none, a finished one or
+ * another device's (the pick-up check's to follow). */
+async function ownRecordOf({ connectionId, libraryId, path }: BookRef) {
+  const record = await readMirror(connectionId, libraryId, path).catch(() => null);
+  return record && !record.finished && record.device_id === (deviceId || cachedDeviceId())
+    ? record
+    : null;
+}
+
+/** Where `saved` is in the server's `files`, when that is past file `last`, the end of the
+ * downloaded part: the listener had streamed on, and a start of the download alone (the
+ * service's with the app ended, fe#748, or an offline one) lands at that end instead. */
+function savedPastPart(
+  saved: ProgressSave,
+  files: FileSpec[],
+  last: number,
+): { file: FilePlace; position: number } | null {
+  const starts = fileStartsOf(files);
+  const named = files.findIndex((f) => f.path === saved.file);
+  const { index, positionInTrack } =
+    named >= 0
+      ? { index: named, positionInTrack: saved.file_pos ?? 0 }
+      : locate(starts, saved.position);
+  if (index <= last) return null;
+  return {
+    file: { path: files[index].path, pos: positionInTrack },
+    position: starts[index] + positionInTrack,
+  };
+}
+
 async function playOnNow(
   own: PlayingOn,
   evenMarkedDown: boolean,
@@ -7394,6 +7426,7 @@ async function playOnNow(
   const served = online
     ? await serverChaptersOf(ref, resolveClient(np.connectionId), evenMarkedDown)
     : null;
+  const saved = served && (await ownRecordOf(ref));
   own.asking = false;
   // Another book (or another start of this one) since: it stands.
   if (usePlayer.getState().nowPlaying !== np) return true;
@@ -7425,8 +7458,10 @@ async function playOnNow(
   }
   // It answered: reachable, so the start streams the rest (`playBook`'s `offlineShort`).
   noteSuccess(np.connectionId);
+  const past = saved && savedPastPart(saved, specs, at);
   // By the file, not a book position: a file the server has not measured yet (duration 0)
-  // shares its offset with the next, and a position there would start past it.
+  // shares its offset with the next, and a position there would start past it. The next file's
+  // start, or the place this device left further on (`savedPastPart`).
   let started: StartPress;
   do {
     started = noPress();
@@ -7437,8 +7472,8 @@ async function playOnNow(
         np.libraryId,
         book,
         served,
-        undefined,
-        at + 1,
+        past?.position,
+        past?.file ?? at + 1,
         undefined,
         undefined,
         undefined,

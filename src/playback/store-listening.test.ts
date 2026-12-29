@@ -3505,6 +3505,91 @@ describe('what a span carries', () => {
       }
     });
 
+    // fe#748: streamed on into the file the download lacks, then the app was ended. A start of the
+    // download alone lands at its end, and playing on from the next file's start lost the rest.
+    describe('a place this device left past the downloaded part', () => {
+      const rest = { rel_path: 'A/Folder/30.mp3', seq: 2, duration: 60, format: 'mp3', size: 1 };
+      const left = {
+        connectionId: 'c1',
+        libraryId: 2,
+        path: folder,
+        position: 145,
+        duration: 160,
+        finished: false,
+        playback_speed: 1,
+        device_id: 'dev-1',
+        updated_at: '2026-02-01T00:00:00Z',
+        file: rest.rel_path,
+        file_pos: 45,
+      };
+      const loadedAt = () => (mockSvc.load as jest.Mock).mock.lastCall.slice(1, 3);
+      let online: jest.SpyInstance;
+      beforeEach(() => {
+        useDownloads.setState({ entries: { [`c1:2:${folder}`]: withEnd(160) } });
+        jest
+          .mocked(queryClient.fetchQuery)
+          .mockResolvedValue({ ...chapters, duration: 160, files: [...chapters.files, rest] });
+        online = jest.spyOn(deviceOnline, 'isDeviceOnline').mockReturnValue(true);
+      });
+      afterEach(() => {
+        online.mockRestore();
+        jest.mocked(queryClient.fetchQuery).mockImplementation(async () => ({}));
+        mockReadMirror.mockImplementation(async () => null);
+      });
+      const adoptAtEnd = () =>
+        usePlayer.getState().adoptLoaded({
+          connectionId: 'c1',
+          libraryId: 2,
+          path: folder,
+          trackIndex: 1,
+          position: 50,
+          rate: 1,
+          playing: false,
+          files: order,
+          ended: true,
+        });
+
+      it.each([
+        ['by its file', left, [2, 45]],
+        ['by its seconds, the server having sent it back', { ...left, file: undefined }, [2, 45]],
+        ["not another device's, which the pick-up check follows", { ...left, device_id: 'x' }],
+        ['not a finished one', { ...left, position: 160, finished: true }],
+        ['not one before that end', { ...left, position: 70, file: order[1], file_pos: 20 }],
+      ])('is where an adopted end plays on: %s', async (_name, record, at = [2, 0]) => {
+        mockReadMirror.mockImplementation(async () => record);
+        await adoptAtEnd();
+        await usePlayer.getState().toggle();
+        await settle(40);
+        expect(loadedAt()).toEqual(at);
+        pushSnapshot({ ...snap('playing', 2, at[1]), duration: 60 });
+        pushSnapshot({ ...snap('paused', 2, at[1] + 5), duration: 60 });
+        await settle();
+        expect(mockClosed.map((s) => [s.start, s.from.pos])).toEqual([['resume', 100 + at[1]]]);
+      });
+
+      it('is where a book started offline plays on, back online', async () => {
+        mockReadMirror.mockImplementation(async () => left);
+        mockLoadInitialProgress.mockResolvedValueOnce({
+          kind: 'progress',
+          unchecked: true,
+          progress: row({ position: 145, version: 0, device_id: 'dev-1' }),
+          file: { path: rest.rel_path, pos: 45 },
+        });
+        const reach = jest.spyOn(reachability, 'isReachable').mockReturnValue(false);
+        try {
+          await usePlayer.getState().playBook('c1', 2, book, chapters, undefined);
+          await settle();
+          pushSnapshot(snap('ended', 1, 50));
+          await settle();
+        } finally {
+          reach.mockRestore();
+        }
+        await usePlayer.getState().toggle();
+        await settle(40);
+        expect(loadedAt()).toEqual([2, 45]);
+      });
+    });
+
     // fe#748: the place was never checked against the server. As a `jump` on the cached row's
     // version it would move another device's further place, or its finish, back.
     it.each([true, false])(

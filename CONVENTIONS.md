@@ -4527,8 +4527,13 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     `askedAtEnd`: `adoptNow` stands at `atPartialEnd` and holds the presses, and with a play still
     asked it goes on as a press there does (`playOnAdopted`; offline, the notice). The service never
     streams the rest itself: a spec holds no token. That place was never checked against the server,
-    so the start it goes on with is a `resume` (`playBook`'s `goesOn`): it acknowledges no other
-    device's row, and its `playing` runs the pick-up check.
+    so the start it goes on with is a `resume` (`playBook`'s `goesOn`; past a file of unknown
+    length a `jump`, as any play going on there): it acknowledges no other device's row, and its
+    `playing` runs the pick-up check. A place this device left past that end (it had streamed on)
+    lands there too, in the service as in an offline start, so a play-on starts at this device's own
+    record when that is in a later file (`savedPastPart`), else at the next file's start; and the
+    live place kept at that end (`LivePlace.atEnd`) never takes the book back from a later file a
+    spec has by then.
     **Online again in the same session** it streams on
     (`playOnPastPart`): a Play pressed at that end, or the engine reaching it with the device
     online and the server marked reachable, asks the server's chapters (for
