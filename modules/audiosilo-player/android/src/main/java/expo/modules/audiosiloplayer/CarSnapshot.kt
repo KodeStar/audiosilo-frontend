@@ -23,6 +23,10 @@ data class CarPlaySpec(
    * when JS did not say (an older snapshot, a place it never had). A [LivePlace] on the same
    * book wins only when it is newer ([at]). */
   val placeSavedAt: Long? = null,
+  /** The download lacks the book's last file (JS: `endsBefore`), so the end of [tracks] is not the
+   * book's: a play pressed there never starts its last file over (fe#748,
+   * [MediaItems.KEY_ENDS_EARLY]). */
+  val endsEarly: Boolean = false,
 )
 
 data class CarItem(
@@ -236,6 +240,7 @@ class CarSnapshot(
         positionInTrack = o.optDouble("positionInTrack", 0.0).takeUnless { it.isNaN() } ?: 0.0,
         rate = o.optDouble("rate", 1.0).takeUnless { it.isNaN() || it <= 0 } ?: 1.0,
         placeSavedAt = o.optDouble("placeSavedAt").takeUnless { it.isNaN() }?.toLong(),
+        endsEarly = o.optBoolean("endsEarly", false),
       )
     }
   }

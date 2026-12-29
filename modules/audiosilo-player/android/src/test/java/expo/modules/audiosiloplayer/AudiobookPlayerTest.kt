@@ -242,6 +242,20 @@ class AudiobookPlayerTest {
     assertEquals(1, headset.playsAtEnd)
   }
 
+  // fe#748: however often it is pressed, the last file never starts over.
+  @Test fun everyPlayAtAHeldEndLeavesThePlaceThere() {
+    val headset = Sender().apply { held = true }
+    val engine = Engine().apply { state = Player.STATE_ENDED }
+    val player = AudiobookPlayer(engine.player, headset)
+    repeat(4) {
+      player.seekToDefaultPosition()
+      player.play()
+    }
+    assertEquals(emptyList<String>(), engine.calls)
+    assertEquals(100_000L, engine.positionMs)
+    assertEquals(listOf(4, 0), listOf(headset.playsAtEnd, headset.moves))
+  }
+
   // ---- Next / previous track (fe#247) ----------------------------------------------------
 
   /** Who sends the command: anyone but the app by default. */

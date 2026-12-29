@@ -510,6 +510,10 @@ class AudiosiloPlayerModule : Module() {
       put("position", position)
       put("rate", c.playbackParameters.speed.toDouble())
       put("playing", c.playWhenReady && !ended)
+      if (c.playbackState == Player.STATE_ENDED) {
+        put("ended", true)
+        put("askedAtEnd", PlayerBridge.service?.playAskedAtEnd() == true)
+      }
       // The files in the order the service plays them (fe#134); absent when unknown.
       if (files != null) put("files", files)
     }

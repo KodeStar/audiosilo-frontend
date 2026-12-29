@@ -27,7 +27,9 @@ interface AudiobookPlayerHooks {
   /** A remote controller paused the player. */
   fun onRemotePause()
 
-  /** Whether the app plays on itself from the end of the queue ([PlayerBridge.holdsPlayAtEnd]). */
+  /** Whether the app plays on itself from the end of the queue: it says so
+   * ([PlayerBridge.holdsPlayAtEnd]), or the queue ends before its book does and the app has yet to
+   * take it over ([MediaItems.KEY_ENDS_EARLY]). */
   fun holdsPlayAtEnd(): Boolean
 
   /** A remote controller pressed play there; the player was asked for nothing. */

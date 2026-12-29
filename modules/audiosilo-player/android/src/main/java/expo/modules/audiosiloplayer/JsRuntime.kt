@@ -13,8 +13,9 @@ import com.facebook.react.jstasks.HeadlessJsTaskContext
 
 /**
  * Boots the app's JS without an activity when the service needs it: a car play JS must start (a
- * book that is not downloaded), a book the service started that must save its progress, a
- * bookmark pressed while no JS ran, Android Auto connecting (JS refreshes the car snapshot).
+ * book that is not downloaded), a book the service started that must save its progress or go on
+ * past the end of its partial download, a bookmark pressed while no JS ran, Android Auto
+ * connecting (JS refreshes the car snapshot).
  *
  * In-process, NOT a `HeadlessJsTaskService`: Android 12+ forbids starting a service from the
  * background, and we already run inside the media service. Mirrors what RN 0.85's

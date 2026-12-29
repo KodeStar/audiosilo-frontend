@@ -120,6 +120,11 @@ export type LoadedBook = BookRef & {
   position: number;
   rate: number;
   playing: boolean;
+  /** The service has played its queue out (`playing` is then false). Absent otherwise. */
+  ended?: boolean;
+  /** With `ended`: the play that ran to that end, or one pressed there, was asked moments ago and
+   * not paused since. A partly downloaded book plays on for it (fe#748). */
+  askedAtEnd?: boolean;
   /** The library-relative paths (`rel_path`, as in the media ids) of the files the service
    * has loaded, in its file order:
    * `trackIndex` counts in it (fe#134). Absent when the service could not tell (a queue whose

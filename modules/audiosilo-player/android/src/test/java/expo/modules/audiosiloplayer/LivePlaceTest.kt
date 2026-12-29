@@ -235,6 +235,36 @@ class LivePlaceTest {
     assertEquals(2, f.saves.size)
   }
 
+  // fe#748: the download ends before its book does. The place waits there, newer than the one JS
+  // last wrote, so the next resumption starts there again and never from the older one.
+  @Test fun theEndOfAPartialDownloadKeepsThePlaceThere() {
+    val f = Fake()
+    f.place = live("A", at = 99.9)
+    f.recorder.onIsPlayingChanged(true)
+    f.place = live("A", at = 100.0)
+    f.now = 2_000L
+    f.recorder.onEnded(endsEarly = true)
+    assertEquals(0, f.clears)
+    assertEquals(live("A", at = 100.0, savedAt = 2_000L), f.saves.last())
+    for (press in 1..3) {
+      val play = snapshot("book:A", savedAt = 1_000L).resumable(f.saves.last())?.play
+      assertEquals(1, play?.startIndex)
+      assertEquals(100.0, play!!.positionInTrack, 0.0)
+      f.recorder.onEnded(endsEarly = true)
+    }
+    assertEquals(0, f.clears)
+  }
+
+  // A whole download played out is its book's end, as before.
+  @Test fun theEndOfAWholeDownloadDropsThePlace() {
+    val f = Fake()
+    f.place = live("A", at = 100.0)
+    f.recorder.onIsPlayingChanged(true)
+    f.recorder.onEnded(endsEarly = false)
+    assertEquals(1, f.clears)
+    assertTrue(f.scheduled.isEmpty())
+  }
+
   // An ended book or an empty player has no place: nothing is written over the drop.
   @Test fun noPlaceWritesNothing() {
     val f = Fake()

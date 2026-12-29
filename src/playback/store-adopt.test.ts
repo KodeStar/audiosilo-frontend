@@ -1911,6 +1911,134 @@ describe('adoptLoaded', () => {
       });
     });
 
+    // fe#748: Android had ended the app; a headset's Play resumed the download's last moment in the
+    // service, and its `ended` came before the JS it booted took the book over.
+    describe('played out there before the store took it over', () => {
+      const withB3: ChaptersResponse = {
+        ...uneven,
+        duration: 180,
+        files: [
+          ...uneven.files,
+          { rel_path: 'B/3.mp3', seq: 2, duration: 20, format: 'mp3', size: 1 },
+        ],
+      };
+      const os = Platform.OS;
+      const held = jest.fn();
+      const told = jest.fn();
+      const loads = () => (mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3));
+      let stopTelling: () => void;
+      const adopt = (p: { askedAtEnd?: boolean; playing?: boolean; ended?: boolean }) =>
+        usePlayer.getState().adoptLoaded({
+          ...engine(['B/1.mp3', 'B/2.mp3'], { trackIndex: 1, position: 60, playing: p.playing }),
+          ended: p.ended ?? true,
+          askedAtEnd: p.askedAtEnd ?? false,
+        });
+      beforeEach(() => {
+        appState.becomes('background');
+        Platform.OS = 'android';
+        const e = downloadedUneven();
+        useDownloads.setState({
+          entries: { 'c1:2:B': { ...e, manifest: { ...e.manifest, endsBefore: 'B/3.mp3' } } },
+        });
+        holdPlayAtEnd(false);
+        answerPlayAtEnd(held);
+        stopTelling = onPartialDownloadEnd(told);
+        serverAnswers(withB3);
+        mockFirstNetwork.mockResolvedValue(true);
+      });
+      afterEach(async () => {
+        stopTelling();
+        answerPlayAtEnd(() => {});
+        Platform.OS = os;
+        appState.becomes('active');
+        await usePlayer.getState().pause();
+      });
+
+      it('streams on from the end for the play that ran to it, its place checked as it plays', async () => {
+        const picked = jest.fn();
+        const stop = onPickedUpAgain(picked);
+        try {
+          await adopt({ playing: false, askedAtEnd: true });
+          expect(held.mock.calls).toEqual([[true]]);
+          await untilCalled(mockSvc.load as jest.Mock);
+          await flushMicrotasks();
+          expect(loads()).toEqual([[2, 0]]);
+          expect(usePlayer.getState().nowPlaying?.queue.tracks).toHaveLength(3);
+          // The place it left is not dated as new: another device's may be further on.
+          expectNothingSaved();
+          expect(picked).not.toHaveBeenCalled();
+          pushSnapshot(snap('playing', 2, 0));
+          expect(picked).toHaveBeenCalledTimes(1);
+          expect(held).toHaveBeenLastCalledWith(false);
+          expect(told).not.toHaveBeenCalled();
+        } finally {
+          stop();
+        }
+      });
+
+      it('streams on when the end was told while the book was read', async () => {
+        jest.mocked(mockSvc.getSnapshot).mockReturnValue({ ...snap('ended', 1, 60), duration: 60 });
+        try {
+          await adopt({ playing: true, ended: false });
+        } finally {
+          jest.mocked(mockSvc.getSnapshot).mockReturnValue({ ...INITIAL });
+        }
+        await untilCalled(mockSvc.load as jest.Mock);
+        expect(loads()).toEqual([[2, 0]]);
+      });
+
+      it('stays paused there, saving nothing, however often Play is pressed with no server', async () => {
+        serverAnswers(new TypeError('Network request failed'));
+        await adopt({ playing: false, askedAtEnd: true });
+        await flushMicrotasks(60);
+        expect(told).toHaveBeenCalledTimes(1);
+        for (const presses of [2, 3, 4]) {
+          tellOutsidePress('playAtEnd');
+          await flushMicrotasks(60);
+          expect(told).toHaveBeenCalledTimes(presses);
+        }
+        // Held throughout: Media3 never starts the last file over.
+        expect(held.mock.calls).toEqual([[true]]);
+        expect(mockSvc.load).not.toHaveBeenCalled();
+        expect(mockSvc.play).not.toHaveBeenCalled();
+        const { snapshot } = usePlayer.getState();
+        expect([snapshot.state, snapshot.trackIndex, snapshot.position]).toEqual(['paused', 1, 60]);
+        expectNothingSaved();
+      });
+
+      it('waits for a Play when none is asked any more, and then streams on', async () => {
+        await adopt({ playing: false, askedAtEnd: false });
+        await flushMicrotasks(60);
+        expect(mockSvc.load).not.toHaveBeenCalled();
+        expect(told).not.toHaveBeenCalled();
+        expect(held).toHaveBeenLastCalledWith(true);
+        // The app opened, Play pressed in it.
+        await usePlayer.getState().toggle();
+        await flushMicrotasks();
+        expect(loads()).toEqual([[2, 0]]);
+      });
+
+      it('stays paused when a pause comes before it plays on', async () => {
+        let read!: (online: boolean) => void;
+        mockFirstNetwork.mockImplementationOnce(() => new Promise((resolve) => (read = resolve)));
+        await adopt({ playing: false, askedAtEnd: true });
+        await usePlayer.getState().pause();
+        read(true);
+        await flushMicrotasks(60);
+        expect(mockSvc.load).not.toHaveBeenCalled();
+        expect(usePlayer.getState().snapshot.state).toBe('paused');
+      });
+
+      it("leaves a whole download's end to the engine", async () => {
+        useDownloads.setState({ entries: { 'c1:2:B': downloadedUneven() } });
+        await adopt({ playing: false, askedAtEnd: true });
+        await flushMicrotasks(60);
+        expect(held).not.toHaveBeenCalled();
+        expect(told).not.toHaveBeenCalled();
+        expect(mockSvc.load).not.toHaveBeenCalled();
+      });
+    });
+
     it('tells again, with no play attempt, when Play is pressed at that end', async () => {
       jest.useFakeTimers();
       try {

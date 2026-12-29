@@ -232,6 +232,7 @@ import { Platform } from 'react-native';
 import { qk } from '@/api/hooks';
 import { queryClient } from '@/api/provider';
 import * as reachability from '@/api/reachability';
+import * as deviceOnline from '@/lib/device-online';
 import { useSettings } from '@/stores/settings';
 import { useDownloads } from '@/downloads/store';
 import type { DownloadEntry } from '@/downloads/types';
@@ -3458,6 +3459,67 @@ describe('what a span carries', () => {
         expect(saved).toMatchObject({ finished: true, position: 160, duration: 160 });
         expect(saved).not.toHaveProperty('file');
         expect(saved).not.toHaveProperty('partial');
+      },
+    );
+
+    // fe#748: the place was never checked against the server. As a `jump` on the cached row's
+    // version it would move another device's further place, or its finish, back.
+    it.each([true, false])(
+      "a play going on past an adopted end is a resume that acknowledges no other device's row (sync %s)",
+      async (sync) => {
+        mockSync = sync;
+        const served = {
+          ...chapters,
+          duration: 160,
+          files: [
+            ...chapters.files,
+            { rel_path: 'A/Folder/30.mp3', seq: 2, duration: 60, format: 'mp3', size: 1 },
+          ],
+        };
+        const theirs = row({ position: 150, finished: true, version: 7, device_id: 'tablet' });
+        useDownloads.setState({ entries: { [`c1:2:${folder}`]: withEnd(160) } });
+        jest.mocked(queryClient.fetchQuery).mockResolvedValue(served);
+        jest
+          .mocked(queryClient.getQueryData)
+          .mockImplementation((k) => ((k as unknown[])[0] === 'progress' ? theirs : undefined));
+        const picked = jest.fn();
+        const stop = onPickedUpAgain(picked);
+        const online = jest.spyOn(deviceOnline, 'isDeviceOnline').mockReturnValue(true);
+        try {
+          await usePlayer.getState().adoptLoaded({
+            connectionId: 'c1',
+            libraryId: 2,
+            path: folder,
+            trackIndex: 1,
+            position: 50,
+            rate: 1,
+            playing: false,
+            files: order,
+            ended: true,
+          });
+          mockAckVersion.mockClear();
+          await usePlayer.getState().toggle();
+          await settle(40);
+          expect((mockSvc.load as jest.Mock).mock.lastCall.slice(1, 3)).toEqual([2, 0]);
+          pushSnapshot({ ...snap('playing', 2, 0), duration: 60 });
+          pushSnapshot({ ...snap('playing', 2, 5), duration: 60 });
+          pushSnapshot({ ...snap('paused', 2, 6), duration: 60 });
+          await settle();
+          expect(picked).toHaveBeenCalledTimes(1);
+          expect(mockAckVersion).not.toHaveBeenCalled();
+          expect(mockAppended.filter((e) => e.kind === 'unfinish')).toEqual([]);
+          if (sync) expect(mockClosed.map((s) => s.start)).toEqual(['resume']);
+          else {
+            const saves = mockSaveProgress.mock.calls.map((c) => c[1] as { guard?: unknown });
+            expect(saves.length).toBeGreaterThan(0);
+            expect(saves.every((save) => save.guard)).toBe(true);
+          }
+        } finally {
+          stop();
+          online.mockRestore();
+          jest.mocked(queryClient.fetchQuery).mockImplementation(async () => ({}));
+          jest.mocked(queryClient.getQueryData).mockImplementation(() => undefined);
+        }
       },
     );
 

@@ -142,12 +142,13 @@ object LivePlaceStore {
 /**
  * Keeps the [LivePlace] current from the player's events (the service's main thread): every
  * [INTERVAL_MS] while it plays, and at once when it starts or stops playing (a pause, a stall,
- * the stop before the app replaces a queue) and on a seek. Dropped when the book ends, when the
- * player is emptied (a stop: JS's `reset`) and when the app loads a queue (a book the app loads
- * is the one the snapshot names, at the place JS gave it, until it plays or moves).
+ * the stop before the app replaces a queue), on a seek and at the end of a queue that ends before
+ * its book does. Dropped when the book ends, when the player is emptied (a stop: JS's `reset`)
+ * and when the app loads a queue (a book the app loads is the one the snapshot names, at the
+ * place JS gave it, until it plays or moves).
  *
  * The engine is reached through functions so the timing is tested on the JVM: [place] reads
- * where the player is (null with nothing loaded, an ended book or no book named), [save] and
+ * where the player is (null with nothing loaded, a book at its end or no book named), [save] and
  * [clear] write the disk, [schedule] and [unschedule] are the main looper's, [clock] stamps what
  * is saved ([LivePlace.savedAt]).
  */
@@ -178,6 +179,11 @@ internal class LivePlaceRecorder(
   }
 
   fun onSeek() = record()
+
+  /** The queue played out. One that ends before its book does ([endsEarly], a partial download the
+   * service started) leaves the book waiting there: kept, or a kill before JS wrote that place
+   * would start the next resumption from an older one (fe#748). */
+  fun onEnded(endsEarly: Boolean) = if (endsEarly) record() else drop()
 
   /** The book ended, the player was emptied or the app loaded a queue. */
   fun drop() {

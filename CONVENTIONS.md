@@ -4261,7 +4261,8 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
   and it carries its `BookRef` so native compares fields instead of decoding the id. Covers are
   files the app wrote (`car-artwork.ts`), never URLs. **Play specs are Android only**: a
   downloaded book's item carries `file://` tracks with NO headers, its chapter clips, its start
-  (`resumeStart`) and rate, so the service can start it with no JS; no session token ever
+  (`resumeStart`) and rate, and `endsEarly` when the download lacks the book's last file, so the
+  service can start it with no JS; no session token ever
   leaves expo-secure-store for the car.
 - **`car-controller.ts`** (`startCarSync`, from the root layout and the car task; a no-op on the
   web and on a binary without the car functions) **builds the full snapshot only once a car has
@@ -4410,7 +4411,8 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
   (the book, the file by path and index, the seconds in it) in a prefs file of its own
   (`audiosilo.liveplace`), every 10 s while it plays and at once on a play, a pause and a seek
   (`LivePlaceRecorder`); the end of the book, an emptied player (JS's `reset`: a stop, a
-  finish) and the app's own `load` drop it. A resumption (`CarSnapshot.resumable(live)`, read
+  finish) and the app's own `load` drop it, and the end of a partial download the service
+  started keeps it there ("Played out before JS took over", below). A resumption (`CarSnapshot.resumable(live)`, read
   by `ResumptionReceiver`, `onPlaybackResumption` and the placeholder's title) starts that book
   when the snapshot lists it with a play spec, else the book `resume` names. On that book the
   later place wins: the live place is stamped when saved (`savedAt`, the device's clock) and
@@ -4516,6 +4518,17 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     store (`onPlayAtEnd`, fe#729: Media3 answered it with the last file again before JS heard, and
     iOS had nothing left to play). iOS tells of any press there, one button toggling, so a second one
     ends the play-on; Android's Play turns off nothing, the next book's start included.
+    **Played out before JS took over** (Android, fe#748): with the app ended, a headset's Play
+    resumes a book waiting at its download's end in the service alone, which reaches that end before
+    the JS it boots listens, so no `ended` ever reaches the store. The service knows such a queue by
+    itself (`CarPlaySpec.endsEarly`, on its items as `KEY_ENDS_EARLY`): a Play by any other
+    controller starts nothing there from the first press on, the live place stays, and the ask
+    is kept for JS for 30 s or until a pause (`EndAsk`). `getLoadedBook` then says `ended` and
+    `askedAtEnd`: `adoptNow` stands at `atPartialEnd` and holds the presses, and with a play still
+    asked it goes on as a press there does (`playOnAdopted`; offline, the notice). The service never
+    streams the rest itself: a spec holds no token. That place was never checked against the server,
+    so the start it goes on with is a `resume` (`playBook`'s `goesOn`): it acknowledges no other
+    device's row, and its `playing` runs the pick-up check.
     **Online again in the same session** it streams on
     (`playOnPastPart`): a Play pressed at that end, or the engine reaching it with the device
     online and the server marked reachable, asks the server's chapters (for
@@ -4541,7 +4554,7 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     `kept-offline.ts`), once per length, so one refused again stays on the list. The end
     credits' Play now never finishes such a book by its place (`queueEndsBook`): it
     stops, unfinished. Regression tests: `store-adopt.test.ts`, `store-listening.test.ts`
-    (its length), `end-credits.test.tsx`, `listening-outbox.test.ts` (span recovery, the
+    (its length, the play going on), `EndAskTest.kt`, `LivePlaceTest.kt`, `end-credits.test.tsx`, `listening-outbox.test.ts` (span recovery, the
     resend), `downloads/store.test.ts` (`endsBefore`, `bookDuration`).
 - **CarPlay and the UIScene life cycle** (`plugins/withCarPlay.js`, tested over the SDK 58
   AppDelegate fixture `plugins/__fixtures__/app-delegate-sdk58.ts` by `withCarPlay.test.ts`).
