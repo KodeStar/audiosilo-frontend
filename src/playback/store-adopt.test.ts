@@ -1550,6 +1550,24 @@ describe('adoptLoaded', () => {
           expect(told).toHaveBeenCalledTimes(1);
         });
 
+        it('a Play on another load at its own end is not taken for the one still waiting', async () => {
+          tellOutsidePress('playAtEnd');
+          await flushMicrotasks();
+          const { manifest } = useDownloads.getState().entries['c1:2:B'];
+          await usePlayer.getState().playBook('c1', 2, manifest.book, uneven, 158);
+          pushSnapshot(snap('playing', 1, 58));
+          pushSnapshot({ ...snap('ended', 1, 60), duration: 60 });
+          await flushMicrotasks();
+          expect(told).toHaveBeenCalledTimes(2);
+          tellOutsidePress('playAtEnd');
+          await flushMicrotasks();
+          expect(state()).toBe('loading');
+          jest.advanceTimersByTime(3_000);
+          await flushMicrotasks(60);
+          expect(state()).toBe('paused');
+          expect(told).toHaveBeenCalledTimes(3);
+        });
+
         it.each([
           ['streams on once an answer makes it known', true],
           ['says so while it stays unknown', false],

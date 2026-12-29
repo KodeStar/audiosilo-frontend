@@ -7270,9 +7270,12 @@ async function networkBack(): Promise<boolean> {
 async function playOnPastPart(evenMarkedDown: boolean, askedAt = playAskedAt): Promise<boolean> {
   // One at a time: the engine re-reports its end while one asks (a press joins it). The
   // first caller alone tells the listener when it can't, so the notice comes once. A play
-  // pressed after a pause ended it asks anew, as the last press wins.
-  if (playingOn && (!evenMarkedDown || playingOn.due())) return playingOn.done.then(() => true);
-  const own: PlayingOn = { due: playOnDue(), asking: false, done: Promise.resolve(false) };
+  // pressed after a pause ended it asks anew, as the last press wins. So does another load at its
+  // own end: the one still out was for the book before it, and does nothing here.
+  const np = usePlayer.getState().nowPlaying;
+  if (playingOn && playingOn.np === np && (!evenMarkedDown || playingOn.due()))
+    return playingOn.done.then(() => true);
+  const own: PlayingOn = { np, due: playOnDue(), asking: false, done: Promise.resolve(false) };
   playingOn = own;
   own.done = playOnNow(own, evenMarkedDown, askedAt).finally(() => {
     if (playingOn === own) playingOn = null;
@@ -7292,9 +7295,15 @@ async function playPastPartialEnd(askedAt?: number): Promise<void> {
   if (!(await playOnPastPart(true, askedAt))) tellPartialEnd();
 }
 
-/** A `playOnPastPart`: whether it still plays on, which a pause ends (`playOnDue`), whether its
- * network is still waited for or its server asked (the book not started yet), and its answer. */
-type PlayingOn = { due: () => boolean; asking: boolean; done: Promise<boolean> };
+/** A `playOnPastPart`: the load it plays on, whether it still does, which a pause or a stop ends
+ * (`playOnDue`), whether its network is still waited for or its server asked (the book not started
+ * yet), and its answer. */
+type PlayingOn = {
+  np: NowPlaying | null;
+  due: () => boolean;
+  asking: boolean;
+  done: Promise<boolean>;
+};
 /** The latest one on its way, if any. */
 let playingOn: PlayingOn | null = null;
 
