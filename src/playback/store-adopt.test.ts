@@ -1,4 +1,4 @@
-import { AppState, Platform } from 'react-native';
+import { Platform } from 'react-native';
 
 import type { Book, ChaptersResponse } from '@/api/types';
 
@@ -130,7 +130,7 @@ jest.mock('@/lib/network', () => ({ canAutoDownload: jest.fn(async () => false) 
 /** The device's network (`isDeviceOnline`): online unless a test says otherwise. */
 const mockDeviceOnline = jest.fn((): boolean | undefined => true);
 const mockFirstNetwork = jest.fn<Promise<boolean | undefined>, []>();
-/** Who watches it (`watchDeviceOnline`): `networkTurns` tells them. */
+/** Who watches it (`watchDeviceOnline`): `turnNetwork` tells them. */
 const mockNetworkWatchers = new Set<(online: boolean) => void>();
 jest.mock('@/lib/device-online', () => ({
   ...jest.requireActual('@/lib/device-online'),
@@ -164,6 +164,7 @@ import type { DownloadEntry } from '@/downloads/types';
 import { setConnectionAliases } from '@/lib/connection-id';
 import { resetProfilesForTests, switchProfile, useProfiles } from '@/stores/profiles';
 import { useSettings } from '@/stores/settings';
+import { driveAppState } from '@/testing/app-state';
 
 import { engineTimeoutsTick } from './engine-ticks';
 import { overtaken, pausedAfter, playPressed, startPressed } from './latest-press';
@@ -183,6 +184,9 @@ import {
   usePlayer,
 } from './store';
 /* eslint-enable import/first */
+
+// The app's state: the store began watching it as it was imported.
+const appState = driveAppState();
 
 function makeBook(p: Partial<Book> = {}): Book {
   return {
@@ -1425,12 +1429,10 @@ describe('adoptLoaded', () => {
         const state = () => usePlayer.getState().snapshot.state;
         const loads = () => (mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3));
         const os = Platform.OS;
-        let app = 'background';
         let told: jest.Mock;
         let stopTelling: () => void;
         beforeEach(async () => {
-          app = 'background';
-          Object.defineProperty(AppState, 'currentState', { get: () => app, configurable: true });
+          appState.becomes('background');
           Platform.OS = 'android';
           told = jest.fn();
           stopTelling = onPartialDownloadEnd(told);
@@ -1444,10 +1446,7 @@ describe('adoptLoaded', () => {
           jest.useRealTimers();
           Platform.OS = os;
           mockDeviceOnline.mockReturnValue(true);
-          Object.defineProperty(AppState, 'currentState', {
-            get: () => 'active',
-            configurable: true,
-          });
+          appState.becomes('active');
           stopTelling();
           await usePlayer.getState().pause();
         });
@@ -1496,7 +1495,7 @@ describe('adoptLoaded', () => {
         });
 
         it('says so at once with the app in front, whose network is never blocked', async () => {
-          app = 'active';
+          appState.becomes('active');
           await usePlayer.getState().toggle();
           expect(told).toHaveBeenCalledTimes(2);
           expect(state()).toBe('paused');

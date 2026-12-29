@@ -7225,17 +7225,17 @@ async function serverChaptersOf(
   }
 }
 
-/** How long a Play pressed at a partial download's end with the app away waits for the network
- * (`networkBack`). Android gives a press from outside the app about ten seconds of network: the
- * server's answer (`SERVED_ORDER_WAIT_MS`) and the start's own reads have to fit in them too. */
+/** The longest `networkBack` waits. Android gives a press from outside the app about ten seconds of
+ * network: the server's answer (`SERVED_ORDER_WAIT_MS`) and the start's own reads have to fit too. */
 const NETWORK_BACK_WAIT_MS = 3_000;
 
-/** Resolves once the system no longer says the device has no network, after
- * `NETWORK_BACK_WAIT_MS` at the latest (with the screen off too, `withTimeout`). Android blocks
+/** True once the system no longer says the device has no network (a network still unknown counts
+ * as one, `watchDeviceOnline`), false when it still does after `NETWORK_BACK_WAIT_MS` (with the
+ * screen off too, `withTimeout`). Android blocks
  * the network of an app some ten minutes in the background and gives it back with a press on a
  * headset, the lock screen or the car, but tells of it only a moment after that press (0.6 s
  * measured), and until then the client sends no request (`ApiClient.send`). */
-async function networkBack(): Promise<void> {
+async function networkBack(): Promise<boolean> {
   let stop: (() => void) | undefined;
   const back = new Promise<void>((resolve) => {
     stop = watchDeviceOnline((online) => {
@@ -7244,8 +7244,9 @@ async function networkBack(): Promise<void> {
   });
   try {
     await withTimeout(back, NETWORK_BACK_WAIT_MS, 'no network');
+    return true;
   } catch {
-    // Still none: the caller reads it again.
+    return false;
   } finally {
     stop?.();
   }
@@ -7310,13 +7311,13 @@ async function playOnNow(
   const before = usePlayer.getState().snapshot;
   usePlayer.setState({ snapshot: { ...before, state: 'loading' } });
   own.asking = true;
-  if (!isDeviceOnline()) await networkBack();
-  // The client read after the wait: its address can have moved with the network. A network still
-  // unknown is asked all the same, as its answer makes it known (`deviceNetworkAnswered`).
-  const served =
-    isDeviceOnline() === false
-      ? null
-      : await serverChaptersOf(ref, resolveClient(np.connectionId), evenMarkedDown);
+  const online = isDeviceOnline() || (await networkBack());
+  // The client read after the wait: its address can have moved with the network. Over a network
+  // still unknown the server is asked all the same: its answer makes it known
+  // (`deviceNetworkAnswered`).
+  const served = online
+    ? await serverChaptersOf(ref, resolveClient(np.connectionId), evenMarkedDown)
+    : null;
   own.asking = false;
   // Another book (or another start of this one) since: it stands.
   if (usePlayer.getState().nowPlaying !== np) return true;
