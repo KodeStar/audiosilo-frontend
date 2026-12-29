@@ -135,7 +135,7 @@ import { queryClient } from '@/api/provider';
 import { contentKey } from '@/lib/content-key';
 import { formatReleaseDate } from '@/lib/format';
 import { playerHref } from '@/lib/paths';
-import { playPressed } from '@/playback/latest-press';
+import { pausePressed, playPressed, startPressed } from '@/playback/latest-press';
 import { usePlayer } from '@/playback/store';
 import { useSettings } from '@/stores/settings';
 
@@ -421,6 +421,59 @@ describe('EndCredits', () => {
     } finally {
       mockUnderWay = false;
     }
+  });
+
+  // Another book was started meanwhile (the car, a headset) and has loaded, or was paused again:
+  // the countdown replaced it, or played over the pause.
+  it.each<[string, () => void]>([
+    ['a start', () => void startPressed()],
+    ['a play', playPressed],
+    ['a pause', pausePressed],
+    [
+      'a book the player took over with no press told',
+      () =>
+        setPlayer({
+          nowPlaying: { connectionId: 'c1', libraryId: 1, path: 'Other', queue: QUEUE },
+          snapshot: { state: 'playing' },
+        }),
+    ],
+  ])('%s after the countdown began ends it, and Play now still starts', async (_what, press) => {
+    jest.useFakeTimers();
+    useSettings.setState({ autoPlayNext: true });
+    await mount();
+    await act(async () => {
+      jest.advanceTimersByTime(5_000);
+      press();
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(20_000);
+    });
+    expect(mockStart).not.toHaveBeenCalled();
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText(/Starts in/)).toBeNull();
+    await fireEvent.press(screen.getByLabelText('Play Project Hail Mary now'));
+    expect(mockStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('presses made before the book ended leave the countdown be', async () => {
+    jest.useFakeTimers();
+    useSettings.setState({ autoPlayNext: true });
+    mockEnded = false;
+    setPlayer({
+      nowPlaying: { connectionId: 'c1', libraryId: 1, path: PATH, queue: QUEUE },
+      snapshot: { state: 'playing' },
+      position: 990,
+    });
+    await mount();
+    pausePressed();
+    playPressed();
+    await act(async () => {
+      setPlayer({ nowPlaying: null, snapshot: { state: 'idle' } });
+    });
+    await act(async () => {
+      jest.advanceTimersByTime(16_000);
+    });
+    expect(mockStart).toHaveBeenCalledTimes(1);
   });
 
   it('a countdown that runs out in the background starts the book in place, then shows the player on return', async () => {
