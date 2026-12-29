@@ -1,4 +1,4 @@
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 
 import type { Book, ChaptersResponse } from '@/api/types';
 
@@ -130,8 +130,15 @@ jest.mock('@/lib/network', () => ({ canAutoDownload: jest.fn(async () => false) 
 /** The device's network (`isDeviceOnline`): online unless a test says otherwise. */
 const mockDeviceOnline = jest.fn((): boolean | undefined => true);
 const mockFirstNetwork = jest.fn<Promise<boolean | undefined>, []>();
+/** Who watches it (`watchDeviceOnline`): `networkTurns` tells them. */
+const mockNetworkWatchers = new Set<(online: boolean) => void>();
 jest.mock('@/lib/device-online', () => ({
   ...jest.requireActual('@/lib/device-online'),
+  watchDeviceOnline: (listener: (online: boolean) => void) => {
+    mockNetworkWatchers.add(listener);
+    listener(mockDeviceOnline() !== false);
+    return () => void mockNetworkWatchers.delete(listener);
+  },
   isDeviceOnline: () => mockDeviceOnline(),
   waitForDeviceOnline: () => mockFirstNetwork(),
 }));
@@ -158,6 +165,7 @@ import { setConnectionAliases } from '@/lib/connection-id';
 import { resetProfilesForTests, switchProfile, useProfiles } from '@/stores/profiles';
 import { useSettings } from '@/stores/settings';
 
+import { engineTimeoutsTick } from './engine-ticks';
 import { overtaken, pausedAfter, playPressed, startPressed } from './latest-press';
 import { answerPlayAtEnd, holdPlayAtEnd, tellOutsidePress } from './outside-presses';
 import {
@@ -1405,6 +1413,141 @@ describe('adoptLoaded', () => {
         expect(told).toHaveBeenCalledTimes(1);
         stopTelling();
         await usePlayer.getState().pause();
+      });
+
+      // Android blocks the network of an app about ten minutes in the background, and the
+      // reading turns a moment after the press that opened it again: one press streams on.
+      describe('the network still off as Play is pressed', () => {
+        const turnNetwork = (online: boolean) => {
+          mockDeviceOnline.mockReturnValue(online);
+          for (const tell of [...mockNetworkWatchers]) tell(online);
+        };
+        const state = () => usePlayer.getState().snapshot.state;
+        const loads = () => (mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3));
+        const os = Platform.OS;
+        let app = 'background';
+        let told: jest.Mock;
+        let stopTelling: () => void;
+        beforeEach(async () => {
+          app = 'background';
+          Object.defineProperty(AppState, 'currentState', { get: () => app, configurable: true });
+          Platform.OS = 'android';
+          told = jest.fn();
+          stopTelling = onPartialDownloadEnd(told);
+          await atPartialEnd();
+          mockDeviceOnline.mockReturnValue(false);
+          serverAnswers(withB3);
+          mockFetchQuery.mockClear();
+          jest.useFakeTimers();
+        });
+        afterEach(async () => {
+          jest.useRealTimers();
+          Platform.OS = os;
+          mockDeviceOnline.mockReturnValue(true);
+          Object.defineProperty(AppState, 'currentState', {
+            get: () => 'active',
+            configurable: true,
+          });
+          stopTelling();
+          await usePlayer.getState().pause();
+        });
+
+        it('streams on from one press outside the app once it is back', async () => {
+          const watched = mockNetworkWatchers.size;
+          tellOutsidePress('playAtEnd');
+          await flushMicrotasks();
+          expect(state()).toBe('loading');
+          expect(mockFetchQuery).not.toHaveBeenCalled();
+          jest.advanceTimersByTime(600);
+          turnNetwork(true);
+          await flushMicrotasks(60);
+          expect(loads()).toEqual([[2, 0]]);
+          expect(usePlayer.getState().nowPlaying?.queue.tracks).toHaveLength(3);
+          expect(told).toHaveBeenCalledTimes(1);
+          expect(mockNetworkWatchers.size).toBe(watched);
+        });
+
+        it('says so after 3 s when it stays off, with nothing asked or left waiting', async () => {
+          const watched = mockNetworkWatchers.size;
+          tellOutsidePress('playAtEnd');
+          await flushMicrotasks();
+          jest.advanceTimersByTime(2_900);
+          await flushMicrotasks();
+          expect(state()).toBe('loading');
+          expect(told).toHaveBeenCalledTimes(1);
+          jest.advanceTimersByTime(100);
+          await flushMicrotasks();
+          expect(state()).toBe('paused');
+          expect(told).toHaveBeenCalledTimes(2);
+          expect(mockFetchQuery).not.toHaveBeenCalled();
+          expect(mockSvc.load).not.toHaveBeenCalled();
+          expect(mockNetworkWatchers.size).toBe(watched);
+        });
+
+        // The JS timers stop with the screen off: the engine's own ticks end the wait.
+        it('the wait ends on an engine tick too', async () => {
+          tellOutsidePress('playAtEnd');
+          await flushMicrotasks();
+          jest.setSystemTime(Date.now() + 3_000);
+          engineTimeoutsTick();
+          await flushMicrotasks();
+          expect(state()).toBe('paused');
+          expect(told).toHaveBeenCalledTimes(2);
+        });
+
+        it('says so at once with the app in front, whose network is never blocked', async () => {
+          app = 'active';
+          await usePlayer.getState().toggle();
+          expect(told).toHaveBeenCalledTimes(2);
+          expect(state()).toBe('paused');
+        });
+
+        it('a pause during the wait wins, and a Play after it asks anew', async () => {
+          tellOutsidePress('playAtEnd');
+          await flushMicrotasks();
+          tellOutsidePress('pause');
+          await flushMicrotasks();
+          expect(state()).toBe('paused');
+          turnNetwork(true);
+          await flushMicrotasks(60);
+          expect(mockSvc.load).not.toHaveBeenCalled();
+          expect(state()).toBe('paused');
+          expect(told).toHaveBeenCalledTimes(1);
+          tellOutsidePress('playAtEnd');
+          await flushMicrotasks(60);
+          expect(loads()).toEqual([[2, 0]]);
+        });
+
+        it.each([
+          ['the network back', true],
+          ['the network still off', false],
+        ])('a start of another book during the wait wins, %s', async (_how, back) => {
+          tellOutsidePress('playAtEnd');
+          await flushMicrotasks();
+          startPressed();
+          if (back) turnNetwork(true);
+          else jest.advanceTimersByTime(3_000);
+          await flushMicrotasks(60);
+          expect(mockSvc.load).not.toHaveBeenCalled();
+          expect(state()).toBe('paused');
+          // Nothing said over the book that is starting.
+          expect(told).toHaveBeenCalledTimes(1);
+        });
+
+        it.each([
+          ['streams on once an answer makes it known', true],
+          ['says so while it stays unknown', false],
+        ])('asks the server over an unknown network, and %s', async (_how, known) => {
+          mockDeviceOnline.mockReturnValue(undefined);
+          mockFetchQuery.mockImplementation(async () => {
+            if (known) mockDeviceOnline.mockReturnValue(true);
+            return withB3;
+          });
+          tellOutsidePress('playAtEnd');
+          await flushMicrotasks(60);
+          expect(loads()).toEqual(known ? [[2, 0]] : []);
+          expect(told).toHaveBeenCalledTimes(known ? 1 : 2);
+        });
       });
 
       // fe#723: the lock screen's pause, which Android names apart from the app's own.

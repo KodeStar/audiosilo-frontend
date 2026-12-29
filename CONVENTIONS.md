@@ -4518,7 +4518,10 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     online and the server marked reachable, asks the server's chapters (for
     `SERVED_ORDER_WAIT_MS`; a press asks a server marked down too, as the mark can predate
     the network coming back) and, when they go on past the queue's last file, starts the book
-    again (`playBook`) with them, where that file ends; no answer, the notice. **A partial
+    again (`playBook`) with them, where that file ends; no answer, the notice. A press with the app
+    away (`isAway`: a headset, the lock screen, the car) that finds no network waits up to 3 s for
+    it first (`networkBack`, `NETWORK_BACK_WAIT_MS`): Android blocks the network of an app about ten
+    minutes in the background and tells that the press gave it back only a moment later. **A partial
     queue's length**: its own audio is the downloaded part's, more than 10 s off the indexed
     book's whenever a whole file is missing, and the server refused every listen over it
     (`duration_mismatch`). Each partial queue carries the book's length on its server

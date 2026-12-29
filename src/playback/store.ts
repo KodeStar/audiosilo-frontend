@@ -7225,12 +7225,39 @@ async function serverChaptersOf(
   }
 }
 
+/** How long a Play pressed at a partial download's end with the app away waits for the network
+ * (`networkBack`). Android gives a press from outside the app about ten seconds of network: the
+ * server's answer (`SERVED_ORDER_WAIT_MS`) and the start's own reads have to fit in them too. */
+const NETWORK_BACK_WAIT_MS = 3_000;
+
+/** Resolves once the system no longer says the device has no network, after
+ * `NETWORK_BACK_WAIT_MS` at the latest (with the screen off too, `withTimeout`). Android blocks
+ * the network of an app some ten minutes in the background and gives it back with a press on a
+ * headset, the lock screen or the car, but tells of it only a moment after that press (0.6 s
+ * measured), and until then the client sends no request (`ApiClient.send`). */
+async function networkBack(): Promise<void> {
+  let stop: (() => void) | undefined;
+  const back = new Promise<void>((resolve) => {
+    stop = watchDeviceOnline((online) => {
+      if (online) resolve();
+    });
+  });
+  try {
+    await withTimeout(back, NETWORK_BACK_WAIT_MS, 'no network');
+  } catch {
+    // Still none: the caller reads it again.
+  } finally {
+    stop?.();
+  }
+}
+
 /**
  * The loaded book at the end of its downloaded part (a partial queue, D3, fe#185) plays on
  * from there, streaming the rest, when its server answers now: the device back online in the
  * same session (the queue was built offline, from the download's own copy). The book starts
  * again (`playBook`) with the server's chapters, at the place in them where the downloaded
- * part ends. False, with the book left as it is, when there is no network, no server answer
+ * part ends. False, with the book left as it is, when there is no network (a press with the app
+ * away waits a moment for it first, `networkBack`), no server answer
  * (within `SERVED_ORDER_WAIT_MS`), or the server's book ends where the download does now:
  * the caller tells the listener why nothing plays. `evenMarkedDown`: a press asks a server
  * marked unreachable too (the mark can predate the network coming back); the engine's own
@@ -7262,7 +7289,7 @@ async function playPastPartialEnd(askedAt?: number): Promise<void> {
 }
 
 /** A `playOnPastPart`: whether it still plays on, which a pause ends (`playOnDue`), whether its
- * server is still being asked (the book not started yet), and its answer. */
+ * network is still waited for or its server asked (the book not started yet), and its answer. */
 type PlayingOn = { due: () => boolean; asking: boolean; done: Promise<boolean> };
 /** The latest one on its way, if any. */
 let playingOn: PlayingOn | null = null;
@@ -7273,16 +7300,23 @@ async function playOnNow(
   askedAt: number,
 ): Promise<boolean> {
   const np = usePlayer.getState().nowPlaying;
-  if (!np || !endsPartial(np) || !isDeviceOnline()) return false;
-  const api = resolveClient(np.connectionId);
+  if (!np || !endsPartial(np)) return false;
+  // Only a press waits for the network, and only with the app away: in front it is never blocked.
+  if (!isDeviceOnline() && !(evenMarkedDown && isAway())) return false;
   const bookSource = downloadedEntryOf(np)?.manifest.book ?? lastPlayRequestFor(np)?.book;
-  if (!api || !bookSource) return false;
+  if (!resolveClient(np.connectionId) || !bookSource) return false;
   const ref = bookRefOf(np);
   const press = noPress();
   const before = usePlayer.getState().snapshot;
   usePlayer.setState({ snapshot: { ...before, state: 'loading' } });
   own.asking = true;
-  const served = await serverChaptersOf(ref, api, evenMarkedDown);
+  if (!isDeviceOnline()) await networkBack();
+  // The client read after the wait: its address can have moved with the network. A network still
+  // unknown is asked all the same, as its answer makes it known (`deviceNetworkAnswered`).
+  const served =
+    isDeviceOnline() === false
+      ? null
+      : await serverChaptersOf(ref, resolveClient(np.connectionId), evenMarkedDown);
   own.asking = false;
   // Another book (or another start of this one) since: it stands.
   if (usePlayer.getState().nowPlaying !== np) return true;
@@ -7293,8 +7327,10 @@ async function playOnNow(
     const now = usePlayer.getState().snapshot;
     if (now.state === 'loading') usePlayer.setState({ snapshot: { ...now, state: before.state } });
   };
-  // Moved off the end meanwhile (a seek back), or paused on the spinner: that stands.
-  if (!atPartialEnd || !own.due()) {
+  // Moved off the end meanwhile (a seek back), or paused on the spinner: that stands. So does
+  // another start asked for since: it has the player, and its failing must not leave this spinner.
+  // A play of this book pressed meanwhile asks for just this.
+  if (!atPartialEnd || !own.due() || startedAfter(press)) {
     settle();
     return true;
   }
@@ -7304,16 +7340,11 @@ async function playOnNow(
   const ids = specs.map((f) => trackIdOf(np.libraryId, f.path));
   const last = np.queue.tracks[np.queue.tracks.length - 1]?.id;
   const at = ids.indexOf(last ?? '');
-  // The server's book goes on past the queue's last file: start where that file ends.
-  if (!served || at < 0 || at === ids.length - 1) {
+  // The server's book goes on past the queue's last file: start where that file ends. Not with
+  // the network unknown again: that start would load the same short queue (`offlineShort`).
+  if (!served || !isDeviceOnline() || at < 0 || at === ids.length - 1) {
     settle();
     return false;
-  }
-  // Another start asked for since: that one has the player, and its failing must not leave this
-  // spinner. A play of this book pressed meanwhile asks for just this.
-  if (startedAfter(press)) {
-    settle();
-    return true;
   }
   // It answered: reachable, so the start streams the rest (`playBook`'s `offlineShort`).
   noteSuccess(np.connectionId);
