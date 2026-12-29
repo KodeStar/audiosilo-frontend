@@ -1993,15 +1993,23 @@ describe('adoptLoaded', () => {
         expect(loads()).toEqual([[2, 0]]);
       });
 
-      it('stays paused when a pause comes before it plays on', async () => {
+      it.each([
+        ['the app', () => usePlayer.getState().pause()],
+        ['a headset', async () => tellOutsidePress('pause')],
+      ])('stays paused when a pause from %s comes before it plays on', async (_from, pause) => {
         let read!: (online: boolean) => void;
         mockFirstNetwork.mockImplementationOnce(() => new Promise((resolve) => (read = resolve)));
         await adopt({ playing: false, askedAtEnd: true });
-        await usePlayer.getState().pause();
+        await pause();
         read(true);
         await flushMicrotasks(60);
         expect(mockSvc.load).not.toHaveBeenCalled();
         expect(usePlayer.getState().snapshot.state).toBe('paused');
+        expectNothingSaved();
+        // Play pressed after it goes on.
+        tellOutsidePress('playAtEnd');
+        await untilCalled(mockSvc.load as jest.Mock);
+        expect(loads()).toEqual([[2, 0]]);
       });
 
       it("leaves a whole download's end to the engine", async () => {

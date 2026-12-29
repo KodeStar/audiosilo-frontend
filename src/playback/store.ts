@@ -5369,11 +5369,11 @@ async function createService(): Promise<PlaybackService> {
     }
   });
   // Android: the listener paused outside the app while the store is about to play: past a partial
-  // download, or a start whose book is on its way into the engine. Taken as the app's own press,
-  // or that play would sound over it.
+  // download (one adopted there still waiting for its network included), or a start whose book is on
+  // its way into the engine. Taken as the app's own press, or that play would sound over it.
   hearOutsidePresses({
     pause: () => {
-      if (svc.isCasting?.() || (!playingOn && !pressableStart())) return;
+      if (svc.isCasting?.() || (!playingOn && !adoptedPlayWaits && !pressableStart())) return;
       quietly(usePlayer.getState().pause());
     },
     // Play at the end of a partial download, which the engine would answer with its last file
@@ -7334,7 +7334,8 @@ async function playOnAdopted(np: NowPlaying): Promise<void> {
   const askedAt = Date.now();
   const press = noPress();
   const due = playOnDue();
-  await waitForDeviceOnline();
+  adoptedPlayWaits = true;
+  await waitForDeviceOnline().finally(() => (adoptedPlayWaits = false));
   if (usePlayer.getState().nowPlaying !== np || !standsAtPartialEnd()) return;
   if (due() && !overtaken(press)) await playPastPartialEnd(askedAt);
 }
@@ -7354,6 +7355,10 @@ let playingOn: PlayingOn | null = null;
 async function playOnNow(
   own: PlayingOn,
   evenMarkedDown: boolean,
+/** `playOnAdopted` waits for that reading: a pause from outside the app still ends its play
+ * (`hearOutsidePresses`). */
+let adoptedPlayWaits = false;
+
   askedAt: number,
 ): Promise<boolean> {
   const np = usePlayer.getState().nowPlaying;
