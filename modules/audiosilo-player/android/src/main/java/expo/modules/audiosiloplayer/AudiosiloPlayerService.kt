@@ -218,6 +218,8 @@ class AudiosiloPlayerService : MediaLibraryService() {
   /** The play that ran to the end of a partial download the service started, or was pressed there,
    * for JS to go on with ([playAskedAtEnd]). */
   private val endAsk = EndAsk()
+  /** That play no longer stands ([askAtEnd]): JS, kept for it, can go. */
+  private val endAskOver = Runnable { if (player?.playbackState == Player.STATE_ENDED) maybeReleaseJs() }
 
   /** Keeps where the engine is on disk, for a resumption after a crash or a kill ([LivePlace]). */
   private var livePlaces: LivePlaceRecorder? = null
@@ -413,6 +415,8 @@ class AudiosiloPlayerService : MediaLibraryService() {
   private fun askAtEnd() {
     endAsk.ask()
     needJs()
+    handler.removeCallbacks(endAskOver)
+    handler.postDelayed(endAskOver, EndAsk.WINDOW_MS + 1)
   }
 
   /** Whether that play still stands, for JS taking the book over (`getLoadedBook`). */
