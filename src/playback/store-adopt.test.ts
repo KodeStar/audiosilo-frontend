@@ -724,6 +724,15 @@ describe('adoptLoaded', () => {
         { ...uneven.files[0], seq: 1 },
       ],
     };
+    /** The server's book goes on in B/3 (20 s), which the download lacks. */
+    const withB3: ChaptersResponse = {
+      ...uneven,
+      duration: 180,
+      files: [
+        ...uneven.files,
+        { rel_path: 'B/3.mp3', seq: 2, duration: 20, format: 'mp3', size: 1 },
+      ],
+    };
     const downloadedUneven = (): DownloadEntry => {
       const e = downloadedB();
       return {
@@ -731,6 +740,12 @@ describe('adoptLoaded', () => {
         manifest: { ...e.manifest, book: { ...twoFileBook, duration: 160 }, chapters: uneven },
       };
     };
+    /** The same download, which knows it ends before the book does (`endsBefore`). */
+    const downloadedShort = (): DownloadEntry => {
+      const e = downloadedUneven();
+      return { ...e, manifest: { ...e.manifest, endsBefore: 'B/3.mp3' } };
+    };
+    const loads = () => (mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3));
     const engine = (files: string[], p: Parameters<typeof loadedB>[0]) => ({
       ...loadedB(p),
       files,
@@ -1111,10 +1126,7 @@ describe('adoptLoaded', () => {
 
     it("keeps a download's early end through an adoption of its own order (a cold offline Resume, then a JS restart)", async () => {
       mockResolveClient.mockReturnValue(null);
-      const e = downloadedUneven();
-      useDownloads.setState({
-        entries: { 'c1:2:B': { ...e, manifest: { ...e.manifest, endsBefore: 'B/3.mp3' } } },
-      });
+      useDownloads.setState({ entries: { 'c1:2:B': downloadedShort() } });
       const told = jest.fn();
       const stopTelling = onPartialDownloadEnd(told);
       // The engine plays the download's own copy (B/1, B/2): it says nothing of the book's end.
@@ -1163,10 +1175,7 @@ describe('adoptLoaded', () => {
 
     it('pauses a cold offline start of a download that ends before its book, never finishing it (D3, fe#185)', async () => {
       mockResolveClient.mockReturnValue(null);
-      const e = downloadedUneven();
-      useDownloads.setState({
-        entries: { 'c1:2:B': { ...e, manifest: { ...e.manifest, endsBefore: 'B/3.mp3' } } },
-      });
+      useDownloads.setState({ entries: { 'c1:2:B': downloadedShort() } });
       // The place the pause left: the end of the downloaded part (160 s), not finished.
       const progressSync = jest.requireMock('./progress-sync') as {
         loadInitialProgress: jest.Mock;
@@ -1195,20 +1204,8 @@ describe('adoptLoaded', () => {
     });
 
     describe("a cold start given the server's cached chapters, which name the file the download lacks", () => {
-      /** The server's answer the cache kept: the book goes on in B/3 (20 s). */
-      const withB3: ChaptersResponse = {
-        ...uneven,
-        duration: 180,
-        files: [
-          ...uneven.files,
-          { rel_path: 'B/3.mp3', seq: 2, duration: 20, format: 'mp3', size: 1 },
-        ],
-      };
       const startCold = async () => {
-        const e = downloadedUneven();
-        useDownloads.setState({
-          entries: { 'c1:2:B': { ...e, manifest: { ...e.manifest, endsBefore: 'B/3.mp3' } } },
-        });
+        useDownloads.setState({ entries: { 'c1:2:B': downloadedShort() } });
         const progressSync = jest.requireMock('./progress-sync') as {
           loadInitialProgress: jest.Mock;
         };
@@ -1319,15 +1316,6 @@ describe('adoptLoaded', () => {
     // Owner (Pixel 6a, iPhone): back online in the same session, Play at that end showed the
     // notice again and stayed; only a relaunch streamed on (D3: online it streams on).
     describe('online again at that end', () => {
-      /** The server's book goes on in B/3 (20 s), which the download lacks. */
-      const withB3: ChaptersResponse = {
-        ...uneven,
-        duration: 180,
-        files: [
-          ...uneven.files,
-          { rel_path: 'B/3.mp3', seq: 2, duration: 20, format: 'mp3', size: 1 },
-        ],
-      };
       /** Adopted offline at B/2, of an engine order ending with B/3, then at its end. */
       const atPartialEnd = async () => {
         mockResolveClient.mockReturnValue(null);
@@ -1427,7 +1415,6 @@ describe('adoptLoaded', () => {
           for (const tell of [...mockNetworkWatchers]) tell(online);
         };
         const state = () => usePlayer.getState().snapshot.state;
-        const loads = () => (mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3));
         const os = Platform.OS;
         let told: jest.Mock;
         let stopTelling: () => void;
@@ -1914,18 +1901,9 @@ describe('adoptLoaded', () => {
     // fe#748: Android had ended the app; a headset's Play resumed the download's last moment in the
     // service, and its `ended` came before the JS it booted took the book over.
     describe('played out there before the store took it over', () => {
-      const withB3: ChaptersResponse = {
-        ...uneven,
-        duration: 180,
-        files: [
-          ...uneven.files,
-          { rel_path: 'B/3.mp3', seq: 2, duration: 20, format: 'mp3', size: 1 },
-        ],
-      };
       const os = Platform.OS;
       const held = jest.fn();
       const told = jest.fn();
-      const loads = () => (mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3));
       let stopTelling: () => void;
       const adopt = (p: { askedAtEnd?: boolean; playing?: boolean; ended?: boolean }) =>
         usePlayer.getState().adoptLoaded({
@@ -1936,10 +1914,7 @@ describe('adoptLoaded', () => {
       beforeEach(() => {
         appState.becomes('background');
         Platform.OS = 'android';
-        const e = downloadedUneven();
-        useDownloads.setState({
-          entries: { 'c1:2:B': { ...e, manifest: { ...e.manifest, endsBefore: 'B/3.mp3' } } },
-        });
+        useDownloads.setState({ entries: { 'c1:2:B': downloadedShort() } });
         holdPlayAtEnd(false);
         answerPlayAtEnd(held);
         stopTelling = onPartialDownloadEnd(told);

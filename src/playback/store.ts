@@ -3050,6 +3050,13 @@ function serverLengthOf(
  * back, another book). */
 let atPartialEnd = false;
 
+/** Whether the book stands at that end (`atPartialEnd`), and with it whether a play pressed there
+ * outside the app is the store's to make (`holdPlayAtEnd`). */
+function standAtPartialEnd(stands: boolean): void {
+  atPartialEnd = stands;
+  holdPlayAtEnd(stands);
+}
+
 /** Where the store last asked the engine to be (a load, a seek, a track jump), in file
  * coordinates, until the engine has played on from there (`PLAYED_ON` seconds into that file)
  * or another move: a later ask, the listener's own from the lock screen or the car
@@ -4885,8 +4892,7 @@ async function createService(): Promise<PlaybackService> {
     // The end of a download that lacks the rest of its book (an adoption offline, D3, fe#185)
     // is a pause there with a notice, never the book's end: no credits, no finish.
     const partialEnd = state === 'ended' && endsPartial(usePlayer.getState().nowPlaying);
-    atPartialEnd = partialEnd;
-    holdPlayAtEnd(partialEnd);
+    standAtPartialEnd(partialEnd);
     if (partialEnd) state = 'paused';
     // A start pressed off while its load is on its way (`pressDuringStart`): until it lands the
     // engine still holds the book that load replaces (a Cast receiver plays it on, its queue's
@@ -5555,20 +5561,21 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       let startAt = startBookPosition ?? 0;
       // An explicit chapter or a resumed save can name its file in any queue order.
       let startFile = typeof startTrack === 'object' ? startTrack : undefined;
+      // The listener's own place, unlike a resume's or one the book's own play goes on at.
+      const chosen = !goesOn && (startBookPosition !== undefined || startTrack !== undefined);
       // Why the first span begins: an explicit place is a deliberate move (0: starting again).
-      let start: ListeningStart =
-        goesOn || (startBookPosition === undefined && startTrack === undefined)
-          ? 'resume'
-          : startBookPosition === 0 || (startBookPosition === undefined && startTrack === 0)
-            ? 'restart'
-            : 'jump';
+      let start: ListeningStart = !chosen
+        ? 'resume'
+        : startBookPosition === 0 || (startBookPosition === undefined && startTrack === 0)
+          ? 'restart'
+          : 'jump';
       let unfinish = false;
       const askedSpeed = startSpeed !== undefined && startSpeed > 0;
       // 1x for a kids profile, else the listener's setting (`listenerSettings`).
       const { defaultRate } = listenerSettings();
       let speed = clampRate(askedSpeed ? startSpeed : defaultRate);
       // The replay guard (fe#198): set below when the resume could not be checked.
-      let unchecked = false;
+      let unchecked = goesOn;
       // The stamp of the record a resume loaded its place from (`lastCapture`, below).
       let resumedStamp: string | undefined;
       // The server's place still to come for a downloaded book that stopped waiting for it.
@@ -5673,10 +5680,10 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         if (!askedSpeed && saved > 0) speed = clampRate(saved);
         // Of a play going on, only the speed: another device's place, or its finish, is the pick-up
         // check's to follow.
-        if (known.newest?.finished && !goesOn) unfinish = true;
+        if (known.newest?.finished && chosen) unfinish = true;
         // The server's own row, also when the page showed this device's newer place (a
         // record of this device's reads as version 0, and would acknowledge nothing).
-        if (!goesOn && known.row && known.row.version > 0 && usesListeningSync(connectionId)) {
+        if (chosen && known.row && known.row.version > 0 && usesListeningSync(connectionId)) {
           await ackVersion(
             connectionId,
             libraryId,
@@ -5696,7 +5703,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
               positionInTrack: 0,
             }
           : locateBookPlace(queue, libraryId, startAt, startFile);
-      if (typeof startTrack === 'object')
+      if (chosen && typeof startTrack === 'object')
         start = index === 0 && positionInTrack === 0 ? 'restart' : 'jump';
       const nowPlaying = loadedBook();
       leaveLoaded(request);
@@ -5715,7 +5722,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       set({ rate: speed, nowPlaying, loadingBook });
       // An explicit place is the listener's own: unguarded, like a resume checked against
       // the server.
-      placeGuard = unchecked || goesOn ? guardFor(key) : null;
+      placeGuard = unchecked ? guardFor(key) : null;
       // A resumed place is its record's, taken when that record was stamped: a stop before
       // anything of it is captured (a book left paused, then a sign-out) saves it again
       // under that stamp, as the stop of a captured paused place does (`stampOfPausedPlace`).
@@ -5725,7 +5732,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         : null;
       nextStart = start;
       // A resume is the place the book was left at; an explicit place is the listener's own.
-      placeChosen = !goesOn && (startBookPosition !== undefined || startTrack !== undefined);
+      placeChosen = chosen;
       unfinishDue = unfinish && usesListeningSync(connectionId);
       finishSent = null;
       playedOut = null;
@@ -7202,8 +7209,7 @@ async function adoptNow(
     // As the engine's own end there reads (`onReport`): a play pressed there is the store's, and
     // the one that ran to it goes on. The place was never checked against the server: nothing
     // saves it until then.
-    atPartialEnd = true;
-    holdPlayAtEnd(true);
+    standAtPartialEnd(true);
     quietAdopted = contentKeyOf(nowPlaying);
     if (loaded.askedAtEnd || loaded.playing) quietly(playOnAdopted(nowPlaying));
   } else if (asked) {
