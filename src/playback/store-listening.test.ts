@@ -3462,6 +3462,49 @@ describe('what a span carries', () => {
       },
     );
 
+    // fe#748: past a file of unknown length the next one starts behind the place in whole-book
+    // seconds. As a `resume` the server refused the listen (`resume_behind`) and the ones after it.
+    it('a play going on past an adopted end in a file of unknown length is a jump, acknowledging nothing', async () => {
+      const untimed = (c: ChaptersResponse): ChaptersResponse => ({
+        ...c,
+        files: c.files.map((f, i) => (i === 1 ? { ...f, duration: 0 } : f)),
+      });
+      const entry = withEnd(160);
+      entry.manifest.chapters = untimed(chapters);
+      useDownloads.setState({ entries: { [`c1:2:${folder}`]: entry } });
+      const rest = { rel_path: 'A/Folder/30.mp3', seq: 2, duration: 60, format: 'mp3', size: 1 };
+      jest
+        .mocked(queryClient.fetchQuery)
+        .mockResolvedValue(untimed({ ...chapters, files: [...chapters.files, rest] }));
+      const online = jest.spyOn(deviceOnline, 'isDeviceOnline').mockReturnValue(true);
+      try {
+        await usePlayer.getState().adoptLoaded({
+          connectionId: 'c1',
+          libraryId: 2,
+          path: folder,
+          trackIndex: 1,
+          position: 3000,
+          rate: 1,
+          playing: false,
+          files: order,
+          ended: true,
+        });
+        mockAckVersion.mockClear();
+        await usePlayer.getState().toggle();
+        await settle(40);
+        expect((mockSvc.load as jest.Mock).mock.lastCall.slice(1, 3)).toEqual([2, 0]);
+        pushSnapshot({ ...snap('playing', 2, 0), duration: 60 });
+        pushSnapshot({ ...snap('playing', 2, 5), duration: 60 });
+        pushSnapshot({ ...snap('paused', 2, 6), duration: 60 });
+        await settle();
+        expect(mockClosed.map((s) => [s.start, s.from.file])).toEqual([['jump', rest.rel_path]]);
+        expect(mockAckVersion).not.toHaveBeenCalled();
+      } finally {
+        online.mockRestore();
+        jest.mocked(queryClient.fetchQuery).mockImplementation(async () => ({}));
+      }
+    });
+
     // fe#748: the place was never checked against the server. As a `jump` on the cached row's
     // version it would move another device's further place, or its finish, back.
     it.each([true, false])(

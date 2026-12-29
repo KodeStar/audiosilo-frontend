@@ -2304,6 +2304,13 @@ function placeNow(
   };
 }
 
+/** Where the loaded book is as `np`, the same book's next queue, takes its place; null when another
+ * book is loaded. */
+function prevPlaceOf(np: NowPlaying): SpanEnd | null {
+  const { nowPlaying, snapshot } = usePlayer.getState();
+  return nowPlaying && sameBook(nowPlaying, np) ? placeNow(nowPlaying, snapshot).end : null;
+}
+
 /** A span end as a place in `np`'s play order: its whole-book seconds and its file's index
  * (-1 for none, or one the queue lacks: whole-book seconds alone then, `placeBehind`). */
 function inPlayOrder(np: NowPlaying, end: SpanEnd): FilePlaceAt {
@@ -5706,9 +5713,15 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       if (chosen && typeof startTrack === 'object')
         start = index === 0 && positionInTrack === 0 ? 'restart' : 'jump';
       const nowPlaying = loadedBook();
+      const was = goesOn ? prevPlaceOf(nowPlaying) : null;
       leaveLoaded(request);
-      // Never looked up: its `playing` asks the server, as an adopted book's does.
-      if (goesOn) pausedAt = 0;
+      if (goesOn) {
+        // Never looked up: its `playing` asks the server, as an adopted book's does.
+        pausedAt = 0;
+        // Its first span goes on from there: past a file of unknown length, as a `jump`
+        // (`openListeningSpan`).
+        if (was) lastSpanEnd = { key: contentKeyOf(nowPlaying), to: was };
+      }
       // The position we actually resumed from (covers resume, bookmark jump and startTrack);
       // the save guard won't let progress regress below it without a deliberate seek.
       resumeFloor = {
@@ -7340,6 +7353,10 @@ async function playOnAdopted(np: NowPlaying): Promise<void> {
   if (due() && !overtaken(press)) await playPastPartialEnd(askedAt);
 }
 
+/** `playOnAdopted` waits for that reading: a pause from outside the app still ends its play
+ * (`hearOutsidePresses`). */
+let adoptedPlayWaits = false;
+
 /** A `playOnPastPart`: the load it plays on, whether it still does, which a pause or a stop ends
  * (`playOnDue`), whether its network is still waited for or its server asked (the book not started
  * yet), and its answer. */
@@ -7355,10 +7372,6 @@ let playingOn: PlayingOn | null = null;
 async function playOnNow(
   own: PlayingOn,
   evenMarkedDown: boolean,
-/** `playOnAdopted` waits for that reading: a pause from outside the app still ends its play
- * (`hearOutsidePresses`). */
-let adoptedPlayWaits = false;
-
   askedAt: number,
 ): Promise<boolean> {
   const np = usePlayer.getState().nowPlaying;
