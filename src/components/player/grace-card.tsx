@@ -10,6 +10,7 @@ import { Icon } from '@/components/ui/icon';
 import { useRootInsets } from '@/components/ui/overlay';
 import { ProgressRing } from '@/components/ui/progress-ring';
 import { Text } from '@/components/ui/text';
+import { ownStop } from '@/components/ui/touch-target';
 import {
   FADE_SECONDS,
   GRACE_SECONDS,
@@ -73,7 +74,7 @@ function GraceCardBody() {
       >
         <Icon name="sleep" size={17} color={themed.foreground} />
       </ProgressRing>
-      <View className="flex-1 gap-0.5">
+      <View {...ownStop()} className="flex-1 gap-0.5">
         <Text variant="label" style={tabularNums}>
           {title}
         </Text>

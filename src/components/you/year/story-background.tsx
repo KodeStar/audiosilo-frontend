@@ -2,6 +2,7 @@ import { memo } from 'react';
 import { View } from 'react-native';
 import Svg, { Defs, LinearGradient, RadialGradient, Rect, Stop } from 'react-native-svg';
 
+import { drawingPointerEvents } from '@/components/ui/touch-target';
 import { useDomId } from '@/lib/use-dom-id';
 
 import { STORY_THEMES, type StoryTheme } from './story-themes';
@@ -17,7 +18,7 @@ export const StoryBackground = memo(function StoryBackground({ theme }: { theme:
   const { base, layers } = STORY_THEMES[theme];
   return (
     <View
-      pointerEvents="none"
+      pointerEvents={drawingPointerEvents()}
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
       className="absolute inset-0"

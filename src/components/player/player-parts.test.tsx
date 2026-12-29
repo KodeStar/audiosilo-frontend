@@ -54,9 +54,15 @@ import { useSettings } from '@/stores/settings';
 import { setFontScale } from '@/testing/font-scale';
 import { playerStoreMock } from '@/testing/player-store-mock';
 import { mountWithPortal } from '@/testing/render-overlay';
-import { expectNativeTarget } from '@/testing/touch-target';
+import { expectNativeTarget, hasStop, onAndroid } from '@/testing/touch-target';
 
-import { CompanionChips, PlayerActions, PlayerHeader, PlayerStatusLine } from './player-parts';
+import {
+  CompanionChips,
+  PlayerActions,
+  PlayerErrorLine,
+  PlayerHeader,
+  PlayerStatusLine,
+} from './player-parts';
 import { usePlayerSheets } from './player-sheets';
 import { UNDO_CHIP_HEIGHT } from './undo-chip';
 /* eslint-enable import/first */
@@ -114,6 +120,21 @@ describe('PlayerStatusLine', () => {
     await mount(<PlayerStatusLine />);
     expect(screen.getByText('Synced · 40% of the episode · 1h 12m left at 1.25×')).toBeTruthy();
   });
+
+  // fe#739: loose, touching it focused the whole column of controls.
+  it('is a stop of its own on Android, as the error line is', () =>
+    onAndroid(async () => {
+      const { snapshot } = usePlayer.getState();
+      usePlayer.setState({ snapshot: { ...snapshot, state: 'error' } } as never);
+      await mount(
+        <>
+          <PlayerStatusLine />
+          <PlayerErrorLine />
+        </>,
+      );
+      expect(hasStop(screen.getByText(/40% of the book/))).toBe(true);
+      expect(hasStop(screen.getByText('Playback stopped. Your place is saved.'))).toBe(true);
+    }));
 
   it('becomes the Undo chip while a jump can be undone', async () => {
     useJumpUndo.setState({

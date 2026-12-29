@@ -1,4 +1,4 @@
-import { type Insets, StyleSheet } from 'react-native';
+import { type Insets, Platform, StyleSheet } from 'react-native';
 
 /** Points per rem on iOS and Android (`polyfills.rem` in `uniwind.config.js`). */
 const NATIVE_REM = 14;
@@ -54,4 +54,24 @@ export function expectNativeTarget(el: { props: Record<string, unknown> }) {
   expect(height).not.toBeNull();
   expect(height).toBeGreaterThanOrEqual(44);
   if (width !== null) expect(width).toBeGreaterThanOrEqual(44);
+}
+
+type Node = { props: Record<string, unknown>; parent: Node | null };
+/** Whether a screen reader can stop on `el`, or on a view it is part of (`ownStop`): loose words
+ * in a scrolled page make TalkBack focus the whole block around them (fe#739). */
+export function hasStop(el: unknown): boolean {
+  for (let node = el as Node | null; node; node = node.parent)
+    if (node.props.accessible === true) return true;
+  return false;
+}
+
+/** Runs `body` as Android (`Platform.OS`), then puts the platform back. */
+export async function onAndroid(body: () => Promise<void>) {
+  const prevOS = Platform.OS;
+  Platform.OS = 'android';
+  try {
+    await body();
+  } finally {
+    Platform.OS = prevOS;
+  }
 }

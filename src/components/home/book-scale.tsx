@@ -1,6 +1,7 @@
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { drawingPointerEvents } from '@/components/ui/touch-target';
 import { cn } from '@/lib/utils';
 
 import type { ScaleSegment } from './now-card-model';
@@ -43,7 +44,7 @@ export function BookScale({
       {pins.map((at, i) => (
         <View
           key={i}
-          pointerEvents="none"
+          pointerEvents={drawingPointerEvents()}
           className="absolute top-0 items-center"
           style={{ left: `${at * 100}%`, width: 8, marginLeft: -4 }}
         >

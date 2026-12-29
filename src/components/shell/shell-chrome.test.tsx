@@ -108,6 +108,7 @@ jest.mock('@/components/upnext/up-next-button', () => {
 });
 
 /* eslint-disable import/first */
+import { useReachability } from '@/api/reachability';
 import { switchLanguage } from '@/i18n';
 import { setFontScale } from '@/testing/font-scale';
 import { hidesLetters } from '@/testing/text-wrap';
@@ -242,6 +243,11 @@ describe('TopBar', () => {
     });
   });
 
+  const layout = async (id: string, width: number, height = 38) =>
+    fireEvent(screen.getByTestId(id), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width, height } },
+    });
+
   it('lists Home, Library, Downloads and You, with the server line', async () => {
     await render(<TopBar />);
     expect(screen.getByTestId('top-bar-(home)')).toBeSelected();
@@ -274,10 +280,6 @@ describe('TopBar', () => {
   // covered "AudioSilo" at 1024. Where they do not fit, the desktop drops to icons.
   it('drops the destination labels on a desktop whose middle is too narrow for them', async () => {
     await render(<TopBar />);
-    const layout = async (id: string, width: number) =>
-      fireEvent(screen.getByTestId(id), 'layout', {
-        nativeEvent: { layout: { x: 0, y: 0, width, height: 38 } },
-      });
     await layout('top-bar-tabs', 520);
     await layout('top-bar-middle', 560);
     expect(screen.queryByText('Library')).toBeNull();
@@ -289,6 +291,65 @@ describe('TopBar', () => {
     // A wider window has room again.
     await layout('top-bar-middle', 900);
     expect(screen.getByText('Library')).toBeTruthy();
+  });
+
+  // fe#721: at a 32 px browser font a 640 px bar has no room for the name either; the icons
+  // ran over it, and a longer server line pushed the whole page wide.
+  it('drops the name and server line where even the icons have no room', async () => {
+    mockLayout = 'tablet';
+    await render(<TopBar />);
+    const name = () => screen.queryByText('AudioSilo');
+    await layout('top-bar-name', 180);
+    await layout('top-bar-tabs', 182);
+    // A hidden shell measures nothing at all: no reason to drop anything.
+    await layout('top-bar-middle', 0, 0);
+    expect(name()).toBeTruthy();
+    // Squeezed to nothing beside a long name is a measure like any other.
+    await layout('top-bar-middle', 0);
+    expect(name()).toBeNull();
+    expect(screen.queryByText('Hearthside + 1 more')).toBeNull();
+    // The room the name left is not room for its return: 182 + 16 + 38 beside its 180.
+    await layout('top-bar-middle', 236 + 180);
+    expect(name()).toBeNull();
+    await layout('top-bar-middle', 236 + 180 + 2);
+    expect(name()).toBeTruthy();
+    // Beside the name just as wide as it needs, it stays.
+    await layout('top-bar-middle', 236);
+    expect(name()).toBeTruthy();
+    // Another server line is measured afresh.
+    await layout('top-bar-middle', 235);
+    expect(name()).toBeNull();
+    await act(async () => useReachability.setState({ online: { c2: false } }));
+    expect(name()).toBeTruthy();
+    await act(async () => useReachability.setState({ online: {} }));
+  });
+
+  // The web measures a moment after it saw the change (react-native-web's `onLayout`), by when
+  // the name may have gone: taken as the middle beside it, the room it left brought it back
+  // over the icons, and with the middle as wide as before nothing measured it again.
+  it('reads a late measure of the middle against the name as it is by then', async () => {
+    mockLayout = 'tablet';
+    await render(<TopBar />);
+    await layout('top-bar-name', 180);
+    await layout('top-bar-tabs', 182);
+    const early = screen.getByTestId('top-bar-middle').props.onLayout;
+    await layout('top-bar-middle', 235);
+    expect(screen.queryByText('AudioSilo')).toBeNull();
+    await act(async () =>
+      early({ nativeEvent: { layout: { x: 0, y: 0, width: 235 + 180, height: 38 } } }),
+    );
+    expect(screen.queryByText('AudioSilo')).toBeNull();
+  });
+
+  // Under a short server line the name is as wide as "AudioSilo": another line changes no
+  // width, and a view that keeps its width is never laid out again.
+  it('measures the name afresh for another server line of the same width', async () => {
+    mockLayout = 'tablet';
+    await render(<TopBar />);
+    const before = screen.getByTestId('top-bar-name');
+    await act(async () => useReachability.setState({ online: { c2: false } }));
+    expect(screen.getByTestId('top-bar-name') === before).toBe(false);
+    await act(async () => useReachability.setState({ online: {} }));
   });
 
   it('opens the command palette from the omnisearch on web', async () => {

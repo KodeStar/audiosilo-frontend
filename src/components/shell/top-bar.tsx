@@ -17,6 +17,7 @@ import { useDeviceOnline } from '@/lib/device-online';
 import { useLayout } from '@/lib/layout';
 import { openSettings } from '@/lib/open';
 import { useFontScale } from '@/lib/text-scale';
+import { useLatestRef } from '@/lib/use-latest';
 import { cn } from '@/lib/utils';
 import { useSearchStore } from '@/stores/search';
 import { useProfileConnections } from '@/stores/profiles';
@@ -78,7 +79,8 @@ export function serverLineLabel(
   }
 }
 
-function ServerLine() {
+/** The server line as the bar shows it, or null with no server saved. */
+function useServerLine(): { ok: boolean; label: string } | null {
   const { t } = useTranslation();
   // The servers of the person listening (Phase 8 profiles).
   const connections = useProfileConnections();
@@ -88,12 +90,13 @@ function ServerLine() {
   const downloads = useDownloads((s) => s.supported);
   const line = serverLine(connections, defaultId, online, deviceOnline);
   if (line.kind === 'none') return null;
-  const label = serverLineLabel(line, deviceOnline, t, downloads);
+  return { ok: line.kind === 'server', label: serverLineLabel(line, deviceOnline, t, downloads) };
+}
+
+function ServerLine({ ok, label }: { ok: boolean; label: string }) {
   return (
     <View className="flex-row items-center gap-1.5">
-      <View
-        className={`h-1.5 w-1.5 rounded-full ${line.kind === 'server' ? 'bg-success' : 'bg-warning'}`}
-      />
+      <View className={`h-1.5 w-1.5 rounded-full ${ok ? 'bg-success' : 'bg-warning'}`} />
       <Text variant="caption" className="text-[11.5px] web:text-[0.71875rem]" numberOfLines={1}>
         {label}
       </Text>
@@ -121,15 +124,25 @@ export function omnisearchFits(middle: number, tabs: number): boolean {
 const SEARCH_ICON = 38;
 
 /**
- * Whether the destinations' labels fit in the top bar's middle (`middle` wide) beside the
- * search icon button, given the destinations' width WITH their labels (`labelled`). Unknown
- * widths (0, before the first layout) count as fitting. Where they do not (a 32 px browser
- * font at 1024 or 1280 wide, fe#305: the tabs ran under the mark and its server line), the
- * desktop drops to icons, as the tablet does; each tab keeps its name for a screen reader.
+ * Whether destinations `tabs` wide fit beside the search icon button in the top bar's middle
+ * (`middle` wide). Unknown widths (0, before the first layout) count as fitting. Asked twice.
+ * With the labels: where they do not fit (a 32 px browser font at 1024 or 1280 wide, fe#305:
+ * the tabs ran under the mark and its server line), the desktop drops to icons, as the tablet
+ * does; each tab keeps its name for a screen reader. As icons: where even those do not (that
+ * font on a tablet, fe#721), the mark drops the product's name and the server line.
  */
-export function tabLabelsFit(middle: number, labelled: number): boolean {
-  if (middle <= 0 || labelled <= 0) return true;
-  return labelled + MIDDLE_GAP + SEARCH_ICON <= middle;
+export function destinationsFit(middle: number, tabs: number): boolean {
+  if (middle <= 0 || tabs <= 0) return true;
+  return tabs + MIDDLE_GAP + SEARCH_ICON <= middle;
+}
+
+/** A width that belongs to `key` (the text size and words it was measured at), and its setter:
+ * under another key it is unknown (0) until measured again. */
+function useKeyedWidth(key: string): [number, (width: number) => void] {
+  const [last, setLast] = useState<{ key: string; width: number } | null>(null);
+  const record = (width: number) =>
+    setLast((was) => (was?.key === key && was.width === width ? was : { key, width }));
+  return [last?.key === key ? last.width : 0, record];
 }
 
 /** A top bar destination or icon button: a quiet card when selected, else a hover fill. */
@@ -146,7 +159,8 @@ function topBarItemClass(selected: boolean): string {
  * talks to, the destinations (Home, Library, Downloads, You), the omnisearch, Up next
  * (with its count), the Settings gear (a page pushed on the current tab, `openSettings`)
  * and the profile button. Tablet keeps the destinations as icons only, and so does a desktop
- * whose middle is too narrow for their labels (`tabLabelsFit`).
+ * whose middle is too narrow for their labels; where it is too narrow for the icons too, the
+ * mark stands alone, without the name and server line (`destinationsFit`).
  *
  * The omnisearch is a field-shaped button: on web it opens the command palette (⌘K);
  * on a native tablet it jumps to the Search tab and focuses its input. Where the middle
@@ -170,14 +184,26 @@ export function TopBar() {
   const [middle, setMiddle] = useState(0);
   const [tabs, setTabs] = useState(0);
   const field = omnisearchFits(middle, tabs);
+  // The middle's width with the name beside the mark, whether or not it shows: what the
+  // labels and the name are decided by, so neither one's going makes room for its own return.
+  const [room, setRoom] = useState(0);
   // The destinations' width with their labels, measured while they show them. It belongs
   // to the text size and language it was measured at: under another one it is unknown, so
   // the labels show again and are measured afresh.
   const scale = useFontScale();
-  const [labelled, setLabelled] = useState<{ key: string; width: number } | null>(null);
-  const labelledKey = `${scale}:${i18n.language}`;
-  const labels =
-    desktop && tabLabelsFit(middle, labelled?.key === labelledKey ? labelled.width : 0);
+  const [labelled, setLabelled] = useKeyedWidth(`${scale}:${i18n.language}`);
+  const labels = desktop && destinationsFit(room, labelled);
+  // The destinations' width as icons, and the name's, measured while each shows. The name's
+  // belongs to its text size and server line, like the labels'.
+  const [icons, setIcons] = useState(0);
+  const server = useServerLine();
+  const nameKey = `${scale}:${server?.label ?? ''}`;
+  const [name, setName] = useKeyedWidth(nameKey);
+  const named = name === 0 || destinationsFit(room, icons);
+  // What is on screen as a width arrives: the web measures a moment after it saw the change
+  // (react-native-web's `onLayout`), by when a later render may have dropped the labels or the
+  // name. Read as the older render's, the room the name left would bring it back for good.
+  const shown = useLatestRef({ labels, named, name });
 
   const openSearch = () => {
     if (web) return openPalette();
@@ -200,24 +226,43 @@ export function TopBar() {
           onPress={() => press('(home)')}
           accessibilityRole="button"
           accessibilityLabel={t('shell.home')}
-          className="shrink-0 flex-row items-center gap-2.5 rounded-control py-1.5 pl-1 pr-2 active:bg-accent"
+          hitSlop={3}
+          className="shrink-0 flex-row items-center rounded-control py-1.5 pl-1 pr-2 active:bg-accent"
         >
           <View className="h-[30px] w-[30px] items-center justify-center rounded-control bg-primary">
             <Logo size={16} />
           </View>
-          <View className="gap-0.5">
-            {/* eslint-disable-next-line i18next/no-literal-string -- the product name */}
-            <Text className="font-display text-base leading-[18px] web:leading-[1.125rem]">
-              AudioSilo
-            </Text>
-            <ServerLine />
-          </View>
+          {named ? (
+            // Its gap to the mark is its own padding, so its measured width is all it takes.
+            // Mounted again for another server line: one of the same width (a short one, under
+            // "AudioSilo") would get no layout event, and the name's width stay unknown.
+            <View
+              key={nameKey}
+              testID="top-bar-name"
+              className="gap-0.5 pl-2.5"
+              onLayout={(e) => setName(e.nativeEvent.layout.width)}
+            >
+              {/* eslint-disable-next-line i18next/no-literal-string -- the product name */}
+              <Text className="font-display text-base leading-[18px] web:leading-[1.125rem]">
+                AudioSilo
+              </Text>
+              {server ? <ServerLine {...server} /> : null}
+            </View>
+          ) : null}
         </AnimatedPressable>
 
         <View
           testID="top-bar-middle"
-          className="min-w-0 flex-1 flex-row items-center justify-center gap-4"
-          onLayout={(e) => setMiddle(e.nativeEvent.layout.width)}
+          // The gap is `MIDDLE_GAP`: px on the web, where a rem one grows with the text.
+          className="min-w-0 flex-1 flex-row items-center justify-center gap-4 web:gap-[16px]"
+          onLayout={(e) => {
+            const { width, height } = e.nativeEvent.layout;
+            setMiddle(width);
+            // Nothing at all (a hidden shell) is unknown; squeezed to no width is not. The 2 px
+            // are for the rounded widths: just short of the name's return it must not flicker.
+            const without = shown.current.named ? 0 : shown.current.name + 2;
+            setRoom(width === 0 && height === 0 ? 0 : Math.max(1, width - without));
+          }}
         >
           <View
             testID="top-bar-tabs"
@@ -226,13 +271,8 @@ export function TopBar() {
             onLayout={(e) => {
               const width = e.nativeEvent.layout.width;
               setTabs(width);
-              if (labels) {
-                setLabelled((was) =>
-                  was?.key === labelledKey && was.width === width
-                    ? was
-                    : { key: labelledKey, width },
-                );
-              }
+              if (shown.current.labels) setLabelled(width);
+              else setIcons(width);
             }}
           >
             {TOP_BAR_TABS.map((d) => {
@@ -246,7 +286,11 @@ export function TopBar() {
                   accessibilityRole="tab"
                   aria-selected={selected}
                   accessibilityLabel={label}
-                  className={cn(topBarItemClass(selected), 'min-w-[44px] flex-row gap-2 px-3')}
+                  className={cn(
+                    topBarItemClass(selected),
+                    'min-w-[44px] flex-row gap-2',
+                    labels && 'px-3',
+                  )}
                 >
                   <Icon
                     name={wideIcon(d)}

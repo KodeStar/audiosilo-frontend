@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { Text } from '@/components/ui/text';
+import { drawingPointerEvents } from '@/components/ui/touch-target';
 import { formatDurationOrZero, formatHour } from '@/lib/format';
 import { tabularNums } from '@/theme/tabular-nums';
 import { useThemeColors } from '@/theme/use-theme-colors';
@@ -79,7 +80,7 @@ export function ListeningClock({ summary, size }: { summary: ClockSummary; size:
         </Text>
       ))}
       <View
-        pointerEvents="none"
+        pointerEvents={drawingPointerEvents()}
         className="absolute items-center justify-center"
         style={{ left: c - r0, top: c - r0, width: r0 * 2, height: r0 * 2 }}
       >

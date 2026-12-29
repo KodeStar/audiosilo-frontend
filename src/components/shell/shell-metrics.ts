@@ -26,6 +26,9 @@ type ShellMetrics = {
   /** The full player's header's bottom edge, from the window's top, while the player is
    * mounted: under large text a phone's toasts sit below it (`toastTopOffset`). */
   playerHeader?: number;
+  /** Whether the full player's transport row is scrolled so far up that there is more room for
+   * a toast under it than over it (`TransportSide`, on a phone under large text). */
+  playerTransportHigh?: boolean;
 };
 
 export const useShellMetrics = create<ShellMetrics>(() => ({ edges: {} }));
@@ -41,6 +44,13 @@ export function setFrameBottom(bottom: number) {
 export function setPlayerHeader(bottom: number | undefined) {
   if (useShellMetrics.getState().playerHeader !== bottom) {
     useShellMetrics.setState({ playerHeader: bottom });
+  }
+}
+
+/** Records whether the full player's transport row is high up its page. */
+export function setPlayerTransportHigh(high: boolean) {
+  if (useShellMetrics.getState().playerTransportHigh !== high) {
+    useShellMetrics.setState({ playerTransportHigh: high });
   }
 }
 

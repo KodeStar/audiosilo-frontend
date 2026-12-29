@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import Svg, { Line, Path } from 'react-native-svg';
 
 import { Text } from '@/components/ui/text';
+import { drawingPointerEvents } from '@/components/ui/touch-target';
 import { formatDuration, formatDurationOrZero } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { tabularNums } from '@/theme/tabular-nums';
@@ -51,7 +52,7 @@ export function WeeklyBars({ weeks, width }: { weeks: readonly number[]; width: 
 
   return (
     <View accessible accessibilityRole="image" accessibilityLabel={label} style={{ width, height }}>
-      <Svg width={width} height={height} pointerEvents="none">
+      <Svg width={width} height={height} pointerEvents={drawingPointerEvents()}>
         {ticks.map((v) => (
           <Line
             key={v}

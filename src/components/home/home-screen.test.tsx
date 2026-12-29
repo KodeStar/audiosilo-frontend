@@ -670,11 +670,14 @@ describe('HomeScreen', () => {
     };
     await mountHome();
     expect(screen.getByText('Next in your series')).toBeTruthy();
+    // Its ghost cover is no stop of its own inside the button (fe#739), so the button says what
+    // the cover shows, the book's number included.
     expect(
       screen.getByRole('button', {
-        name: "Book Two, Not in your library, After the book you're on",
+        name: "Book 2, Book Two, Not in your library, After the book you're on",
       }),
     ).toBeTruthy();
+    expect(screen.queryByRole('image', { name: /Book Two/ })).toBeNull();
   });
 });
 

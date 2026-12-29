@@ -7,7 +7,8 @@ import Svg, { Path } from 'react-native-svg';
 
 import { Icon } from '@/components/ui/icon';
 import { FOCUS_RING_CLASS, Text } from '@/components/ui/text';
-import { drawingPointerEvents, useSliderControl } from '@/components/ui/use-slider-control';
+import { drawingPointerEvents, ownStop } from '@/components/ui/touch-target';
+import { useSliderControl } from '@/components/ui/use-slider-control';
 import { formatClock, formatDuration, formatWallClock } from '@/lib/format';
 import { linesFor, scaleCapped, useFontScale, useLargeText } from '@/lib/text-scale';
 import { useNow } from '@/lib/use-now';
@@ -357,7 +358,7 @@ export const SeekTimes = memo(function SeekTimes({
   // Under large text the middle label wraps instead of ending in "...".
   const large = useLargeText();
   return (
-    <View className={cn('flex-row items-center justify-between gap-2', className)}>
+    <View {...ownStop()} className={cn('flex-row items-center justify-between gap-2', className)}>
       <Text variant="caption" style={tabularNums}>
         {formatClock(elapsed)}
       </Text>

@@ -7,6 +7,7 @@ import { BookCover } from '@/components/library/book-cover';
 import { AnimatedPressable } from '@/components/ui/animated-pressable';
 import { Icon } from '@/components/ui/icon';
 import { Text } from '@/components/ui/text';
+import { drawingPointerEvents } from '@/components/ui/touch-target';
 import { formatDuration } from '@/lib/format';
 import { useLayout } from '@/lib/layout';
 import { useOpen } from '@/lib/open';
@@ -74,7 +75,10 @@ export function SmartShelves({ shelves }: { shelves: readonly SmartShelf[] }) {
             style={{ flexBasis: basis, flexGrow: 1 }}
             className="relative min-h-[132px] justify-between gap-4 overflow-hidden rounded-[18px] border border-border bg-card p-4 hover:border-border-strong"
           >
-            <View className="absolute -bottom-4 -right-1.5 flex-row" pointerEvents="none">
+            <View
+              className="absolute -bottom-4 -right-1.5 flex-row"
+              pointerEvents={drawingPointerEvents()}
+            >
               {shelf.covers.map((c, i) => (
                 <View
                   key={`${c.connectionId}:${c.libraryId}:${c.path}`}

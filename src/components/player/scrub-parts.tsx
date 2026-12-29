@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { Platform, View } from 'react-native';
 import Animated, { type SharedValue, useAnimatedStyle } from 'react-native-reanimated';
 
-import { drawingPointerEvents } from '@/components/ui/use-slider-control';
+import { drawingPointerEvents } from '@/components/ui/touch-target';
 import { useLatest } from '@/lib/use-latest';
 
 /**

@@ -1,4 +1,12 @@
-import { createContext, useContext, useState } from 'react';
+import {
+  createContext,
+  type RefObject,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type {
   LayoutChangeEvent,
   NativeScrollEvent,
@@ -37,6 +45,42 @@ export const PageScrollContext = createContext<PageScroll | null>(null);
 /** The page an inline list scrolls with, or null outside one. */
 export function usePageScroll(): PageScroll | null {
   return useContext(PageScrollContext);
+}
+
+/**
+ * How far down the page's content `view` starts, or null until measured; `measure` is its
+ * `onLayout`. Measured again when the page lays out again, since a view that only moved with
+ * what is above it gets no layout event of its own. `on` false measures nothing (a caller that
+ * stays mounted while it has no use for the place); turned on, it measures at once.
+ */
+export function useOffsetInPage(page: PageScroll, view: RefObject<ViewInstance | null>, on = true) {
+  const [top, setTop] = useState<number | null>(null);
+  // Both measured in the same pass, so a scroll moves them alike and the difference holds.
+  const measure = useCallback(() => {
+    if (!on) return;
+    const self = view.current;
+    const origin = page.origin();
+    if (!self || !origin) return;
+    let selfY: number | undefined;
+    let originY: number | undefined;
+    const done = () => {
+      if (selfY !== undefined && originY !== undefined) setTop(selfY - originY);
+    };
+    origin.measureInWindow((_x, y) => {
+      originY = y;
+      done();
+    });
+    self.measureInWindow((_x, y) => {
+      selfY = y;
+      done();
+    });
+  }, [page, view, on]);
+  const layoutOf = () => page.get().layout;
+  const layout = useSyncExternalStore(page.subscribe, layoutOf, layoutOf);
+  // Before the paint (the new architecture reads layout synchronously here): a list that
+  // mounts while the page is scrolled far down never shows the spacer where its rows go.
+  useLayoutEffect(() => measure(), [layout, measure]);
+  return { top, measure };
 }
 
 /** A page scroll source, the props its ScrollView spreads to feed it and its origin's ref. */

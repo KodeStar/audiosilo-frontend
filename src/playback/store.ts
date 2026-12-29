@@ -5189,11 +5189,10 @@ async function createService(): Promise<PlaybackService> {
   });
   // The OS media controls' seeks (web Media Session) go through the store's own seek,
   // so a lock-screen scrub back lowers the resume floor and saves like any other seek.
-  // Its Back and Forward count from the engine's place, which a book whose place is still to be
-  // read has none of (`placeUnread`).
-  svc.onRemoteSeek?.((positionInTrack, relative) => {
-    if (relative && placeUnread(usePlayer.getState())) return;
-    quietly(usePlayer.getState().seekInTrack(positionInTrack));
+  // Its Back and Forward are the app's own skip.
+  svc.onRemoteSeek?.((seconds, relative) => {
+    const player = usePlayer.getState();
+    quietly(relative ? player.skipSeconds(seconds) : player.seekInTrack(seconds));
   });
   svc.onTrackKey?.((direction) => runTrackKey(usePlayer.getState(), direction));
   // Native: the engine already moved for the lock screen, a headset or the car (its

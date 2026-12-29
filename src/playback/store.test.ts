@@ -8,6 +8,7 @@ import type {
   PlaybackSnapshot,
   PlaybackState,
   RemoteMoveHandler,
+  RemoteSeekHandler,
   SwapOutcome,
 } from './types';
 
@@ -19,7 +20,7 @@ import type {
 
 let pushSnapshot: (s: PlaybackSnapshot) => void = () => {};
 /** The seek the store handed the engine for the OS media controls (`onRemoteSeek`). */
-let remoteSeek: ((positionInTrack: number) => void) | null = null;
+let remoteSeek: RemoteSeekHandler | null = null;
 /** The native engine's Phase 6 handlers the store registered. */
 let remoteMove: RemoteMoveHandler | null = null;
 let rateChange: ((rate: number) => void) | null = null;
@@ -43,7 +44,7 @@ const mockSvc = {
   onPauseAsked: jest.fn((handler: (() => void) | null) => {
     pauseAsked = handler;
   }),
-  onRemoteSeek: jest.fn((handler: ((positionInTrack: number) => void) | null) => {
+  onRemoteSeek: jest.fn((handler: RemoteSeekHandler | null) => {
     remoteSeek = handler;
   }),
   onTrackKey: jest.fn((handler: ((direction: 1 | -1) => void) | null) => {
@@ -4866,6 +4867,21 @@ describe('a book whose files have no known length', () => {
     // Whole-book 80 is 20 s into the second file (both start at 0): the skip stays in the first.
     expect(mockSvc.skipToTrack).not.toHaveBeenCalled();
     expect((mockSvc.seekTo as jest.Mock).mock.lastCall).toEqual([80, 0]);
+  });
+
+  // fe#740: the browser's Back and Forward stopped at the file's own ends.
+  it("skips across files from the browser's media controls, as the app does", async () => {
+    const data = { ...chapters, files: chapters.files.map((f) => ({ ...f, duration: 60 })) };
+    await usePlayer.getState().playBook('c1', 2, book, data, 0);
+    pushSnapshot(snap('playing', 50, { trackIndex: 0, duration: 60 }));
+    (mockSvc.skipToTrack as jest.Mock).mockClear();
+    remoteSeek!(30, true);
+    await flushMicrotasks();
+    expect((mockSvc.skipToTrack as jest.Mock).mock.calls).toEqual([[1, 20]]);
+    pushSnapshot(snap('playing', 20, { trackIndex: 1, duration: 60 }));
+    remoteSeek!(-30, true);
+    await flushMicrotasks();
+    expect((mockSvc.skipToTrack as jest.Mock).mock.lastCall).toEqual([0, 50]);
   });
 
   // fe#724: the first press stops at the file's start; the next stayed there.

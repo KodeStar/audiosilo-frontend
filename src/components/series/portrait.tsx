@@ -7,6 +7,7 @@ import { useCid, useOptionalApi } from '@/api/provider';
 import type { PortraitSize, PortraitStyle } from '@/api/types';
 import { CoverImage } from '@/components/ui/cover-image';
 import { Text } from '@/components/ui/text';
+import { drawingPointerEvents } from '@/components/ui/touch-target';
 import { failedImages } from '@/lib/failed-images';
 import { hashString } from '@/lib/monogram';
 import { initials } from '@/lib/names';
@@ -108,7 +109,7 @@ export function Portrait({
       {ring ? (
         <View
           testID="portrait-ring"
-          pointerEvents="none"
+          pointerEvents={drawingPointerEvents()}
           className="absolute rounded-full border-brand"
           style={{
             left: -RING_ROOM,

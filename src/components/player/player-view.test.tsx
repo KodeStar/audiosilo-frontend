@@ -96,7 +96,9 @@ jest.mock('@/components/library/book-cover', () => ({ BookCover: () => null }));
 jest.mock('@/components/library/cover-wash', () => ({ CoverWash: () => null }));
 
 /* eslint-disable import/first */
+import { setFontScale } from '@/testing/font-scale';
 import { playerStoreMock } from '@/testing/player-store-mock';
+import { hasStop, onAndroid } from '@/testing/touch-target';
 
 import { useJumpUndo } from '@/playback/jump-undo';
 
@@ -141,9 +143,12 @@ const METRICS = {
   frame: { x: 0, y: 0, width: 390, height: 844 },
   insets: { top: 0, left: 0, right: 0, bottom: 0 },
 };
+const inSafeArea = (ui: ReactElement) => (
+  <SafeAreaProvider initialMetrics={METRICS}>{ui}</SafeAreaProvider>
+);
 async function mount(ui: ReactElement) {
   await act(async () => {
-    render(<SafeAreaProvider initialMetrics={METRICS}>{ui}</SafeAreaProvider>);
+    render(inSafeArea(ui));
   });
 }
 
@@ -167,6 +172,14 @@ describe('PlayerView', () => {
     expect(screen.getByText('chips')).toBeTruthy();
     expect(screen.queryByText(/^companion /)).toBeNull();
   });
+
+  // fe#739: loose, touching the line focused the whole column of controls.
+  it('makes the title and author a stop of their own on Android', () =>
+    onAndroid(async () => {
+      mockLayout = 'phone';
+      await mount(<PlayerView onClose={jest.fn()} />);
+      expect(hasStop(screen.getByText("Caliban's War · James S. A. Corey"))).toBe(true);
+    }));
 
   it('fits the transport to the laid-out column after browser text or padding changes', async () => {
     mockLayout = 'phone';
@@ -256,6 +269,77 @@ describe('PlayerView', () => {
     expect(useShellMetrics.getState().playerHeader).toBe(118);
     await screen.unmount();
     expect(useShellMetrics.getState().playerHeader).toBeUndefined();
+  });
+
+  // fe#740: scrolled, the page brings the play button up to where the toasts were.
+  it('says when there is more room under its transport row, under large text on a phone', async () => {
+    mockLayout = 'phone';
+    // The page's content starts at 118 in the window and the row 400 below that.
+    const { default: nativeMethods } = jest.requireActual<{
+      default: { measureInWindow: jest.Mock };
+    }>('@react-native/jest-preset/jest/MockNativeMethods');
+    nativeMethods.measureInWindow.mockImplementation(function (
+      this: { props: { testID?: string } },
+      done: (x: number, y: number) => void,
+    ) {
+      done(0, this.props.testID === 'player-transport' ? 518 : 118);
+    });
+    const high = () => !!useShellMetrics.getState().playerTransportHigh;
+    const scrollTo = (y: number) =>
+      fireEvent.scroll(screen.getByTestId('player-page'), {
+        nativeEvent: { contentOffset: { x: 0, y } },
+      });
+    try {
+      await setFontScale(2);
+      await mount(<PlayerView onClose={jest.fn()} />);
+      await fireEvent(screen.getByTestId('player-transport'), 'layout', {
+        nativeEvent: { layout: { width: 320, height: 88, x: 0, y: 0 } },
+      });
+      expect(high()).toBe(false); // The page's own height is not known yet.
+      await fireEvent(screen.getByTestId('player-page'), 'layout', {
+        nativeEvent: { layout: { width: 390, height: 600, x: 0, y: 118 } },
+      });
+      expect(high()).toBe(false);
+      // The two sides are even with the row's 88 in the middle of the 600: 256 over and under it.
+      await scrollTo(400 - 256);
+      expect(high()).toBe(false);
+      await scrollTo(400 - 255);
+      expect(high()).toBe(true);
+      // Off, it measures nothing as the page lays out; on again, it knows its place at once.
+      await setFontScale(1);
+      expect(high()).toBe(false);
+      nativeMethods.measureInWindow.mockClear();
+      await fireEvent(screen.getByTestId('player-page'), 'layout', {
+        nativeEvent: { layout: { width: 390, height: 600, x: 0, y: 118 } },
+      });
+      expect(nativeMethods.measureInWindow).not.toHaveBeenCalled();
+      await setFontScale(2);
+      expect(high()).toBe(true);
+      await screen.unmount();
+      expect(high()).toBe(false);
+    } finally {
+      nativeMethods.measureInWindow.mockReset();
+      await setFontScale(1);
+    }
+  });
+
+  // Mounted again, the row would drop the keyboard focus on one of its buttons.
+  it('keeps its transport row mounted as the text turns large or the page a tablet', async () => {
+    mockLayout = 'phone';
+    try {
+      await mount(<PlayerView onClose={jest.fn()} />);
+      const row = screen.getByTestId('transport');
+      // By `===`: a failed `toBe` would print both trees.
+      const kept = () => screen.getByTestId('transport') === row;
+      await setFontScale(2);
+      expect(kept()).toBe(true);
+      mockLayout = 'tablet';
+      await screen.rerender(inSafeArea(<PlayerView onClose={jest.fn()} />));
+      expect(screen.getByTestId('player-tablet')).toBeTruthy();
+      expect(kept()).toBe(true);
+    } finally {
+      await setFontScale(1);
+    }
   });
 
   it('opens the chapters from the title as a sheet on a phone', async () => {

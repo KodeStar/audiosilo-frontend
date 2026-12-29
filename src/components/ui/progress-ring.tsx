@@ -11,6 +11,8 @@ import Animated, {
 } from 'react-native-reanimated';
 import Svg, { Circle, Path } from 'react-native-svg';
 
+import { drawingPointerEvents } from '@/components/ui/touch-target';
+
 export type RingLook = {
   /** The ring's outer size, points. */
   size: number;
@@ -74,7 +76,7 @@ function RingArcs({
     <View
       style={{ width: size, height: size }}
       className="items-center justify-center"
-      pointerEvents="none"
+      pointerEvents={drawingPointerEvents()}
       importantForAccessibility="no-hide-descendants"
       accessibilityElementsHidden
     >

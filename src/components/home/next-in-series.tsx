@@ -105,15 +105,19 @@ function NextCard({ item, width, server }: { item: NextItem; width: number; serv
   }
   const w = item.work;
   const authors = w.authors.map((a) => a.name).join(', ');
+  const position = railPositionLabel(w.position);
+  // What the ghost cover shows, said here: inside the button it is only drawn (`decorative`).
+  const ghost = { title: w.title, position, note: t('covers.notInLibrary') };
+  const cover = position ? t('covers.ghostLabelNumbered', ghost) : t('covers.ghostLabel', ghost);
   return (
     <View style={{ width }}>
       <AnimatedPressable
         onPress={() => openSeries(item.connectionId, item.libraryId, { work: w.id })}
         accessibilityRole="button"
-        accessibilityLabel={[w.title, t('covers.notInLibrary'), reason].join(', ')}
+        accessibilityLabel={`${cover}, ${reason}`}
         className="gap-2.5 rounded-cover"
       >
-        <GhostCover title={w.title} position={railPositionLabel(w.position)} width={width} />
+        <GhostCover title={w.title} position={position} width={width} decorative />
         <TileCaption title={w.title} caption={authors} />
       </AnimatedPressable>
       {tag}

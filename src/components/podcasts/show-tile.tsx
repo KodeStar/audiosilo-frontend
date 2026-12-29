@@ -7,6 +7,7 @@ import { TileCaption } from '@/components/library/cover-tile';
 import { AnimatedPressable } from '@/components/ui/animated-pressable';
 import { Badge } from '@/components/ui/badge';
 import { Text } from '@/components/ui/text';
+import { drawingPointerEvents } from '@/components/ui/touch-target';
 import { formatRelative } from '@/lib/format';
 
 import { isRecent } from './podcast-model';
@@ -56,7 +57,7 @@ export function ShowTile({
           author={show.author}
         />
         {show.private ? (
-          <View pointerEvents="none" className="absolute left-2 top-2">
+          <View pointerEvents={drawingPointerEvents()} className="absolute left-2 top-2">
             <Badge variant="ink">
               <Text>{t('podcasts.shows.privateBadge')}</Text>
             </Badge>

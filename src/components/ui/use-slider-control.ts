@@ -23,17 +23,6 @@ const KEY_POINTER = PointerType.KEY;
  * around it (the full player's column), not to a seek. */
 const DRAG_SLOP = 10;
 
-/**
- * `pointerEvents` for what is drawn inside a slider (its bars, thumb, playhead, pins): nothing
- * there takes a touch of its own. Not `none` on Android (fe#724): exploring by touch, TalkBack
- * focuses what reports the hover, and a `none` view under the finger reports nothing while the
- * slider around it leaves the report to its child, so touching the drawing focused nothing. The
- * slider's gestures get the touch either way.
- */
-export function drawingPointerEvents(): 'none' | 'auto' {
-  return Platform.OS === 'android' ? 'auto' : 'none';
-}
-
 function clampFrac(v: number): number {
   'worklet';
   return Math.max(0, Math.min(1, v));

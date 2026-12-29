@@ -195,9 +195,12 @@ describe('UpcomingRail', () => {
   it('names only the source server as missing, including the cover name', async () => {
     mockUpcoming.items = [preorder];
     await mount();
-    expect(screen.getAllByText('Not on a')).toHaveLength(2);
+    // On the tile and, for the eye only, on the ghost.
+    const eye = { includeHiddenElements: true };
+    expect(screen.getAllByText('Not on a', eye)).toHaveLength(2);
     expect(screen.getByTestId('upcoming-tile').props.accessibilityLabel).toContain('Not on a');
-    expect(screen.getByRole('image').props.accessibilityLabel).toContain('Not on a');
+    // The ghost is no stop of its own inside the tile (fe#739).
+    expect(screen.queryByRole('image')).toBeNull();
     expect(screen.queryByText('Not in your library')).toBeNull();
   });
 
@@ -426,7 +429,7 @@ describe('the cover swap (Track U3)', () => {
       web_url: 'https://meta/c1',
     },
   });
-  // Hidden from assistive tech (the ghost under it carries the name): look past that.
+  // Hidden from assistive tech (the tile carries the name): look past that.
   const image = () => screen.queryByTestId('upcoming-cover-image', { includeHiddenElements: true });
 
   it("draws the work's cover from its own server over the ghost when the server serves it", async () => {

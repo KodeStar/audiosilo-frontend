@@ -3,6 +3,7 @@ import { AccessibilityInfo, Platform } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { playerStoreMock } from '@/testing/player-store-mock';
+import { hasStop, onAndroid } from '@/testing/touch-target';
 
 jest.mock('@/playback/store', () =>
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -92,6 +93,17 @@ describe('GraceCard', () => {
       screen.getByText('Still awake? Shake your phone or tap to keep listening.'),
     ).toBeTruthy();
   });
+
+  // fe#739: loose in the full player's column, its words focused the whole column there.
+  it('is one stop for its words on Android', () =>
+    onAndroid(async () => {
+      await mount();
+      await act(async () => {
+        useSleepTimer.getState().startDuration(1);
+      });
+      await advance(36_000);
+      expect(hasStop(screen.getByText('Fading out in 24 s'))).toBe(true);
+    }));
 
   it('says a chapter timer stops rather than fades', async () => {
     await mount();
