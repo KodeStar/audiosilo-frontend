@@ -252,8 +252,8 @@ let seekPlayOn: {
   timer: ReturnType<typeof setTimeout>;
   holding: boolean;
 } | null = null;
-/** Counts the pauses that end a play-on (`stopPlayOnThroughStall`), also one still on its way
- * (`playOnDue`). */
+/** Counts the pauses (`stopPlayOnThroughStall`) and stops that end a play-on, also one still on
+ * its way (`playOnDue`). */
 let playOnStops = 0;
 /** The play attempt (`playAttempts`) the last of those pauses came in: no play asked since while
  * it is still the latest (`retry`). */
@@ -4371,8 +4371,9 @@ export function stopPlayOnThroughStall(): void {
 }
 
 /** Taken as a play-on begins (a chapter or bookmark row's Play, or past a partial download's end,
- * `playOnPastPart`): whether it still plays on, which no pause since ended. A Cast receiver answers
- * the move only once it took the file, and the pause pressed meanwhile is the later ask. */
+ * `playOnPastPart`): whether it still plays on, which no pause or stop since ended. A Cast
+ * receiver answers the move only once it took the file, and the pause pressed meanwhile is the
+ * later ask. */
 export function playOnDue(): () => boolean {
   const stops = playOnStops;
   return () => stops === playOnStops;
@@ -6257,6 +6258,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     // with the book shown). One still looking its book up, or that came to nothing, left the
     // stopped book loaded: it is unloaded.
     const started = () => playGeneration !== generation && get().nowPlaying !== stopped;
+    // A play-on still waiting (`playOnDue`) would start the book again while its place saves.
+    playOnStops++;
     clearPlaybackIntent();
     cancelOtherBookDeadline();
     stopSaveLoop();

@@ -1533,6 +1533,23 @@ describe('adoptLoaded', () => {
           expect(told).toHaveBeenCalledTimes(1);
         });
 
+        // Its last save is still on its way as the network comes back: the stop stands.
+        it('a stop during the wait wins, however slow its save', async () => {
+          tellOutsidePress('playAtEnd');
+          await flushMicrotasks();
+          let saved!: () => void;
+          mockSaveProgress.mockReturnValueOnce(new Promise<void>((resolve) => (saved = resolve)));
+          const stopped = usePlayer.getState().stop();
+          await flushMicrotasks();
+          turnNetwork(true);
+          await flushMicrotasks(60);
+          saved();
+          await stopped;
+          expect(mockSvc.load).not.toHaveBeenCalled();
+          expect(usePlayer.getState().nowPlaying).toBeNull();
+          expect(told).toHaveBeenCalledTimes(1);
+        });
+
         it.each([
           ['streams on once an answer makes it known', true],
           ['says so while it stays unknown', false],

@@ -3228,8 +3228,8 @@ media GETs only.
   made at a later report. The credits' countdown, and Up next's lookup before a next book that starts
   with no credits shown (`playNextInPlace`), end for any press since they began, a pause too, and
   for another book loaded since (one Android's service started tells of no press): `mayPlayOn` in
-  `end-of-book.ts`. The play-on past a partial download (`playOnNow`) ends only for a start
-  of another book: a play of its own book asks for the same, and it starts again. **A pause
+  `end-of-book.ts`. The play-on past a partial download (`playOnNow`) ends only for a stop
+  (`playOnDue`) or a start of another book: a play of its own book asks for the same, and it starts again. **A pause
   since** (`pausedAfter`) wins too: the book loads paused, as one pressed off while it loads
   (`pressDuringStart`), and an episode still to fetch is not fetched. Counted: the store's
   `toggle` and `retry`, a play of the loaded book while it plays already (a chapter row, the
