@@ -22,7 +22,7 @@ import { resolveUpNext } from '@/playback/up-next-resolver';
 import { upNextSources } from '@/playback/up-next-sources';
 import { useSettings } from '@/stores/settings';
 
-import { advanceTo, useAutoPlayHold } from './end-of-book';
+import { advanceTo, mayPlayOn, useAutoPlayHold } from './end-of-book';
 import { dropFromQueue } from './queue-drop';
 import { startsSettled, startUnderWay } from './start-book';
 
@@ -232,11 +232,12 @@ function unlessStarted(then: () => void): void {
 async function playNextInPlace(info: FinishedBook, queueOnly = false): Promise<boolean> {
   const client = resolveClient(info.connectionId);
   if (!client) return false;
+  const began = noPress();
   const { next } = await resolveUpNext(upNextSources(client, info.connectionId), info, {
     queueOnly,
   });
-  // A start the listener asked for meanwhile is what plays next.
-  return !!next && !startUnderWay() && (await advanceTo(next, noPress()));
+  // What the listener pressed meanwhile stands.
+  return !!next && mayPlayOn(info, began) && (await advanceTo(next, began));
 }
 
 /** Navigate to the end-credits screen: replace the full player (the credits page takes

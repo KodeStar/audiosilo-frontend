@@ -3225,9 +3225,10 @@ media GETs only.
   event either, so the native side ticks for the earliest limit, below). A book read later still starts, unless
   something else was started or played since.
   An address move ended by a press is
-  made at a later report. The credits' countdown ends for any press since it began, a pause too,
-  and for another book loaded since (one Android's service started tells of no press): `playOn` in
-  `end-credits.tsx`. The play-on past a partial download (`playOnNow`) ends only for a start
+  made at a later report. The credits' countdown, and Up next's lookup before a next book that starts
+  with no credits shown (`playNextInPlace`), end for any press since they began, a pause too, and
+  for another book loaded since (one Android's service started tells of no press): `mayPlayOn` in
+  `end-of-book.ts`. The play-on past a partial download (`playOnNow`) ends only for a start
   of another book: a play of its own book asks for the same, and it starts again. **A pause
   since** (`pausedAfter`) wins too: the book loads paused, as one pressed off while it loads
   (`pressDuringStart`), and an episode still to fetch is not fetched. Counted: the store's

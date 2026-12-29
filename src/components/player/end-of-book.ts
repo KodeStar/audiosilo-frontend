@@ -2,11 +2,14 @@ import { create } from 'zustand';
 
 import { contentKeyOf } from '@/lib/content-key';
 import { useEpisodeFetch } from '@/playback/episode-fetch';
-import type { StartPress } from '@/playback/latest-press';
+import { overtaken, pausedAfter, type StartPress } from '@/playback/latest-press';
+import { usePlayer } from '@/playback/store';
 import type { UpNextBook } from '@/playback/up-next-resolver';
 
+import type { PlayTarget } from './play-route';
+import { selectIsLoaded } from './playing-target';
 import { dropFromQueue } from './queue-drop';
-import { startBookInPlace } from './start-book';
+import { startBookInPlace, startUnderWay } from './start-book';
 
 /**
  * The book that ended while the listener's sleep timer was running for it, by its
@@ -19,6 +22,19 @@ import { startBookInPlace } from './start-book';
  * a book (null when neither applies), so a later end is never held by an old one.
  */
 export const useAutoPlayHold = create<{ key: string | null }>(() => ({ key: null }));
+
+/**
+ * Whether the next book may still start by itself after `finished`, once the credits' countdown or
+ * Up next's lookup, which `began` then (`noPress`), is over. That is no press: whatever the
+ * listener pressed since stands (a book from the car or a headset, playing or paused again by
+ * now), and so does another book the player took over with no press told (one Android's service
+ * started by itself).
+ */
+export function mayPlayOn(finished: PlayTarget, began: StartPress): boolean {
+  const player = usePlayer.getState();
+  const another = !!player.nowPlaying && !selectIsLoaded(finished)(player);
+  return !startUnderWay() && !overtaken(began) && !pausedAfter(began) && !another;
+}
 
 /**
  * Play `next` after a book ended, the one way the end of a book moves on (the credits'

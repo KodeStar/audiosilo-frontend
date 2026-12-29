@@ -34,13 +34,7 @@ import { useLargeText } from '@/lib/text-scale';
 import { cn } from '@/lib/utils';
 import { navigateWhenActive } from '@/lib/when-active';
 import { queueEndsBook } from '@/playback/book-queue';
-import {
-  noPress,
-  overtaken,
-  pausedAfter,
-  startPressed,
-  type StartPress,
-} from '@/playback/latest-press';
+import { noPress, overtaken, startPressed, type StartPress } from '@/playback/latest-press';
 import { wallClockSeconds } from '@/playback/rate';
 import { selectBookPosition, usePlayer } from '@/playback/store';
 import { resolveUpNext, type UpNextAnswer, type UpNextBook } from '@/playback/up-next-resolver';
@@ -66,11 +60,10 @@ import { RatingStars } from './rating-stars';
 import { useBookRating } from './use-book-rating';
 import type { PlayTarget } from './use-play-book';
 import { useBookSpeed } from './use-time-left';
-import { advanceTo, useAutoPlayHold } from './end-of-book';
+import { advanceTo, mayPlayOn, useAutoPlayHold } from './end-of-book';
 import { playFailedToast } from './play-failed';
 import { dropFromQueue } from './queue-drop';
 import { selectIsLoaded } from './playing-target';
-import { startUnderWay } from './start-book';
 
 /** Spines on the year shelf at most (the oldest go first when the row is narrower). */
 const SHELF_MAX = { phone: 9, wide: 14 };
@@ -246,15 +239,10 @@ function EndCreditsBody({
     [next, cid, libraryId, path, target, ended, t],
   );
   const playNow = useCallback(() => start(startPressed), [start]);
-  // The countdown is no press: whatever the listener pressed since it `began` stands (a book from
-  // the car or a headset, playing or paused again by now), and so does another book the player
-  // took over with no press told (one Android's service started by itself).
   const playOn = useCallback(
     (began: StartPress) => {
-      const player = usePlayer.getState();
-      const another = !!player.nowPlaying && !selectIsLoaded(target)(player);
-      if (startUnderWay() || overtaken(began) || pausedAfter(began) || another) setCancelled(true);
-      else start(noPress);
+      if (mayPlayOn(target, began)) start(noPress);
+      else setCancelled(true);
     },
     [start, target],
   );
