@@ -255,6 +255,19 @@ class LivePlaceTest {
     assertEquals(0, f.clears)
   }
 
+  // The listener had streamed on into file 2 before the app was killed: a resumption of the
+  // download without it ended at file 1's end. Once the download has file 2, the place there stands.
+  @Test fun theEndOfAPartialDownloadNeverTakesTheBookBackFromALaterFile() {
+    val end = live("A", file = 1, at = 100.0, savedAt = 9_000L).copy(atEnd = true)
+    val whole = item("A", savedAt = 1_000L).play!!.copy(startIndex = 1, positionInTrack = 50.0)
+    assertEquals(whole, whole.at(end))
+    // Any other live place is where the engine really was: the newer one wins.
+    assertEquals(0, whole.at(end.copy(atEnd = false)).startIndex)
+    // JS's place is not past that end (it never read the listen that ran to it).
+    val behind = item("A", savedAt = 1_000L).play!!
+    assertEquals(100.0, behind.at(end).positionInTrack, 0.0)
+  }
+
   // A whole download played out is its book's end, as before.
   @Test fun theEndOfAWholeDownloadDropsThePlace() {
     val f = Fake()

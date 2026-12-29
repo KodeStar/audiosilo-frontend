@@ -429,11 +429,12 @@ class AudiosiloPlayerService : MediaLibraryService() {
    * the book, or when the items name no book (a load from an older JS). */
   private fun livePlaceNow(): LivePlace? {
     val p = player ?: return null
-    if (p.playbackState == Player.STATE_ENDED && !queueEndsEarly()) return null
+    val ended = p.playbackState == Player.STATE_ENDED
+    if (ended && !queueEndsEarly()) return null
     val item = p.currentMediaItem ?: return null
     val book = MediaItems.bookOf(item) ?: return null
     val (fileIndex, position) = currentFilePosition() ?: return null
-    return LivePlace(book, MediaItems.relPathOf(item), fileIndex, position)
+    return LivePlace(book, MediaItems.relPathOf(item), fileIndex, position, atEnd = ended)
   }
 
   /**
