@@ -1,6 +1,8 @@
 // What the engine sends when AVQueuePlayer runs out of items (fe#510), where a remote skip lands,
 // and what a seek still landing allows (fe#724). Pure, so the host self-check covers it
 // (SelfCheck/run.sh).
+import AVFoundation
+
 enum TransportReports {
   /// Where a remote seek inside a file lands: no further than the file's end (`length`, when
   /// known), whichever file it is (fe#510, fe#543), and never before its start.
@@ -60,6 +62,27 @@ enum TransportReports {
     }
     if i == last, i != index, at >= length(i) { at = 0 }
     return ClipTarget(fileIndex: i, position: max(0, at))
+  }
+
+  /// The `onState` state for the player's own `status`, or nil for none: once the queue ran out
+  /// (`ranOut`) `ended` is the engine's last word (`queueEnded`), as JS holds the end of a partial
+  /// download by it (fe#752). The player goes on wanting to play there, "waiting" with no item, and
+  /// says so again at every speed or play.
+  ///  - Waiting with an item (a buffer, an underrun) is `loading`: the JS stall watchdog makes an
+  ///    `error` of one that lasts.
+  ///  - So is a `failed` item, which parks the player at `.paused`, and a rebuild whose play waits
+  ///    for its start seek (`startWaits`, fe#511): a press does not pause what still wants to play.
+  ///  - So is a queue that ran out because its last item failed, while it still wants to play:
+  ///    that is no end.
+  static func playerState(_ status: AVPlayer.TimeControlStatus, ranOut: Bool, failed: Bool,
+                          startWaits: Bool) -> String? {
+    if ranOut, !failed || status == .paused { return nil }
+    switch status {
+    case .playing: return "playing"
+    case .waitingToPlayAtSpecifiedRate: return "loading"
+    case .paused: return failed || startWaits ? "loading" : "paused"
+    @unknown default: return "paused"
+    }
   }
 
   /// The body of an `onState` report. The first `playing` after the engine resumed by itself

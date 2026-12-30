@@ -469,6 +469,26 @@ do {
   check(skip(1, 50, 30, [600, 60]) == at(1, 80), "off the last file's end, as ever: the player ends")
 }
 
+// MARK: - TransportReports.playerState (fe#752)
+
+do {
+  func state(_ status: AVPlayer.TimeControlStatus, ranOut: Bool = false, failed: Bool = false,
+             startWaits: Bool = false) -> String? {
+    TransportReports.playerState(status, ranOut: ranOut, failed: failed, startWaits: startWaits)
+  }
+  let waiting = AVPlayer.TimeControlStatus.waitingToPlayAtSpecifiedRate
+  check([waiting, .playing, .paused].allSatisfy { state($0, ranOut: true) == nil }
+        && state(waiting, ranOut: true, startWaits: true) == nil,
+        "a queue that played out reports nothing after ended, whatever its player still wants")
+  check(state(.playing) == "playing" && state(waiting) == "loading" && state(.paused) == "paused",
+        "with an item the player's own state is told, a stall as loading")
+  check(state(.paused, failed: true) == "loading" && state(.paused, startWaits: true) == "loading",
+        "a failed item, or a play waiting for its start seek, is loading, not paused")
+  check(state(waiting, ranOut: true, failed: true) == "loading"
+        && state(.paused, ranOut: true, failed: true) == nil,
+        "a queue whose last file failed is a dead stream, not an end, while it wants to play")
+}
+
 // MARK: - TransportReports.state (fe#723)
 
 do {

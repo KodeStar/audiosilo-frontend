@@ -3,7 +3,7 @@
 # chapter-clip maths; Voice Boost's DSP on synthetic signals and on `say` speech; the car covers'
 # re-rooting into the current app container; which of a track's headers go where, fe#295; what
 # an emptied queue reports, fe#510; what a seek still landing allows, fe#724; a play it
-# resumed by itself, fe#723; what a next /
+# resumed by itself, fe#723; what the player's own state is told as, fe#752; what a next /
 # previous track press does, fe#247).
 # Needs only the Xcode toolchain (no simulator). Usage: modules/audiosilo-player/ios/SelfCheck/run.sh
 set -eu

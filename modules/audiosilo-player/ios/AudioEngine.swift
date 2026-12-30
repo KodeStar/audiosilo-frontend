@@ -112,8 +112,14 @@ final class AudioEngine: NSObject {
   /// wait for its landing. The app's own seek holds back nothing.
   private var remoteSeekTarget: ClipTarget? { seekOut.flatMap { $0.remote ? $0.target : nil } }
   private var queueEndReported = false
-  /// The loaded queue has played out: the player holds nothing of it any more.
+  /// The player holds nothing of the loaded queue any more.
   private var queueRanOut: Bool { player.currentItem == nil && !tracks.isEmpty }
+  /// Did the current item fail, or, once the queue ran out, its last one (AVQueuePlayer drops an
+  /// item that fails)?
+  private var itemFailed: Bool { (player.currentItem ?? queued.last?.item)?.status == .failed }
+  /// The queue ran out at its end. The player goes on wanting to play there, waiting for an item
+  /// that never comes: told to nobody (`TransportReports.playerState`, `isPlaying`).
+  private var playedOut: Bool { queueRanOut && !itemFailed }
   /// JS plays on from the end of the loaded queue itself (a partial download, whose rest its server
   /// holds): a press there is told (`onPlayAtEnd`), as the player has nothing left to play.
   var holdsPlayAtEnd = false
@@ -552,11 +558,19 @@ final class AudioEngine: NSObject {
   /// Jump to a file at a position. `remote`: see `rebuildQueue`.
   func skip(to index: Int, position: Double, remote: Bool = false) {
     guard index >= 0, index < tracks.count else { return }
-    let wasPlaying = isPlaying
+    // The player's own wish: a move back from the queue's end plays on, as on Android.
+    let wasPlaying = wantsToPlay
+    let hadEnded = queueEndReported
     rebuildQueue(from: index, position: position, remote: remote)
     // Route through play() so a non-zero target waits for the deferred seek before
     // starting, instead of beginning at 0 on the freshly-rebuilt (not-ready) item.
-    if wasPlaying { play() }
+    if wasPlaying {
+      play()
+    } else if hadEnded {
+      // JS holds the queue for ended until it is told another state, and a player that was
+      // paused there may have none to tell.
+      send("onState", ["state": "paused"])
+    }
   }
 
   /// The next file, as a remote move (the lock screen's next without chapters).
@@ -637,7 +651,10 @@ final class AudioEngine: NSObject {
   }
 
   /// Whether the engine is playing or about to (a start waiting for its deferred seek).
-  var isPlaying: Bool { player.timeControlStatus != .paused || wantsPlay }
+  var isPlaying: Bool { wantsToPlay && !playedOut }
+
+  /// Whether the player is to play, at the end of its queue too: nothing there turns it off.
+  private var wantsToPlay: Bool { player.timeControlStatus != .paused || wantsPlay }
 
   /// `onProgress` with the file it is in (`trackIndex`), as Android's tells it: JS reads the
   /// place and the length as that file's whatever order the events reach it in.
@@ -727,31 +744,14 @@ final class AudioEngine: NSObject {
     statusObs = player.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
       DispatchQueue.main.async {
         guard let self = self, !self.rebuilding else { return }
-        let state: String
-        switch p.timeControlStatus {
-        case .playing:
-          state = "playing"
-        case .waitingToPlayAtSpecifiedRate:
-          // Wants to play but can't (buffering / underrun). With
-          // automaticallyWaitsToMinimizeStalling on (the default), this is where a
-          // stalled stream lands - report 'loading'; the shared JS stall watchdog
-          // promotes a stall that doesn't recover within its grace to 'error'.
-          state = "loading"
-        case .paused:
-          if self.queueRanOut {
-            self.syncPlaybackState()
-            self.reportQueueEnd()
-            return
-          }
-          // A failed item also parks the player at .paused, and so does a rebuild whose play
-          // waits for its start seek (fe#511): both stay 'loading', so the JS watchdog sees a
-          // stalled stream and a press does not pause what still wants to play.
-          let failed = p.currentItem?.status == .failed
-          state = failed || (self.wantsPlay && self.pendingSeek > 0) ? "loading" : "paused"
-        @unknown default:
-          state = "paused"
-        }
         self.syncPlaybackState()
+        guard let state = TransportReports.playerState(
+          p.timeControlStatus, ranOut: self.queueRanOut, failed: self.itemFailed,
+          startWaits: self.wantsPlay && self.pendingSeek > 0)
+        else {
+          self.reportQueueEnd()
+          return
+        }
         self.send("onState", TransportReports.state(state, resuming: &self.resumingByItself))
       }
     }
@@ -977,8 +977,8 @@ final class AudioEngine: NSObject {
 
   // MARK: Now Playing
 
-  /// Now Playing's rate: the listener's speed while playing, 0 while paused.
-  private var nowPlayingRate: Float { player.rate != 0 ? rate : 0 }
+  /// Now Playing's rate: the listener's speed while playing, 0 while paused or at the queue's end.
+  private var nowPlayingRate: Float { player.rate != 0 && !playedOut ? rate : 0 }
 
   private func updateNowPlayingInfo() {
     guard currentIndex < tracks.count else { return }
