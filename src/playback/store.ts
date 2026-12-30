@@ -3246,6 +3246,9 @@ function showPlace(np: NowPlaying, trackIndex: number, position: number, faulted
   // Faulted before the snapshot is told: its subscribers read the place as the fault's
   // (`showsFaultPlace`).
   markFaulted(np, faulted);
+  // Off a partial download's end: a Play reloads the book here. One outside the app still comes to
+  // the store (`holdPlayAtEnd`), as the engine stays at that end until it does.
+  atPartialEnd = false;
   placeShown(np, trackIndex, position);
 }
 
@@ -3504,8 +3507,9 @@ async function listenerMove(
   // A book kept at its end on the stream when its download went (`switchCurrentBookSource`):
   // the engine still holds the download's items, in their order, and the fault that has the
   // next press reload the stream is held by no error (`reportsUnheard`), so an ask would end
-  // it. The engine is not asked: the move shows its place, the fault kept.
-  if (loadedFaulted() && usePlayer.getState().snapshot.state === 'ended') {
+  // it. The engine is not asked: the move shows its place, the fault kept. So at the end of a
+  // partial download that went.
+  if (loadedFaulted() && (usePlayer.getState().snapshot.state === 'ended' || atPartialEnd)) {
     dropSeeks();
     if (usePlayer.getState().nowPlaying === np) showPlace(np, trackIndex, position, false);
     return;
@@ -6843,13 +6847,14 @@ async function switchCurrentBookSource(own?: ProgressSave | null): Promise<void>
   }
 
   // A book at its end plays nothing: the stream is committed for the next press, which
-  // reloads it (`faultedBook`), and no load runs the end of the book again. Nor one adopted at
-  // its partial download's end: a load would play that end and save it (`playOnNow` goes on).
+  // reloads it (`faultedBook`), and no load runs the end of the book again. Nor one at its
+  // partial download's end: the ended engine still wants to play, so a load would go on by itself,
+  // or start the last file over (`playOnNow` goes on, for a press).
   const played = usePlayer.getState().snapshot.state === 'ended';
   // A play going on from that end still asks its server: the commit takes the book from under it
   // (`playOnNow`), so it is asked again on what the book has now.
   const goesOn = playingOn !== null && playingOn.np === nowPlaying && playingOn.due();
-  if (toStream && (played || (atQuietEnd() && standsAtPartialEnd()))) {
+  if (toStream && (played || standsAtPartialEnd())) {
     const moved = commitSourceSwap(nowPlaying, swap);
     if (!moved) return;
     markFaulted(moved, false);
@@ -6879,6 +6884,8 @@ async function switchCurrentBookSource(own?: ProgressSave | null): Promise<void>
     });
     return reloadAdopted(svc, landed, place, usePlayer.getState().rate, playing);
   }
+  // The copy made again holds what that play asks its server for: played from there.
+  if (goesOn && !toStream) return state.retry(Date.now());
 
   // The engine reports the download's track index before its swap or load returns: a load
   // from its call, a gapless swap from its switch (the stream reports its own until then).
@@ -6934,6 +6941,9 @@ async function switchCurrentBookSource(own?: ProgressSave | null): Promise<void>
       // A play goes on through the load as a start's does: iOS's `load` pauses the player,
       // and that pause must read as the load's, not the listener's (`reloadAdopted`).
       if (wantsPlayback) beginPlaybackAttempt(playAskedAt, playIntent);
+      // The ended engine still wants to play, and Android's load keeps that. Not waited for: the
+      // calls reach the engine in order, and no other start gets in between.
+      else if (standsAtPartialEnd()) quietly(svc.pause());
       const load = () => {
         const loading = svc.load(
           queue.tracks,

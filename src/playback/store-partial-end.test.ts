@@ -256,4 +256,55 @@ describe('at the end of a partial download', () => {
     await settle();
     expect(engine.heard).toEqual([['B/3.mp3', 64]]);
   });
+
+  it('stays silent there when the download is removed, and Play streams on', async () => {
+    await playToEnd();
+    await setDownload(null);
+    // Nothing is loaded there: an ended engine would play the load by itself.
+    expect(engine.loaded).toEqual([]);
+    expect(engine.heard).toEqual([]);
+    expect(shown()).toEqual(['paused', 1, 60]);
+    await usePlayer.getState().toggle();
+    await settle();
+    expect(engine.heard).toEqual([['B/3.mp3', 0]]);
+  });
+
+  it.each<[string, () => unknown]>([
+    ['in the app', () => usePlayer.getState().toggle()],
+    ['on a headset', () => engine.headsetPlayAtEnd()],
+  ])('streams from a place moved back to once it is removed, Play %s', async (_from, press) => {
+    await playToEnd();
+    await setDownload(null);
+    await usePlayer.getState().seekBook(140);
+    await settle();
+    expect(shown()).toEqual(['paused', 1, 40]);
+    await press();
+    await settle();
+    expect(engine.heard).toEqual([['B/2.mp3', 40]]);
+    expect(usePlayer.getState().nowPlaying?.queue.tracks[1].url).toBe('stream:B/2.mp3');
+  });
+
+  it('stays silent there when the download is made again whole, and Play goes on', async () => {
+    await playToEnd();
+    await setDownload(null);
+    await setDownload(download(3));
+    expect(engine.heard).toEqual([]);
+    expect(shown()).toEqual(['paused', 1, 60]);
+    await usePlayer.getState().toggle();
+    await settle();
+    expect(engine.heard).toEqual([['B/3.mp3', 0]]);
+    expect(usePlayer.getState().nowPlaying?.queue.tracks[2].url).toBe('file:///d/B/3.mp3');
+  });
+
+  it('plays on for a press still asking the server as the download is made again whole', async () => {
+    await adoptAtEnd();
+    mockChapters.mockImplementation(() => new Promise(() => {}));
+    engine.headsetPlayAtEnd();
+    await settle();
+    expect(shown()[0]).toBe('loading');
+    await setDownload(null);
+    await setDownload(download(3));
+    expect(engine.heard).toEqual([['B/3.mp3', 0]]);
+    expect(shown()).toEqual(['playing', 2, 0]);
+  });
 });
