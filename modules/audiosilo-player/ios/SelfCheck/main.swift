@@ -469,6 +469,40 @@ do {
   check(skip(1, 50, 30, [600, 60]) == at(1, 80), "off the last file's end, as ever: the player ends")
 }
 
+// MARK: - TransportReports.playerState (fe#752)
+
+do {
+  func state(_ status: AVPlayer.TimeControlStatus, playedOut: Bool = false, failed: Bool = false,
+             startWaits: Bool = false) -> String? {
+    TransportReports.playerState(status, playedOut: playedOut, failed: failed, startWaits: startWaits)
+  }
+  let waiting = AVPlayer.TimeControlStatus.waitingToPlayAtSpecifiedRate
+  check([waiting, .playing, .paused].allSatisfy { state($0, playedOut: true) == nil }
+        && state(waiting, playedOut: true, startWaits: true) == nil,
+        "a queue that played out reports nothing after ended, whatever its player still wants")
+  check(state(.playing) == "playing" && state(waiting) == "loading" && state(.paused) == "paused",
+        "with an item the player's own state is told, a stall as loading")
+  check(state(.paused, failed: true) == "loading" && state(.paused, startWaits: true) == "loading",
+        "a failed item, or a play waiting for its start seek, is loading, not paused")
+  let deadLast = TransportReports.playedOut(ranOut: true, failed: true)
+  check(TransportReports.playedOut(ranOut: true, failed: false)
+        && !TransportReports.playedOut(ranOut: false, failed: false)
+        && !deadLast && state(waiting, playedOut: deadLast, failed: true) == "loading"
+        && state(.paused, playedOut: deadLast, failed: true) == "loading",
+        "a queue whose last file failed is a dead stream, not the book's end")
+}
+
+// MARK: - TransportReports.place (fe#752)
+
+do {
+  check(TransportReports.place(59.97, length: 60, playedOut: true) == 60
+        && TransportReports.place(59.97, length: 0, playedOut: true) == 59.97,
+        "a queue that played out is at its last file's end, or where that file stopped")
+  check(TransportReports.place(12, length: 60, playedOut: false) == 12
+        && TransportReports.place(.nan, length: 60, playedOut: false) == 0,
+        "before that the item's own time is the place, 0 until it has one")
+}
+
 // MARK: - TransportReports.state (fe#723)
 
 do {

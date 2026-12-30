@@ -73,7 +73,7 @@ public class AudiosiloPlayerModule: Module {
     // listens (below); every other event JS doesn't listen to is simply dropped.
     Events(
       "onState", "onProgress", "onTrackChange",
-      "onRemoteMove", "onRateChange", "onPlayAtEnd", "onRemoteBookmark",
+      "onRemoteMove", "onRateChange", "onRemotePause", "onPlayAtEnd", "onRemoteBookmark",
       "onCarConnection", "onCarPlayRequest"
     )
 

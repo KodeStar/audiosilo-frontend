@@ -1587,8 +1587,9 @@ describe('adoptLoaded', () => {
         });
       });
 
-      // fe#723: the lock screen's pause, which Android names apart from the app's own.
-      it("a pause outside the app on Android while it asks ends it, and holds over the server's answer", async () => {
+      // fe#723: the lock screen's pause, which Android names apart from the app's own; on iOS a call
+      // that begins or headphones that go (fe#752).
+      it("a pause outside the app while it asks ends it, and holds over the server's answer", async () => {
         const stopTelling = onPartialDownloadEnd(jest.fn());
         await atPartialEnd();
         let answer!: (c: ChaptersResponse) => void;

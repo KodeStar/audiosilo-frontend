@@ -165,7 +165,9 @@ export type AudiosiloPlayerModuleEvents = {
   onRateChange: (event: RateChangeEvent) => void;
   /** Android: a controller other than the app paused (the lock screen, a headset, the car), which
    * `onState` tells of just as it does of the app's own pause. Of no book: it is the listener's
-   * press, also while another book loads. Never sent by iOS or an older binary. */
+   * press, also while another book loads. iOS sends it only at the end of a queue JS plays on from
+   * (`holdPlayAtEnd`), as a call begins or the headphones go: no state tells of a pause there.
+   * Never sent by an older binary. */
   onRemotePause: () => void;
   /** A play pressed outside the app at the end of a queue JS plays on from itself
    * (`holdPlayAtEnd`): the engine started nothing. On iOS any play or pause press there, as its

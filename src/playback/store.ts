@@ -5433,7 +5433,7 @@ async function createService(): Promise<PlaybackService> {
   // download (one adopted there still waiting for its network included), or a start whose book is on
   // its way into the engine. Or it just asked for one, not heard yet (`startingPlayback`): the pause
   // may have reached the engine ahead of that play. Taken as the app's own press, or that play
-  // would sound over it.
+  // would sound over it. iOS: a call began or the headphones went while it plays on past that end.
   const pressedPause = () => {
     if (svc.isCasting?.()) return;
     if (!playingOn && !adoptedPlayWaits && !pressableStart() && !startingPlayback) return;

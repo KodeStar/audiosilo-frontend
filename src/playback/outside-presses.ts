@@ -7,7 +7,8 @@
  */
 export type OutsidePresses = {
   /** Android: a controller other than the app paused. `onPauseAsked` tells of the app's own
-   * pauses too, a moment late. */
+   * pauses too, a moment late. iOS: a call began or the headphones went at the end of a partial
+   * download (`holdPlayAtEnd`), where the engine reports no state. */
   pause: () => void;
   /** Play at the end of a partial download (`holdPlayAtEnd`), where the engine starts nothing. */
   playAtEnd: () => void;
