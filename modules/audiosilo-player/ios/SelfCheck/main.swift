@@ -472,9 +472,10 @@ do {
 // MARK: - TransportReports.playerState (fe#752)
 
 do {
-  func state(_ status: AVPlayer.TimeControlStatus, playedOut: Bool = false, failed: Bool = false,
-             startWaits: Bool = false) -> String? {
-    TransportReports.playerState(status, playedOut: playedOut, failed: failed, startWaits: startWaits)
+  func state(_ status: AVPlayer.TimeControlStatus, asked: Bool? = nil, playedOut: Bool = false,
+             failed: Bool = false, startWaits: Bool = false) -> String? {
+    TransportReports.playerState(status, asked: asked ?? (status != .paused), playedOut: playedOut,
+                                 failed: failed, startWaits: startWaits)
   }
   let waiting = AVPlayer.TimeControlStatus.waitingToPlayAtSpecifiedRate
   check([waiting, .playing, .paused].allSatisfy { state($0, playedOut: true) == nil }
@@ -482,14 +483,77 @@ do {
         "a queue that played out reports nothing after ended, whatever its player still wants")
   check(state(.playing) == "playing" && state(waiting) == "loading" && state(.paused) == "paused",
         "with an item the player's own state is told, a stall as loading")
+  check(state(.playing, asked: false) == "paused" && state(waiting, asked: false) == "paused"
+        && state(.paused, asked: true) == "loading"
+        && state(.playing, asked: false, startWaits: true) == "loading",
+        "a status that lags the play or pause asked for is not told: paused stays paused, a play is on its way")
   check(state(.paused, failed: true) == "loading" && state(.paused, startWaits: true) == "loading",
         "a failed item, or a play waiting for its start seek, is loading, not paused")
-  let deadLast = TransportReports.playedOut(ranOut: true, failed: true)
-  check(TransportReports.playedOut(ranOut: true, failed: false)
-        && !TransportReports.playedOut(ranOut: false, failed: false)
-        && !deadLast && state(waiting, playedOut: deadLast, failed: true) == "loading"
+  check(state(.playing, failed: true) == "loading",
+        "a damaged file that still sounds, or runs on in silence, is on its way to an error (fe#753)")
+  let deadLast = TransportReports.runOut(failed: true, reached: true, left: 0) == .ended
+  check(!deadLast && state(waiting, playedOut: deadLast, failed: true) == "loading"
         && state(.paused, playedOut: deadLast, failed: true) == "loading",
         "a queue whose last file failed is a dead stream, not the book's end")
+  check(!TransportReports.started(.playing, seekWaits: false, ready: false)
+        && !TransportReports.started(.playing, seekWaits: true, ready: true)
+        && !TransportReports.started(waiting, seekWaits: false, ready: true)
+        && TransportReports.started(.playing, seekWaits: false, ready: true),
+        "a play asked for has begun once its item is ready and its start seek landed (fe#753)")
+  func still(_ s: AVPlayer.TimeControlStatus, _ playedOut: Bool, _ failed: Bool) -> Bool {
+    TransportReports.standsStill(s, playedOut: playedOut, failed: failed)
+  }
+  check(still(waiting, true, false) && still(waiting, false, true) && still(.paused, false, true)
+        && !still(waiting, false, false) && !still(.playing, false, true),
+        "the end of the queue and a file that failed stand still; a stall, or a damaged file that sounds, does not")
+}
+
+// MARK: - TransportReports.runOut (fe#753)
+
+do {
+  /// A book of `files` files played from the first to where the engine stops, as the engine drives
+  /// it: `loads` says whether the nth load (0 first) of a file succeeds. The files heard, the
+  /// loads each took and what the queue stands at.
+  func play(_ files: Int, loads: (Int, Int) -> Bool) -> (heard: [Int], tries: [Int], at: TransportReports.RunOut) {
+    var heard: [Int] = [], tries = Array(repeating: 0, count: files), given = 0, reached = 0
+    func load(_ file: Int) -> Bool { tries[file] += 1; return loads(file, tries[file] - 1) }
+    given = 1
+    var ready = load(0)
+    while true {
+      if ready {
+        // The file plays with the one after it waiting behind it, and the player goes on into that
+        // one, unless it failed.
+        heard.append(reached)
+        if given < files {
+          given += 1
+          if load(given - 1) { reached += 1; continue }
+          ready = false
+        }
+      }
+      switch TransportReports.runOut(failed: !ready, reached: reached == given - 1, left: files - given) {
+      case .next: given += 1
+      case .again: break
+      case let end: return (heard, tries, end)
+      }
+      reached = given - 1
+      ready = load(reached)
+    }
+  }
+  let whole = play(5) { _, _ in true }
+  check(whole.heard == [0, 1, 2, 3, 4] && whole.tries == [1, 1, 1, 1, 1] && whole.at == .ended,
+        "a book whose files load plays to its end, each loaded once")
+  let dead = play(5) { file, _ in file != 2 }
+  check(dead.heard == [0, 1] && dead.tries == [1, 1, 2, 0, 0] && dead.at == .failed,
+        "a file that fails twice stops the book there, and nothing behind it is ever loaded")
+  let blip = play(5) { file, n in file != 2 || n > 0 }
+  check(blip.heard == [0, 1, 2, 3, 4] && blip.at == .ended,
+        "one that failed ahead of time and loads as it is reached plays on")
+  check(play(3) { file, _ in file != 0 } == ([], [1, 0, 0], .failed),
+        "the first file, or the one a skip goes to, is tried once: that failure is told")
+  check(play(3) { file, _ in file != 2 } == ([0, 1], [1, 1, 2], .failed),
+        "a last file that fails is no end of the book (fe#752)")
+  check(TransportReports.runOut(failed: false, reached: true, left: 2) == .next,
+        "a file that ended before the next was given goes on into it")
 }
 
 // MARK: - TransportReports.place (fe#752)
@@ -515,6 +579,62 @@ do {
   resuming = false
   check(TransportReports.state("playing", resuming: &resuming)["resumed"] == nil,
         "a pressed play says nothing")
+}
+
+// MARK: - InterruptionResume (fe#753)
+
+do {
+  let end = Date(timeIntervalSince1970: 0)
+  /// Does the book play once a call ends that began with it `playing`, after `during`? It was on
+  /// headphones or not (`from`), and would sound there or not (`to`) at the end.
+  func plays(_ playing: Bool, from: Bool = false, to: Bool = false, shouldResume: Bool = true,
+             _ during: (inout InterruptionResume) -> Void = { _ in }) -> Bool {
+    var call = InterruptionResume()
+    call.began(playing: playing, onHeadphones: from)
+    during(&call)
+    return call.ended(shouldResume: shouldResume, onHeadphones: to, at: end)
+  }
+  check(plays(true), "a call on a playing book plays it on")
+  check(!plays(false), "a book paused before the call, or the charging chime, stays paused")
+  check(!plays(true, shouldResume: false), "an end that does not say so resumes nothing")
+  check(!plays(true) { $0.paused() }, "a pause or a stop during the call stands after it")
+  check(!plays(true) { $0.loaded(sameBook: false) }, "another book loaded during the call does not start")
+  check(plays(true) { $0.loaded(sameBook: true) }, "the same book, loaded again as its download ended, plays on")
+  check(!plays(true) { $0.began(playing: false, onHeadphones: false) },
+        "a second call that begins during the first finds the book paused")
+  check(plays(true, from: true, to: true), "a book on headphones plays on there")
+  check(plays(true, from: true, to: true) { $0.headphonesGone() },
+        "headphones the call took over and gave back play the book on")
+  check(!plays(true, from: true), "headphones gone by the end: the book never starts out loud")
+  check(!plays(true) { $0.headphonesGone() },
+        "nor when they were told gone, the route read as the call began being the call's own")
+  check(plays(true, to: true), "headphones put on during the call play the book on")
+  check(!plays(true, from: true, to: true) { $0.headphonesGone(); $0.paused() },
+        "a pause after the headphones went stands")
+  var call = InterruptionResume()
+  check(!call.ended(shouldResume: true, onHeadphones: true, at: end), "an end that never began plays nothing")
+  call.began(playing: true, onHeadphones: false)
+  check(!call.ended(shouldResume: false, onHeadphones: false, at: end)
+        && !call.ended(shouldResume: true, onHeadphones: false, at: end), "a call that is over holds nothing")
+
+  /// The book was on headphones, and the route still names the speaker as the call ends. Does it
+  /// play once they are back, `after` seconds later?
+  func playsBack(after: TimeInterval, shouldResume: Bool = true,
+                 _ meanwhile: (inout InterruptionResume) -> Void = { _ in }) -> Bool {
+    var call = InterruptionResume()
+    call.began(playing: true, onHeadphones: true)
+    if call.ended(shouldResume: shouldResume, onHeadphones: false, at: end) { return false }
+    meanwhile(&call)
+    return call.routeChanged(onHeadphones: true, at: end + after)
+  }
+  check(playsBack(after: 1), "headphones back a moment after the call play the book on")
+  check(playsBack(after: 1) { _ = $0.routeChanged(onHeadphones: false, at: end) },
+        "another route change before they are back ends nothing")
+  check(!playsBack(after: 60), "headphones put on later start nothing")
+  check(!playsBack(after: 1, shouldResume: false), "nor after an end that does not say so")
+  check(!playsBack(after: 1) { $0.paused() }, "nor after a pause meanwhile")
+  check(!playsBack(after: 1) { $0.began(playing: false, onHeadphones: false) }, "nor into the next call")
+  check(!playsBack(after: 1) { _ = $0.routeChanged(onHeadphones: true, at: end) }, "and once only")
 }
 
 // MARK: - TrackKeys (fe#247)

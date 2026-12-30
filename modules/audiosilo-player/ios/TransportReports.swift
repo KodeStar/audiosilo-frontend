@@ -1,6 +1,6 @@
 // What the engine sends when AVQueuePlayer runs out of items (fe#510), where a remote skip lands,
-// and what a seek still landing allows (fe#724). Pure, so the host self-check covers it
-// (SelfCheck/run.sh).
+// what a seek still landing allows (fe#724), and whether a call's end plays the book on
+// (fe#753). Pure, so the host self-check covers it (SelfCheck/run.sh).
 import AVFoundation
 
 enum TransportReports {
@@ -64,10 +64,21 @@ enum TransportReports {
     return ClipTarget(fileIndex: i, position: max(0, at))
   }
 
-  /// Did a queue with nothing left in it (`ranOut`) play to its end? Not when its last item
-  /// `failed`: AVQueuePlayer drops such an item as it does a played one, and `ended` would finish a
-  /// book whose last file never played. That is a dead stream (`playerState`).
-  static func playedOut(ranOut: Bool, failed: Bool) -> Bool { ranOut && !failed }
+  /// What a player with no item left does: `next` plays the file after, `again` loads the one it
+  /// was given last once more, `failed` stands at that one, `ended` is the end of the queue.
+  enum RunOut { case next, again, failed, ended }
+
+  /// The queue ran out with `left` files the player was not given yet (`AudioEngine.feedQueue` gives
+  /// one at a time). The last one it was given `failed`: AVQueuePlayer drops such an item as it does
+  /// a played one.
+  ///  - Not `reached`, it failed while the file before it played, or as that one ended: nobody was
+  ///    told, and its server may be back by now.
+  ///  - `reached`, it is a dead stream (`playerState`): `ended` would finish a book whose last file
+  ///    never played (fe#752), and the next file would leave one out unheard (fe#753).
+  static func runOut(failed: Bool, reached: Bool, left: Int) -> RunOut {
+    if failed { return reached ? .failed : .again }
+    return left > 0 ? .next : .ended
+  }
 
   /// The second of the current file the listener is at. `read` is its item's own time, no number
   /// before it loads. An item played to its end reads a little short of its `length` (0 when
@@ -81,20 +92,36 @@ enum TransportReports {
   /// (`playedOut`) `ended` is the engine's last word (`queueEnded`), as JS holds the end of a
   /// partial download by it (fe#752). The player goes on wanting to play there, "waiting" with no
   /// item, and says so again at every speed or play.
+  ///  - `asked`: its `rate`, which a play or pause changes at once. The status can lag it by some ms:
+  ///    `playing` right after a pause, or `paused` while the next file loads. Told as read, a paused
+  ///    book was playing to JS, and a playing one paused (fe#753).
   ///  - Waiting with an item (a buffer, an underrun) is `loading`: the JS stall watchdog makes an
   ///    `error` of one that lasts.
   ///  - So is a `failed` item, which parks the player at `.paused` (or, the queue's last, leaves it
-  ///    waiting with no item), and a rebuild whose play waits for its start seek (`startWaits`,
-  ///    fe#511): a press does not pause what still wants to play.
-  static func playerState(_ status: AVPlayer.TimeControlStatus, playedOut: Bool, failed: Bool,
-                          startWaits: Bool) -> String? {
+  ///    waiting with no item), and a rebuild whose play waits for its start seek or its
+  ///    item (`startWaits`, fe#511, fe#753): a press does not pause what still wants to play.
+  ///    A damaged file goes on `playing`, in silence past its damage: told, that ended the
+  ///    watchdog, and no error came.
+  static func playerState(_ status: AVPlayer.TimeControlStatus, asked: Bool, playedOut: Bool,
+                          failed: Bool, startWaits: Bool) -> String? {
     if playedOut { return nil }
-    switch status {
-    case .playing: return "playing"
-    case .waitingToPlayAtSpecifiedRate: return "loading"
-    case .paused: return failed || startWaits ? "loading" : "paused"
-    @unknown default: return "paused"
-    }
+    if status == .playing, asked, !failed { return "playing" }
+    return asked || failed || startWaits ? "loading" : "paused"
+  }
+
+  /// Has a play asked for begun? Not by the player's `status` alone: AVQueuePlayer can read `playing`
+  /// for some ms on a rebuilt queue whose item is not `ready` (a skip off a stalled stream), and a
+  /// start seek that still `waits` needs the wish to play, or it lands paused (fe#753).
+  static func started(_ status: AVPlayer.TimeControlStatus, seekWaits: Bool, ready: Bool) -> Bool {
+    status == .playing && ready && !seekWaits
+  }
+
+  /// Does the queue stand in silence, whatever the player still wants? At its end (`playedOut`), or
+  /// at a file that `failed`; a damaged one can sound for some seconds more. JS, in `error` already,
+  /// pauses nothing for a play that failed again, so Now Playing and a press take it for stopped, or
+  /// the lock screen's clock would run on and the next press only pause (fe#753).
+  static func standsStill(_ status: AVPlayer.TimeControlStatus, playedOut: Bool, failed: Bool) -> Bool {
+    playedOut || (failed && status != .playing)
   }
 
   /// The body of an `onState` report. The first `playing` after the engine resumed by itself
@@ -117,5 +144,66 @@ enum TransportReports {
       send("onProgress", end)
     }
     send("onState", ["state": "ended"])
+  }
+}
+
+/// Whether the end of an interruption (a call, Siri) plays the book on: only while that interruption
+/// is still what paused it. The charging chime is one too, and its end says `shouldResume` whether
+/// the book played or not, so a book the listener had paused started as the phone was plugged in.
+/// The Apple Watch has its own, on its own rules (`Core/StartRefusal.swift`).
+struct InterruptionResume {
+  /// The interruption under way paused the book, and nobody has paused or stopped it since.
+  private(set) var holds = false
+  /// The book was on headphones (a car, a speaker over Bluetooth), or some went since.
+  private var onHeadphones = false
+  /// It ended, the book to play on, its headphones not back yet: until when they are waited for.
+  private var waitsUntil: Date?
+
+  /// How long after the end the route may still name the phone's speaker while Bluetooth goes back
+  /// from the call to music. Not longer: headphones put on later are not the call's end.
+  static let routeSlack: TimeInterval = 5
+
+  /// It began. `playing`: the book was, before the engine paused for it. One that begins during
+  /// another finds it paused, so that one's end plays nothing either. `onHeadphones`: not on the
+  /// phone's own speaker.
+  mutating func began(playing: Bool, onHeadphones: Bool) {
+    paused()
+    holds = playing
+    self.onHeadphones = onHeadphones
+  }
+
+  /// Headphones went. Not a pause: a call that takes them over may read the same as ones pulled
+  /// out (Apple's documentation does not say), and only the route at the end tells the two apart.
+  mutating func headphonesGone() { onHeadphones = true }
+
+  /// The book was paused or stopped: the listener's press, the sleep timer, a stop. A play during
+  /// the call takes nothing away, as iOS can refuse it; a pause after it does, the JS stall
+  /// watchdog's too (the book shows its error then).
+  mutating func paused() {
+    holds = false
+    waitsUntil = nil
+  }
+
+  /// The engine loaded a queue. Another book was never playing before the call. The same one is
+  /// loaded again without anyone asking, once its download finishes, and still plays on.
+  mutating func loaded(sameBook: Bool) {
+    if !sameBook { paused() }
+  }
+
+  /// It ended. Whether to play the book, asked once. `onHeadphones`: where it would sound now. A
+  /// book that was on headphones never starts out loud: it waits for them a moment (`routeChanged`).
+  mutating func ended(shouldResume: Bool, onHeadphones back: Bool, at now: Date) -> Bool {
+    let plays = holds && shouldResume
+    holds = false
+    guard plays, onHeadphones, !back else { return plays }
+    waitsUntil = now + Self.routeSlack
+    return false
+  }
+
+  /// The route changed. Whether to play the book, its headphones back just after the end.
+  mutating func routeChanged(onHeadphones back: Bool, at now: Date) -> Bool {
+    guard let until = waitsUntil, back else { return false }
+    waitsUntil = nil
+    return now < until
   }
 }

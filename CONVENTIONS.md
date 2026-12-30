@@ -2601,9 +2601,8 @@ media GETs only.
   progress only. Unless it landed elsewhere (`TransportReports.landed`: the seek failed, or ran
   into another file): then the place it landed at is a second `onRemoteMove`, since a mere tick
   from the place a move left is dropped as one sent before the move (`staleSinceSeek`). An item
-  that failed meanwhile keeps the place told, until the queue goes on past it
-  (`dropSeekOnFailedItem`: AVQueuePlayer leaves a failed item by itself, and a seek still held
-  would keep the next file's change and progress from JS for good). As the move can be told while a `seekTo` or
+  that failed meanwhile keeps the place told: the queue never goes on past it (fe#753). As the
+  move can be told while a `seekTo` or
   `skipToTrack` of the app's own is still out (it replaced it), on iOS that call's place is not
   taken as it resolves (`ownMove`). Nor is one a later move, load or reset of the app's own replaced,
   on any platform: AVPlayer completes a seek whose queue was replaced after the call that replaced it
@@ -2647,6 +2646,33 @@ media GETs only.
   native change needs a full rebuild; only the pure parts (`ChapterClips`, `TransportReports`,
   `TrackKeys`, `VoiceBoostDSP` and the like) have a host check (Tests below). Known iOS gotchas
   handled in `AudioEngine.swift`:
+  - **A file that fails stops the book there** (fe#753), as on Android and the web. AVQueuePlayer
+    drops a failed item and plays the one behind it before the failure is told, so a whole file
+    went by unheard with the place past it. The player is therefore never given more than the
+    file it plays and the one after, that one once the playing one is ready (`feedQueue`; it loads
+    only one ahead anyway, so the hand-over stays gapless): with nothing behind a file that never
+    loaded, it runs out instead, and `goOn` decides by `TransportReports.runOut`. A file that failed
+    while the one before it still played is told to nobody and loaded once more as it is reached;
+    one that fails as it is reached or played is a dead stream, `loading` until the stall
+    watchdog's `error`, at that file's start (the end of the one heard). A damaged file fails
+    part-way with its item still ready (`failedToPlayToEndTime`), the next file waiting:
+    `stopAtFailedFile` takes that one back. That file plays on, in silence past its damage, so a
+    failed item is never told as `playing`: told after the failure, that ended the stall watchdog
+    and no error came. An item that failed never plays again, so a play from
+    outside the app or a seek there loads its file afresh, as Retry does (a skip or a scrub on the
+    lock screen too, though the player holds no item by then). Now Playing stands still there and a
+    press plays (`standsStill`), though the player goes on wanting to: a play from the lock
+    screen that fails again is told to a store already in `error`, which pauses nothing, and the
+    clock ran on in silence until a press that only paused. A play asked while its item
+    is not ready stays `loading` (`wantsPlay`): AVQueuePlayer drops to paused by itself for some
+    ms then, and told, that ended the store's wish to play, so a skip to a broken file's start
+    stood paused with no error. It can read `playing` for some ms then too (a skip off a stalled
+    stream), which ends the wish only once the item is ready and no start seek waits.
+  - **Whether it is to play is the player's `rate`** (`wantsToPlay`; fe#753), which a play or a
+    pause changes at once. `timeControlStatus` can lag it by some ms: `playing` right after a
+    pause, `paused` right after a play. A skip that read the status in that moment started a book
+    just paused, or left a playing one paused, and JS was told the wrong one. `reportState` reads
+    both, on a change of either (`TransportReports.playerState`).
   - **Seek before ready.** Seeking a freshly-created `AVPlayerItem` before it reaches
     `.readyToPlay` is silently dropped (esp. streaming) - this made resume start from
     0. The resume/skip start position is **deferred** until `.readyToPlay`
@@ -2657,9 +2683,9 @@ media GETs only.
     `MPNowPlayingInfoCenter.playbackState` for third-party apps, so iOS infers our play state
     itself and can get stuck (sending Play while we're already playing, so the press no-ops).
     Fix: route the play, pause AND toggle remote commands all through one
-    real-transport-state `togglePlayback()` (reads `player.timeControlStatus`), so a single
+    real-transport-state `togglePlayback()` (`isPlaying`), so a single
     press always flips playback. The engine still sets `playbackState` (`syncPlaybackState`,
-    on every `timeControlStatus` change, whole-info rewrite and `reset`) because the
+    on every change of the player's state, whole-info rewrite and `reset`) because the
     **Simulator** honours it: without it CarPlay's Simulator window reads the app as paused. It
     is not the earbud fix; don't lean on it on a device.
   - **Auto-rewind never replaces a seek still landing** (fe#724): a play soon after a pause steps
@@ -2667,9 +2693,15 @@ media GETs only.
     `TransportReports.resumeRewind`). The player can still read the place before the seek, and a
     rewind from there would replace it.
   - **Interruption auto-resume.** It says so (`onState.resumed`), as nobody pressed play. Only
-    resume on interruption `.ended` if we were
-    actually playing when it began (`wasPlayingBeforeInterruption`) - otherwise the
-    charging chime (a brief interruption) resumes a paused book.
+    resume on interruption `.ended` if we were actually playing when it began, otherwise the
+    charging chime (a brief interruption) resumes a paused book, and only while the call is still
+    what paused it (`InterruptionResume` in `TransportReports.swift`, fe#753): any pause since
+    (Play then Pause during the call, the sleep timer), a stop or a load of another book ends
+    that. Not a load of the same book: its download can finish during the call. Nor headphones
+    gone (`oldDeviceUnavailable`): a call that takes AirPods over may be told the same way. Instead
+    a book that was on headphones resumes only onto some, by the route read once the session is
+    active again, and never out of the phone's own speaker. That route may lag a Bluetooth
+    headset's way back from the call, so a route change in the 5 s after the end is asked too.
   - **Chapter Now Playing (parity with Android).** `load` keeps the chapter clips (the same
     clips Android plays as items; one naming a file outside the tracks drops back to file
     mode, as `buildChapterClips` does). With 2+ clips Now Playing shows the chapter: its title,
@@ -4552,9 +4584,8 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     player itself reads 0:00. No state tells of a pause there either, so a call that begins or
     headphones that go are told apart (`onRemotePause`, `pauseByPhone`): the play-on below, still
     asking its server, would start over the call or out loud. A queue whose last file failed never
-    says `ended` (`TransportReports.playedOut`): AVQueuePlayer drops a failed item as it does a
-    played one, and the book would be finished with that file unheard. It is a dead stream, told as
-    `loading` until the stall watchdog's `error`, with JS still at the last place heard. The server
+    says `ended` (`TransportReports.runOut`): the book would be finished with that file unheard. It
+    stops there as at any file that fails (fe#753, "The iOS engine is split into files"). The server
     telling the book's end while a queue built without it plays makes that queue partial in place
     (`markPartial`).
     **Played out before JS took over** (Android, fe#748): with the app ended, a headset's Play
