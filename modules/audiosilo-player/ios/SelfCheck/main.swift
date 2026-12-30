@@ -488,6 +488,11 @@ do {
   check(!deadLast && state(waiting, playedOut: deadLast, failed: true) == "loading"
         && state(.paused, playedOut: deadLast, failed: true) == "loading",
         "a queue whose last file failed is a dead stream, not the book's end")
+  check(!TransportReports.started(.playing, seekWaits: false, ready: false)
+        && !TransportReports.started(.playing, seekWaits: true, ready: true)
+        && !TransportReports.started(waiting, seekWaits: false, ready: true)
+        && TransportReports.started(.playing, seekWaits: false, ready: true),
+        "a play asked for has begun once its item is ready and its start seek landed (fe#753)")
 }
 
 // MARK: - TransportReports.runOut (fe#753)

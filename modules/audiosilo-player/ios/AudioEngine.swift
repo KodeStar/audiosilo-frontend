@@ -837,7 +837,7 @@ final class AudioEngine: NSObject {
     statusObs = player.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
       DispatchQueue.main.async {
         guard let self = self, !self.rebuilding else { return }
-        if p.timeControlStatus == .playing { self.wantsPlay = false }
+        self.endStartOncePlaying()
         self.syncPlaybackState()
         guard let state = TransportReports.playerState(
           p.timeControlStatus, playedOut: self.playedOut, failed: self.itemFailed,
@@ -871,15 +871,25 @@ final class AudioEngine: NSObject {
     }
   }
 
+  /// The start asked for (`wantsPlay`) is over once it plays. The tick asks too: a player that read
+  /// `playing` before its item was ready may tell no other state as it starts.
+  private func endStartOncePlaying() {
+    if TransportReports.started(player.timeControlStatus, seekWaits: pendingSeek > 0,
+                                ready: player.currentItem?.status == .readyToPlay) {
+      wantsPlay = false
+    }
+  }
+
   private func startProgressTimer() {
     let interval = CMTime(seconds: 1.0, preferredTimescale: 1)
     timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] _ in
+      guard let self = self else { return }
+      self.endStartOncePlaying()
       // Don't report progress while a (re)load is in flight: a fresh AVPlayerItem
       // reads currentTime() == 0 until it's ready AND the deferred resume seek has
       // applied. Emitting that 0 would clobber the saved position in JS - which made
       // a retry after a failed reload resume the book from the start.
-      guard let self = self,
-            self.remoteSeekTarget == nil, self.pendingSeek == 0,
+      guard self.remoteSeekTarget == nil, self.pendingSeek == 0,
             let item = self.player.currentItem,
             item.status == .readyToPlay else { return }
       // The player is already on the next file, and the hop to main that names it

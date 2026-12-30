@@ -108,6 +108,13 @@ enum TransportReports {
     }
   }
 
+  /// Has a play asked for begun? Not by the player's `status` alone: AVQueuePlayer can read `playing`
+  /// for some ms on a rebuilt queue whose item is not `ready` (a skip off a stalled stream), and a
+  /// start seek that still `waits` needs the wish to play, or it lands paused (fe#753).
+  static func started(_ status: AVPlayer.TimeControlStatus, seekWaits: Bool, ready: Bool) -> Bool {
+    status == .playing && ready && !seekWaits
+  }
+
   /// The body of an `onState` report. The first `playing` after the engine resumed by itself
   /// (`resuming`: a call or Siri ended) carries `resumed`, once.
   static func state(_ state: String, resuming: inout Bool) -> [String: Any] {
