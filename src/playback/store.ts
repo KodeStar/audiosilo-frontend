@@ -678,7 +678,8 @@ let swapHold: {
  * play stands) and by `userMoved` (every book switch is one). Also set for a paused book the
  * removal of its download reloads onto the stream (`switchCurrentBookSource`): nothing was
  * heard there since its pause saved the place. And for one adopted at the end of its partial
- * download (fe#748), until it plays on (`playOnNow`).
+ * download (fe#748), until it plays on (`playOnNow`): the start that plays on takes it over, so
+ * one paused or failed before a sound saves nothing either.
  */
 let quietAdopted: string | null = null;
 const heldBySwap = (np: NowPlaying, trackIndex: number) =>
@@ -5718,7 +5719,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       const was = goesOn ? prevPlaceOf(nowPlaying) : null;
       leaveLoaded(request);
       if (goesOn) {
-        // Never looked up: its `playing` asks the server, as an adopted book's does.
+        // Never looked up: its `playing` asks the server, as an adopted book's does, and nothing
+        // saves it until then (one paused or failed first would be dated now).
         pausedAt = 0;
         // Its first span goes on from there: past a file of unknown length, as a `jump`
         // (`openListeningSpan`).
@@ -5727,6 +5729,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       // The position we actually resumed from (covers resume, bookmark jump and startTrack);
       // the save guard won't let progress regress below it without a deliberate seek.
       resumeFloor = {
+        quietAdopted = contentKeyOf(nowPlaying);
         position: toBookPosition(queue.offsets, index, positionInTrack),
         trackIndex: index,
       };

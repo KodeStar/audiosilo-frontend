@@ -2012,6 +2012,34 @@ describe('adoptLoaded', () => {
         expect(loads()).toEqual([[2, 0]]);
       });
 
+      it.each([
+        ['is paused', async () => pushSnapshot(snap('paused', 2, 0))],
+        ['fails', async () => pushSnapshot(snap('error', 2, 0))],
+        ['is stopped', () => usePlayer.getState().stop()],
+      ])('saves nothing when the play that goes on %s before a sound', async (_how, end) => {
+        await adopt({ playing: false, askedAtEnd: true });
+        await untilCalled(mockSvc.load as jest.Mock);
+        await flushMicrotasks();
+        pushSnapshot(snap('loading', 2, 0));
+        await end();
+        await flushMicrotasks(60);
+        // Never heard nor checked: dated now, it would beat another device's newer place.
+        expectNothingSaved();
+      });
+
+      it('saves again from the first sound of a play paused before it', async () => {
+        await adopt({ playing: false, askedAtEnd: true });
+        await untilCalled(mockSvc.load as jest.Mock);
+        await flushMicrotasks();
+        pushSnapshot(snap('paused', 2, 0));
+        await flushMicrotasks();
+        expectNothingSaved();
+        await usePlayer.getState().toggle();
+        pushSnapshot(snap('playing', 2, 1));
+        await saveTick();
+        expect(savedPaths()).toEqual(['B']);
+      });
+
       it("leaves a whole download's end to the engine", async () => {
         useDownloads.setState({ entries: { 'c1:2:B': downloadedUneven() } });
         await adopt({ playing: false, askedAtEnd: true });
