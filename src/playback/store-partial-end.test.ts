@@ -276,9 +276,13 @@ describe('at the end of a partial download', () => {
   ])('streams from a place moved back to once it is removed, Play %s', async (_from, press) => {
     await playToEnd();
     await setDownload(null);
+    await usePlayer.getState().seekBook(150);
+    await settle();
     await usePlayer.getState().seekBook(140);
     await settle();
     expect(shown()).toEqual(['paused', 1, 40]);
+    // The engine still holds the removed files, and still wants to play.
+    expect(engine.heard).toEqual([]);
     await press();
     await settle();
     expect(engine.heard).toEqual([['B/2.mp3', 40]]);
@@ -295,6 +299,34 @@ describe('at the end of a partial download', () => {
     await settle();
     expect(engine.heard).toEqual([['B/3.mp3', 0]]);
     expect(usePlayer.getState().nowPlaying?.queue.tracks[2].url).toBe('file:///d/B/3.mp3');
+  });
+
+  it('plays from a place moved back to once the download is made again whole', async () => {
+    await playToEnd();
+    await setDownload(null);
+    await setDownload(download(3));
+    await usePlayer.getState().seekBook(140);
+    await settle();
+    expect(shown()).toEqual(['paused', 1, 40]);
+    expect(engine.heard).toEqual([]);
+    await usePlayer.getState().toggle();
+    await settle();
+    expect(engine.heard).toEqual([['B/2.mp3', 40]]);
+    expect(usePlayer.getState().nowPlaying?.queue.tracks[1].url).toBe('file:///d/B/2.mp3');
+  });
+
+  // Moved back, the book stands at that end no more, but its engine does, and still wants to play.
+  it('stays silent moved back from there as the download is made again whole', async () => {
+    await playToEnd();
+    await setDownload(null);
+    await usePlayer.getState().seekBook(140);
+    await settle();
+    await setDownload(download(3));
+    expect(engine.heard).toEqual([]);
+    expect(shown()).toEqual(['paused', 1, 40]);
+    await usePlayer.getState().toggle();
+    await settle();
+    expect(engine.heard).toEqual([['B/2.mp3', 40]]);
   });
 
   it('plays on for a press still asking the server as the download is made again whole', async () => {

@@ -82,12 +82,8 @@ export class AndroidEngine {
     setRate: async (rate: number) => {
       this.rate = rate;
     },
-    seekTo: async (position: number, file?: number) => {
-      this.file = file ?? this.file;
-      this.position = position;
-      this.tellPlace();
-      this.prepare();
-    },
+    seekTo: async (position: number, file?: number) => this.moveTo(file ?? this.file, position),
+    skipToTrack: async (file: number, position: number) => this.moveTo(file, position),
     reset: async () => {
       this.queue = null;
       this.go('idle');
@@ -137,6 +133,13 @@ export class AndroidEngine {
   /** Where the engine is, as `[file, position]`. */
   get place(): [string, number] {
     return [this.queue?.files[this.file].path ?? '', this.position];
+  }
+
+  private moveTo(file: number, position: number) {
+    this.file = file;
+    this.position = position;
+    this.tellPlace();
+    this.prepare();
   }
 
   private play() {

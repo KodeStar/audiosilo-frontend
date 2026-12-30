@@ -3076,7 +3076,8 @@ function markPartial(
  * ends with its next other state (a move back, another book). So the bridge's state has to be the
  * engine's own in every report, one the engine did not send included (a speed set, a load's first
  * place): `adoptNow` gives it the end it adopts, and a load takes the end of the queue it replaces
- * from it (`NativePlaybackService.load`). While a fault holds the reports off, it stays. */
+ * from it (`NativePlaybackService.load`). While a fault holds the reports off, it stays
+ * until a move shows its place (`showPlace`). */
 let atPartialEnd = false;
 
 /** Whether the book stands at that end (`atPartialEnd`), and with it whether a play pressed there
@@ -3177,6 +3178,10 @@ const faultHoldMs = () => (Platform.OS === 'web' ? 0 : FAULT_HOLD_MS);
  * lands. */
 let faultedBook: NowPlaying | null = null;
 let faultPause = { resolved: false, stopped: false };
+/** The book kept at its end, or its partial download's, on the stream when that download went
+ * (`switchCurrentBookSource`): faulted, its engine still holds the removed files, until it takes a
+ * move or a load of the store's (`engineTakes`). */
+let filesGone: NowPlaying | null = null;
 /** Does `state` say the engine stopped: neither playing nor about to (a load's `ready` with
  * its play on the way, a buffer)? */
 const stoppedState = (state: PlaybackState) => state === 'paused' || state === 'ended';
@@ -3444,6 +3449,7 @@ async function engineTakes<T>(ask: EngineAsk, move: Promise<T>): Promise<T> {
     // book brings the fault back when refused. Not an ask from before the fault was called
     // off (its move landed before the place the engine faulted at).
     if (calledOff && ask.seq >= calledOff.from) calledOff = null;
+    if (filesGone === ask.np) filesGone = null;
     return taken;
   } catch (err) {
     if (pendingSeek === ask) {
@@ -3520,8 +3526,8 @@ async function listenerMove(
   // the engine still holds the download's items, in their order, and the fault that has the
   // next press reload the stream is held by no error (`reportsUnheard`), so an ask would end
   // it. The engine is not asked: the move shows its place, the fault kept. So at the end of a
-  // partial download that went.
-  if (loadedFaulted() && (usePlayer.getState().snapshot.state === 'ended' || atPartialEnd)) {
+  // partial download that went, for every move until a press (`filesGone`).
+  if (loadedFaulted() && (usePlayer.getState().snapshot.state === 'ended' || filesGone === np)) {
     dropSeeks();
     if (usePlayer.getState().nowPlaying === np) showPlace(np, trackIndex, position, false);
     return;
@@ -5233,6 +5239,12 @@ async function createService(): Promise<PlaybackService> {
     }
     // The engine owns this start. An early OS pause or an autoplay refusal remains a
     // pause, including when the engine was already paused before the press.
+    // Moved back from an end whose download went (`filesGone`): the element holds only the removed
+    // file, whose play fails or starts it over. Reloaded where the book shows, as by a press.
+    if (!pressableStart() && filesGone === nowPlaying && loadedFaulted()) {
+      quietly(usePlayer.getState().retry(bookPlayPressed(nowPlaying.connectionId)));
+      return true;
+    }
     notePlayAsked(Date.now(), 'remote');
     return false;
   });
@@ -6880,6 +6892,7 @@ async function switchCurrentBookSource(own?: ProgressSave | null): Promise<void>
     if (now.state === 'loading') usePlayer.setState({ snapshot: { ...now, state: 'paused' } });
     if (goesOn) await playPastPartialEnd();
     return;
+    filesGone = moved;
   }
 
   // Loaded there as an adoption's reload is: still quiet, and checked as it plays.
@@ -6958,9 +6971,10 @@ async function switchCurrentBookSource(own?: ProgressSave | null): Promise<void>
       // A play goes on through the load as a start's does: iOS's `load` pauses the player,
       // and that pause must read as the load's, not the listener's (`reloadAdopted`).
       if (wantsPlayback) beginPlaybackAttempt(playAskedAt, playIntent);
-      // The ended engine still wants to play, and Android's load keeps that. Not waited for: the
-      // calls reach the engine in order, and no other start gets in between.
-      else if (standsAtPartialEnd()) quietly(svc.pause());
+      // The ended engine still wants to play, and Android's load keeps that. So does one whose
+      // files went at that end, the book moved back from it since (`filesGone`). Not waited for:
+      // the calls reach the engine in order, and no other start gets in between.
+      else if (standsAtPartialEnd() || filesGone === nowPlaying) quietly(svc.pause());
       const load = () => {
         const loading = svc.load(
           queue.tracks,

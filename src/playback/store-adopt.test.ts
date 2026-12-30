@@ -1376,6 +1376,22 @@ describe('adoptLoaded', () => {
         await usePlayer.getState().pause();
       });
 
+      // The element holds only the removed file: its own play fails, or starts that over.
+      it('a Play there reloads the book moved back once its download went', async () => {
+        const stopTelling = onPartialDownloadEnd(jest.fn());
+        await atPartialEnd();
+        useDownloads.setState({ entries: {} });
+        await flushMicrotasks(60);
+        await usePlayer.getState().seekBook(130);
+        expect(mockSvc.load).not.toHaveBeenCalled();
+        expect(remotePlay!()).toBe(true);
+        await untilCalled(mockSvc.load as jest.Mock);
+        await flushMicrotasks();
+        expect((mockSvc.load as jest.Mock).mock.calls.map((c) => c.slice(1, 3))).toEqual([[1, 30]]);
+        stopTelling();
+        await usePlayer.getState().stop();
+      });
+
       it("a Pause on the web's media controls while it asks ends it, and Play asks again", async () => {
         const told = jest.fn();
         const stopTelling = onPartialDownloadEnd(told);
