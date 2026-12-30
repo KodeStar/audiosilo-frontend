@@ -1,5 +1,5 @@
 // What the engine sends when AVQueuePlayer runs out of items (fe#510), where a remote skip lands,
-// and what a seek still landing allows (fe#724). Pure, so the host self-check covers it
+// what a seek still landing allows (fe#724), and whether a call's end plays the book on. Pure, so the host self-check covers it
 // (SelfCheck/run.sh).
 import AVFoundation
 
@@ -144,5 +144,33 @@ enum TransportReports {
       send("onProgress", end)
     }
     send("onState", ["state": "ended"])
+  }
+}
+
+/// Whether the end of an interruption (a call, Siri) plays the book on: only while that interruption
+/// is still what paused it. The charging chime is one too, and its end says `shouldResume` whether
+/// the book played or not, so a book the listener had paused started as the phone was plugged in.
+struct InterruptionResume {
+  /// The interruption under way paused the book, and nothing else has since.
+  private(set) var holds = false
+
+  /// It began, and the engine has paused for it (`paused`, so this comes after). `playing`: the book
+  /// was, as it began. One that begins during another finds it paused, and nothing resumes it.
+  mutating func began(playing: Bool) { holds = playing }
+
+  /// The engine paused or stopped: the listener's press, the sleep timer, headphones gone, a stop. A
+  /// play during the call takes nothing away, as iOS can refuse it; a pause after it does.
+  mutating func paused() { holds = false }
+
+  /// The engine loaded a queue. Another book was never playing before the call. The same one is
+  /// loaded again without anyone asking, once its download finishes, and still plays on.
+  mutating func loaded(sameBook: Bool) {
+    if !sameBook { holds = false }
+  }
+
+  /// It ended. Whether to play the book, asked once.
+  mutating func ended(shouldResume: Bool) -> Bool {
+    defer { holds = false }
+    return holds && shouldResume
   }
 }

@@ -581,6 +581,35 @@ do {
         "a pressed play says nothing")
 }
 
+// MARK: - InterruptionResume (fe#753)
+
+do {
+  /// Does the book play once a call ends that began with it `playing`, after `during`? The engine
+  /// pauses for the call itself first.
+  func plays(_ playing: Bool, shouldResume: Bool = true,
+             _ during: (inout InterruptionResume) -> Void = { _ in }) -> Bool {
+    var call = InterruptionResume()
+    call.paused()
+    call.began(playing: playing)
+    during(&call)
+    return call.ended(shouldResume: shouldResume)
+  }
+  check(plays(true), "a call on a playing book plays it on")
+  check(!plays(false), "a book paused before the call, or the charging chime, stays paused")
+  check(!plays(true, shouldResume: false), "an end that does not say so resumes nothing")
+  check(!plays(true) { $0.paused() }, "a pause or a stop during the call stands after it")
+  check(!plays(true) { $0.loaded(sameBook: false) }, "another book loaded during the call does not start")
+  check(plays(true) { $0.loaded(sameBook: true) }, "the same book, loaded again as its download ended, plays on")
+  check(!plays(true) { $0.paused(); $0.began(playing: false) },
+        "a second call that begins during the first finds the book paused")
+  check(plays(true) { $0.paused(); $0.began(playing: true) },
+        "a book played again during the first call plays on after the second")
+  var call = InterruptionResume()
+  call.began(playing: true)
+  check(!call.ended(shouldResume: false) && !call.ended(shouldResume: true),
+        "a call that is over holds nothing")
+}
+
 // MARK: - TrackKeys (fe#247)
 
 do {

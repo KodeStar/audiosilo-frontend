@@ -92,10 +92,8 @@ final class AudioEngine: NSObject {
   private var wantsPlay = false
   /// Observes the current item's readiness to run the deferred start seek.
   private var startObs: NSKeyValueObservation?
-  /// Whether playback was active when an audio-session interruption began - only
-  /// then do we auto-resume on .ended (so the charging chime can't resume a book
-  /// the user had paused).
-  private var wasPlayingBeforeInterruption = false
+  /// Whether the book plays on once a call or Siri ends.
+  private var interruption = InterruptionResume()
   /// Retained handler tokens for the shared MPRemoteCommandCenter so deinit can remove
   /// them. The center is an app-wide singleton that retains each added block for the
   /// app's lifetime; without removal a recreated engine leaks its predecessor's handlers
@@ -259,8 +257,10 @@ final class AudioEngine: NSObject {
   }
 
   func load(tracks: [TrackRecord], startIndex: Int, position: Double, chapters: [ChapterRecord], book: BookRecord?) {
+    let held = loadedBook
     self.tracks = tracks
     self.book = book
+    interruption.loaded(sameBook: held != nil && held == loadedBook)
     clips = Self.validClips(chapters, trackCount: tracks.count)
     nowPlayingClip = nil
     rebuildQueue(from: max(0, min(startIndex, tracks.count - 1)), position: position)
@@ -549,6 +549,7 @@ final class AudioEngine: NSObject {
 
   func pause() {
     resumingByItself = false
+    interruption.paused()
     let cancelledStart = wantsPlay && player.timeControlStatus == .paused
     wantsPlay = false
     player.pause()
@@ -709,6 +710,7 @@ final class AudioEngine: NSObject {
     pendingSeek = 0
     wantsPlay = false
     resumingByItself = false
+    interruption.paused()
     seekOut = nil
     player.pause()
     emptyQueue()
@@ -943,17 +945,15 @@ final class AudioEngine: NSObject {
     case .began:
       // Capture intent *before* pausing (pause() clears wantsPlay). The system may have stopped the
       // player already, its status yet to follow: that counts too, but after a pause of ours.
-      wasPlayingBeforeInterruption = isPlaying
+      let playing = isPlaying
         || (pausedAt == nil && player.timeControlStatus != .paused && !standsStill)
       pauseByPhone()
+      // After that pause, which ends an earlier call's hold as any other does.
+      interruption.began(playing: playing)
     case .ended:
-      // Only auto-resume if we were actually playing when the interruption began.
-      // The charging chime (and other brief system sounds) fire an interruption
-      // whose .ended carries .shouldResume; without this guard that resumes a book
-      // the user had paused - e.g. playback starting when the phone is plugged in.
-      guard wasPlayingBeforeInterruption else { return }
-      if let optsRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt,
-         AVAudioSession.InterruptionOptions(rawValue: optsRaw).contains(.shouldResume) {
+      let options = AVAudioSession.InterruptionOptions(
+        rawValue: info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+      if interruption.ended(shouldResume: options.contains(.shouldResume)) {
         play()
         // Nobody pressed play: JS never takes it for the listener's (fe#723).
         resumingByItself = true

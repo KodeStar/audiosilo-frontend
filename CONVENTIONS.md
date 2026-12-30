@@ -2693,9 +2693,12 @@ media GETs only.
     `TransportReports.resumeRewind`). The player can still read the place before the seek, and a
     rewind from there would replace it.
   - **Interruption auto-resume.** It says so (`onState.resumed`), as nobody pressed play. Only
-    resume on interruption `.ended` if we were
-    actually playing when it began (`wasPlayingBeforeInterruption`) - otherwise the
-    charging chime (a brief interruption) resumes a paused book.
+    resume on interruption `.ended` if we were actually playing when it began, otherwise the
+    charging chime (a brief interruption) resumes a paused book, and only while the call is still
+    what paused it (`InterruptionResume` in `TransportReports.swift`, fe#753): any pause since
+    (Play then Pause during the call, the sleep timer, headphones gone), a stop or a load of
+    another book ends that. Not a load of the same book: its download can finish during the call.
+    The engine's own pause for the call goes through `pause()` too, so `began` comes after it.
   - **Chapter Now Playing (parity with Android).** `load` keeps the chapter clips (the same
     clips Android plays as items; one naming a file outside the tracks drops back to file
     mode, as `buildChapterClips` does). With 2+ clips Now Playing shows the chapter: its title,
