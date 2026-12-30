@@ -3499,9 +3499,13 @@ media GETs only.
   it only read, which a downloaded book's page and its download keep there, does not), not
   finished, and more than 30 s away, and stands back if the listener moved meanwhile
   (`localMoveCount`). **Past the end of a partial download** (`holdsPlace`, fe#750) it neither moves
-  nor offers, acknowledges nothing and saves nothing (`past-download`): the seek or a Jump would land
-  at that end on the row's version, and the play going on from there moved the other device's place
-  back. The play-on past that end is checked again, over the whole book. The move goes
+  nor offers (the book page's line neither, `useListeningOffer`), acknowledges nothing and saves
+  nothing (`past-download`; a place played on to or a speed set meanwhile is saved): the seek or a
+  Jump would land at that end on the row's version, and the play going on from there moved the other
+  device's place back. On the PUT path the book's saves are guarded from there (`guardPlace`, the
+  replay guard above), or a play inside the download would move it back. The play-on past that end is
+  checked again, over the whole book. Past the start of a file of unknown length no place counts as
+  held. A move lifts the replay guard (`placeChecked`), so its Undo is saved. The move goes
   through `seekBook` and a toast offers Undo. Answers for the book that come in the same tick
   (a late place and a check's) are decided once, on the newest row (`moveOrOffer`): each was
   weighed against the place before the other's move, so both moved and both said so. The

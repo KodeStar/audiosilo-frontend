@@ -39,6 +39,7 @@ import {
   answerAfterSpan,
   chooseLoadedPlace,
   engineHoldsOtherBook,
+  guardPlace,
   holdSaves,
   localMoveCount,
   localPlayAskedAt,
@@ -398,7 +399,7 @@ async function checkLoadedPlace(np: NowPlaying, bookKey: string, client: ApiClie
   const moves = localMoveCount();
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), CHECK_TIMEOUT_MS);
-  const from = selectBookPosition(usePlayer.getState());
+  const before = usePlayer.getState();
   let decision: Decision = 'stayed';
   try {
     // The answer's clock is read for the decisions after this one (`noteAnswerClock`): this
@@ -411,15 +412,21 @@ async function checkLoadedPlace(np: NowPlaying, bookKey: string, client: ApiClie
     ]);
     if (abort.signal.aborted) return;
     decision = await moveOrOffer(np, bookKey, moves, server, deviceId, mirror, skewMs);
+    // As after a late place (`applyLatePlace`): an Undo is the listener's own, never held back
+    // for the very place it left.
+    if (decision === 'moved') placeChecked(bookKey);
   } catch {
     // Unreachable, refused or too slow: stay where the engine is; the saves go on.
   } finally {
     clearTimeout(timer);
     // After a move the other device's place is already saved, and the engine may not
     // have reported the move yet: the next save comes from the engine itself. Nor does this
-    // place, unless it played on meanwhile, go dated now over a newer one the download can't reach.
-    const heard = selectBookPosition(usePlayer.getState()) !== from;
-    release({ flush: decision === 'stayed' || (decision === 'past-download' && heard) });
+    // place go dated now over a newer one the download can't reach, unless the book played on
+    // or was set another speed meanwhile.
+    const now = usePlayer.getState();
+    const changed =
+      selectBookPosition(now) !== selectBookPosition(before) || now.rate !== before.rate;
+    release({ flush: decision === 'stayed' || (decision === 'past-download' && changed) });
   }
 }
 
@@ -545,7 +552,10 @@ async function decide(
   // Past a partial download's end (D3) the seek would land at that end, on the row's version: the
   // play going on from there then moved the other device's place back (fe#750). Neither moved nor
   // acknowledged: that play streams the rest, and is checked again as it starts (`playOnNow`).
-  if (now.nowPlaying && !holdsPlace(now.nowPlaying.queue, to)) return 'past-download';
+  if (now.nowPlaying && !holdsPlace(now.nowPlaying.queue, to)) {
+    guardPlace(bookKey);
+    return 'past-download';
+  }
   // The row it moved to is the place this device has now seen (Sync v2's ack), acknowledged
   // as a Jump is (`answerAfterSpan`): once the span heard before the move is in, so that span
   // goes on the version it was heard on and only the move's own on the row's.

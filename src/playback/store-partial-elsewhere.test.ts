@@ -119,7 +119,7 @@ import { download, ref, served, short } from '@/testing/partial-download';
 import { resetAckedForTests } from './acked-here';
 import { resetOutboxForTests } from './listening-outbox';
 import { startListeningSync } from './listening-sync';
-import { startPlaceReconcile } from './place-reconcile';
+import { reconcileLoadedPlace, startPlaceReconcile } from './place-reconcile';
 import { readMirror } from './progress-sync';
 import { selectBookPosition, usePlayer } from './store';
 /* eslint-enable import/first */
@@ -307,6 +307,79 @@ describe("another device's further place, past the end of a partial download", (
     expect(here()).toBe(place);
     expect(titles()).toEqual(toasts);
     expect(mockRow.position).toBe(further);
+  });
+
+  it.each([
+    ['', true],
+    [' on a server without listening_sync', false],
+  ])('played on inside the download, it is kept, and offered past its end%s', async (_how, on) => {
+    serverHas(on);
+    await startOffline();
+    await usePlayer.getState().pause();
+    await settle();
+    // This device's own place is in, and nothing further on: its saves go unchecked from here.
+    await comeBack(true);
+    expect(mockRow!.position).toBe(30);
+    await wait(10_000);
+    mockRow = at(500, now());
+    await wait(10_000);
+    await reconcileLoadedPlace('foreground');
+    await playOn();
+    expect(here()).toBe(35);
+    expect(mockRow).toMatchObject({ position: 500, device_id: 'tablet' });
+    await usePlayer.getState().toggle();
+    await settle();
+    engine.playOut();
+    await settle();
+    await wait(5_000);
+    expect(mockRow).toMatchObject({ position: 500, device_id: 'tablet' });
+    expect(titles()).toEqual([OFFERED]);
+  });
+
+  it.each([
+    ['', true],
+    [' on a server without listening_sync', false],
+  ])('gives way to an Undo of the move to it%s', async (_how, on) => {
+    serverHas(on);
+    await startOffline();
+    engine.playOut();
+    await settle();
+    await wait(600_000);
+    mockRow = at(500, now());
+    await wait(60_000);
+    await comeBack(true);
+    await usePlayer.getState().toggle();
+    await settle();
+    await wait(1_000);
+    expect(titles().at(-1)).toBe(MOVED);
+    mockToast.mock.calls.at(-1)![0].action.onPress();
+    await settle();
+    expect(here()).toBe(160);
+    await wait(5_000);
+    engine.playFor(5);
+    await usePlayer.getState().pause();
+    await settle();
+    expect(mockRow).toMatchObject({
+      position: 165,
+      device_id: expect.not.stringMatching('tablet'),
+    });
+    // Not asked about again.
+    expect(titles().at(-1)).toBe(MOVED);
+  });
+
+  it('keeps a speed set while the server was asked', async () => {
+    serverHas(true);
+    await startOffline();
+    await usePlayer.getState().pause();
+    await settle();
+    await comeBack(true);
+    await wait(10_000);
+    mockRow = at(500, now());
+    const check = reconcileLoadedPlace('foreground');
+    await usePlayer.getState().setRate(1.5);
+    await check;
+    await settle();
+    expect(await readMirror('c1', 2, 'B')).toMatchObject({ position: 30, playback_speed: 1.5 });
   });
 
   it.each(['toggle', 'retry'] as const)(

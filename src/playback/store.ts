@@ -597,7 +597,8 @@ const CAST_GIVE_WAY_FENCE_MS = 3_000;
  * file decides, not the seconds. Reset per book in `playBook`. */
 let resumeFloor: FilePlaceAt = { position: 0, trackIndex: 0 };
 /** The book (`contentKey`) whose session began at a place not checked against its server
- * (`ResumeLookup.unchecked`): on the legacy PUT path its saves carry the replay guard
+ * (`ResumeLookup.unchecked`), or whose server holds a place past its partial download
+ * (`guardPlace`): on the legacy PUT path its saves carry the replay guard
  * (`ProgressSave.guard`, fe#198) until one of them is PUT. Set per session in `playBook`,
  * with a new id each time (`guardFor`), so an earlier session's save PUT late never lifts a
  * later one's. */
@@ -1487,6 +1488,13 @@ export function saveLoadedPlace(): void {
  * no read of the server's row before the first of them. */
 export function placeChecked(bookKey: string): void {
   if (placeGuard?.key === bookKey) placeGuard = null;
+}
+
+/** Another device's newer place in the loaded book `bookKey` is past what its partial download
+ * holds: its saves are guarded from here, as an unchecked start's are, or the next PUT from
+ * inside the download would move that place back (fe#750). */
+export function guardPlace(bookKey: string): void {
+  placeGuard = guardFor(bookKey);
 }
 
 /** Nudge the Home/Browse "continue listening" + "finished" lists to re-read from
