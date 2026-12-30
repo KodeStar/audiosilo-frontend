@@ -329,3 +329,17 @@ describe("a download whose book's end the server tells while it plays", () => {
     expect(engine.heard).toEqual([['B/3.mp3', 0]]);
   });
 });
+
+it("lets a headset's pause win over a play on its way to the engine", async () => {
+  await adoptAtEnd();
+  engine.pauseCrossesPlay();
+  engine.headsetPlayAtEnd();
+  await settle();
+  expect(engine.place).toEqual(['B/3.mp3', 0]);
+  expect(engine.playing).toBe(false);
+  expect(shown()).toEqual(['paused', 2, 0]);
+  // Play pressed after it plays.
+  await usePlayer.getState().toggle();
+  await settle();
+  expect(engine.playing).toBe(true);
+});

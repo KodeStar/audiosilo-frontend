@@ -5394,10 +5394,13 @@ async function createService(): Promise<PlaybackService> {
   });
   // Android: the listener paused outside the app while the store is about to play: past a partial
   // download (one adopted there still waiting for its network included), or a start whose book is on
-  // its way into the engine. Taken as the app's own press, or that play would sound over it.
+  // its way into the engine. Or it just asked for one, not heard yet (`startingPlayback`): the pause
+  // may have reached the engine ahead of that play. Taken as the app's own press, or that play
+  // would sound over it.
   hearOutsidePresses({
     pause: () => {
-      if (svc.isCasting?.() || (!playingOn && !adoptedPlayWaits && !pressableStart())) return;
+      if (svc.isCasting?.()) return;
+      if (!playingOn && !adoptedPlayWaits && !pressableStart() && !startingPlayback) return;
       quietly(usePlayer.getState().pause());
     },
     // Play at the end of a partial download, which the engine would answer with its last file

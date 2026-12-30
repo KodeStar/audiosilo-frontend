@@ -4513,11 +4513,21 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     (`onPauseAsked`) ends the play-on below while it asks the server (on the web only: Android tells
     of the app's own pause too, late enough to end a Play pressed since; it tells of a pause by any
     other controller apart, `onRemotePause`, which the store takes as the app's own pause while it
-    plays on or a start loads: `outside-presses.ts`, fe#723). On the phones the store tells the engine that a play at that end is its own to make
+    plays on, a start loads or a play it asked for is not heard yet: `outside-presses.ts`, fe#723).
+    On the phones the store tells the engine that a play at that end is its own to make
     (`holdPlayAtEnd`): a Play by any controller but the app then starts nothing there and comes to the
     store (`onPlayAtEnd`, fe#729: Media3 answered it with the last file again before JS heard, and
     iOS had nothing left to play). iOS tells of any press there, one button toggling, so a second one
     ends the play-on; Android's Play turns off nothing, the next book's start included.
+    **How long it stands**: exactly as long as the engine's own word is `ended`, so the native
+    bridge re-emits no other state for it (a speed set there, a load's first place): `adoptNow`
+    seeds the bridge with `ended` (`adoptPlace`), and `NativePlaybackService.load` takes the end of
+    the queue it replaces out of the snapshot, or the new queue's first tick finishes the book. An
+    ended Android engine still wants to play, so nothing is loaded there but for a play: removing
+    the download commits the stream for the next press (a fault, `switchCurrentBookSource`; a move
+    back from there shows its place, `showPlace`), and a new copy is loaded with the engine paused
+    first. The server telling the book's end while a queue built without it plays makes that queue
+    partial in place (`notePartialEnd`).
     **Played out before JS took over** (Android, fe#748): with the app ended, a headset's Play
     resumes a book waiting at its download's end in the service alone, which reaches that end before
     the JS it boots listens, so no `ended` ever reaches the store. The service knows such a queue by
@@ -4563,7 +4573,9 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     `kept-offline.ts`), once per length, so one refused again stays on the list. The end
     credits' Play now never finishes such a book by its place (`queueEndsBook`): it
     stops, unfinished. Regression tests: `store-adopt.test.ts`, `store-listening.test.ts`
-    (its length, the play going on), `EndAskTest.kt`, `LivePlaceTest.kt`, `end-credits.test.tsx`, `listening-outbox.test.ts` (span recovery, the
+    (its length, the play going on), `store-partial-end.test.ts` (the store over the real bridge and
+    Android's engine as it reports, `src/testing/android-engine.ts`), `EndAskTest.kt`,
+    `LivePlaceTest.kt`, `end-credits.test.tsx`, `listening-outbox.test.ts` (span recovery, the
     resend), `downloads/store.test.ts` (`endsBefore`, `bookDuration`).
 - **CarPlay and the UIScene life cycle** (`plugins/withCarPlay.js`, tested over the SDK 58
   AppDelegate fixture `plugins/__fixtures__/app-delegate-sdk58.ts` by `withCarPlay.test.ts`).
