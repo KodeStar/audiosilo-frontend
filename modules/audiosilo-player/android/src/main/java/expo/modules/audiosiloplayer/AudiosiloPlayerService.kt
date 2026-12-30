@@ -218,8 +218,19 @@ class AudiosiloPlayerService : MediaLibraryService() {
   /** The play that ran to the end of a partial download the service started, or was pressed there,
    * for JS to go on with ([playAskedAtEnd]). */
   private val endAsk = EndAsk()
-  /** That play no longer stands ([askAtEnd]): JS, kept for it, can go. */
-  private val endAskOver = Runnable { if (player?.playbackState == Player.STATE_ENDED) maybeReleaseJs() }
+  /** That play no longer stands ([askAtEnd]): JS, kept for it, can go. Looked at again while the
+   * play JS went on with still loads: one paused or failed before a sound tells no
+   * onIsPlayingChanged. */
+  private val endAskOver = object : Runnable {
+    override fun run() {
+      val p = player ?: return
+      // Not an emptied player: idle, it keeps its playWhenReady.
+      val state = p.playbackState
+      val loads = p.playWhenReady && !p.isPlaying &&
+        (state == Player.STATE_BUFFERING || state == Player.STATE_READY)
+      if (loads) handler.postDelayed(this, EndAsk.WINDOW_MS) else maybeReleaseJs()
+    }
+  }
 
   /** Keeps where the engine is on disk, for a resumption after a crash or a kill ([LivePlace]). */
   private var livePlaces: LivePlaceRecorder? = null
