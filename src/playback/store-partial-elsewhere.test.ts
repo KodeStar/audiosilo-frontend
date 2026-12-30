@@ -319,6 +319,30 @@ describe("another device's further place, past the end of a partial download", (
   it.each([
     ['', true],
     [' on a server without listening_sync', false],
+  ])('is not moved back by a tap on a file the download lacks%s', async (_how, on) => {
+    serverHas(on);
+    mockRow = at(500, now());
+    refresh();
+    await wait(60_000);
+    useDownloads.setState({ entries: { [contentKeyOf(ref)]: short() } });
+    mockOnline = false;
+    // A book with no chapters is started by the file's index: here its last file's start.
+    await usePlayer.getState().playBook('c1', 2, short().manifest!.book, served, undefined, 2);
+    await settle();
+    await wait(30_000);
+    engine.playFor(30);
+    await usePlayer.getState().pause();
+    await settle();
+    expect(here()).toBe(130);
+    await comeBack(true);
+    await wait(5_000);
+    if (on) expect(mockSent[0]).toMatchObject({ start: 'jump', base_version: 0 });
+    expect(mockRow).toMatchObject({ position: 500, device_id: 'tablet' });
+  });
+
+  it.each([
+    ['', true],
+    [' on a server without listening_sync', false],
   ])('is not acknowledged by a resume that lands at the end of the part%s', async (_how, on) => {
     serverHas(on);
     mockRow = at(500, now());

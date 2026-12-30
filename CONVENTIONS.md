@@ -3505,7 +3505,8 @@ media GETs only.
   device's place back. On the PUT path the book's saves are guarded from there (`guardPlace`, the
   replay guard above), or a play inside the download would move it back. The play-on past that end is
   checked again, over the whole book. Past the start of a file of unknown length no place counts as
-  held. Nor does a start (`playBook`) acknowledge a row for a place its queue can't land on. A move
+  held. Nor does a start (`playBook`) acknowledge a row for a place its queue can't land on, a file past
+  its last by index too: it is guarded as an unchecked resume is, chosen or not. A move
   lifts the replay guard (`placeChecked`), so its Undo is saved. The move goes
   through `seekBook` and a toast offers Undo. Answers for the book that come in the same tick
   (a late place and a check's) are decided once, on the newest row (`moveOrOffer`): each was

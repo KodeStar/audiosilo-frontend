@@ -5636,12 +5636,15 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
           ? 'restart'
           : 'jump';
       let unfinish = false;
-      // A place past a partial download's end lands at that end (`holdsPlace`), whoever left it: the
-      // server's row is not acknowledged for it, or what is heard from that end moves another
-      // device's place back (fe#750). A file the queue has holds its place whatever the seconds.
+      // A place past a partial download's end lands at that end (`holdsPlace`), and a file past its
+      // last (by index) at that last file's start, whoever left or chose it: the server's row is not
+      // acknowledged for it, or what is heard from there moves another device's place back (fe#750).
+      // A file the queue has holds its place whatever the seconds.
       const lands = () =>
-        (!!startFile && trackIndexById(queue, trackIdOf(libraryId, startFile.path)) >= 0) ||
-        holdsPlace(queue, startAt);
+        typeof startTrack === 'number'
+          ? startTrack < queue.tracks.length
+          : (!!startFile && trackIndexById(queue, trackIdOf(libraryId, startFile.path)) >= 0) ||
+            holdsPlace(queue, startAt);
       const askedSpeed = startSpeed !== undefined && startSpeed > 0;
       // 1x for a kids profile, else the listener's setting (`listenerSettings`).
       const { defaultRate } = listenerSettings();
@@ -5754,7 +5757,9 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         if (known.newest?.finished) unfinish = true;
         // The server's own row, also when the page showed this device's newer place (a
         // record of this device's reads as version 0, and would acknowledge nothing).
-        if (known.row && known.row.version > 0 && usesListeningSync(connectionId) && lands()) {
+        // A place the queue can't land on is not where it plays from: guarded, as a resume's.
+        if (!lands()) unchecked = true;
+        else if (known.row && known.row.version > 0 && usesListeningSync(connectionId)) {
           await ackVersion(
             connectionId,
             libraryId,
@@ -5799,8 +5804,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       const prev = get();
       const loadingBook = selectBookKey(prev) === key ? prev.loadingBook : key;
       set({ rate: speed, nowPlaying, loadingBook });
-      // An explicit place is the listener's own: unguarded, like a resume checked against
-      // the server.
+      // An explicit place the queue lands on is the listener's own: unguarded, like a resume
+      // checked against the server.
       placeGuard = unchecked ? guardFor(key) : null;
       // A resumed place is its record's, taken when that record was stamped: a stop before
       // anything of it is captured (a book left paused, then a sign-out) saves it again
