@@ -5239,14 +5239,14 @@ async function createService(): Promise<PlaybackService> {
       quietly(playPastPartialEnd(bookPlayPressed(nowPlaying.connectionId)));
       return true;
     }
-    // The engine owns this start. An early OS pause or an autoplay refusal remains a
-    // pause, including when the engine was already paused before the press.
     // Moved back from an end whose download went (`filesGone`): the element holds only the removed
     // file, whose play fails or starts it over. Reloaded where the book shows, as by a press.
     if (!pressableStart() && filesGone === nowPlaying && loadedFaulted()) {
       quietly(usePlayer.getState().retry(bookPlayPressed(nowPlaying.connectionId)));
       return true;
     }
+    // The engine owns this start. An early OS pause or an autoplay refusal remains a
+    // pause, including when the engine was already paused before the press.
     notePlayAsked(Date.now(), 'remote');
     return false;
   });
@@ -6003,6 +6003,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
   },
 
   pause: async () => {
+    // A play already asked of the engine, which has reported nothing of it yet.
+    const starting = startingPlayback;
     pausePressed();
     stopPlayOnThroughStall();
     clearPlaybackIntent();
@@ -6019,8 +6021,9 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     if (pickUpWait) settlePickUpWaitPaused();
     if (st !== 'playing' && st !== 'loading') {
       // The store's book shows paused while the engine plays another book (the car's, not
-      // adopted, `otherBookNotAdopted`): the sound stops all the same.
-      if (engineOtherBookPlays()) await svc.pause();
+      // adopted, `otherBookNotAdopted`): the sound stops all the same. So does a play on its way
+      // to the engine, the book still shown paused.
+      if (starting || engineOtherBookPlays()) await svc.pause();
       return;
     }
     // Shown paused at once, as a press turns it off: a Cast receiver says nothing of the queue
@@ -6889,12 +6892,12 @@ async function switchCurrentBookSource(own?: ProgressSave | null): Promise<void>
     const moved = commitSourceSwap(nowPlaying, swap);
     if (!moved) return;
     markFaulted(moved, false);
+    filesGone = moved;
     const { snapshot: now } = usePlayer.getState();
     // The spinner of the play the commit ended.
     if (now.state === 'loading') usePlayer.setState({ snapshot: { ...now, state: 'paused' } });
     if (goesOn) await playPastPartialEnd();
     return;
-    filesGone = moved;
   }
 
   // Loaded there as an adoption's reload is: still quiet, and checked as it plays.

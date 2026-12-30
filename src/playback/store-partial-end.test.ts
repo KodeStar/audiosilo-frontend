@@ -383,6 +383,25 @@ describe("a download whose book's end the server tells while it plays", () => {
   });
 });
 
+it("lets a headset's pause win over a play the engine has reported nothing of", async () => {
+  await usePlayer.getState().playBook('c1', 2, book, undefined, undefined, 1);
+  await settle();
+  await usePlayer.getState().toggle();
+  await settle();
+  expect(shown()[0]).toBe('paused');
+  const { play } = engine.module;
+  engine.module.play = async () => {
+    // The engine took the pause first, and the app hears of it first.
+    engine.headsetPause();
+    await play();
+  };
+  await usePlayer.getState().toggle();
+  engine.module.play = play;
+  await settle();
+  expect(engine.playing).toBe(false);
+  expect(shown()[0]).toBe('paused');
+});
+
 it("lets a headset's pause win over a play on its way to the engine", async () => {
   await adoptAtEnd();
   engine.pauseCrossesPlay();
