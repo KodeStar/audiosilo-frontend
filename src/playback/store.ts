@@ -47,6 +47,7 @@ import {
   endsShortOfBook,
   fileDurationOf,
   FINISHED_TOLERANCE,
+  holdsPlace,
   locate,
   locateBookPlace,
   placeBehind,
@@ -5635,6 +5636,12 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
           ? 'restart'
           : 'jump';
       let unfinish = false;
+      // A place past a partial download's end lands at that end (`holdsPlace`), whoever left it: the
+      // server's row is not acknowledged for it, or what is heard from that end moves another
+      // device's place back (fe#750). A file the queue has holds its place whatever the seconds.
+      const lands = () =>
+        (!!startFile && trackIndexById(queue, trackIdOf(libraryId, startFile.path)) >= 0) ||
+        holdsPlace(queue, startAt);
       const askedSpeed = startSpeed !== undefined && startSpeed > 0;
       // 1x for a kids profile, else the listener's setting (`listenerSettings`).
       const { defaultRate } = listenerSettings();
@@ -5695,7 +5702,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
           // Resumed from the server's row (this device's own records read as version 0):
           // its version is the one this tab has seen. Stored before the book plays: its
           // spans open on it and go on it (`seenBase`).
-          if (r.progress.version > 0) {
+          if (!lands()) unchecked = true;
+          else if (r.progress.version > 0) {
             await ackVersion(
               connectionId,
               libraryId,
@@ -5746,7 +5754,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         if (known.newest?.finished) unfinish = true;
         // The server's own row, also when the page showed this device's newer place (a
         // record of this device's reads as version 0, and would acknowledge nothing).
-        if (known.row && known.row.version > 0 && usesListeningSync(connectionId)) {
+        if (known.row && known.row.version > 0 && usesListeningSync(connectionId) && lands()) {
           await ackVersion(
             connectionId,
             libraryId,

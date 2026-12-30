@@ -19,11 +19,12 @@ jest.mock('@/api/provider', () => {
   return { queryClient: new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } }) };
 });
 jest.mock('@/lib/network', () => ({ canAutoDownload: jest.fn(async () => false) }));
-let mockOnline = true;
+/** Undefined: the system has not said yet, and the server answers all the same. */
+let mockOnline: boolean | undefined = true;
 jest.mock('@/lib/device-online', () => ({
   ...jest.requireActual('@/lib/device-online'),
   watchDeviceOnline: (listener: (online: boolean) => void) => {
-    listener(mockOnline);
+    listener(mockOnline ?? true);
     return () => {};
   },
   isDeviceOnline: () => mockOnline,
@@ -56,14 +57,21 @@ function mockResolve(e: ListeningSpanEvent, device_id: string) {
   };
   const others = !!row && row.device_id !== device_id;
   const base = e.base_version;
-  if (row && base !== undefined && (base === 0 || (others && base !== row.version))) {
+  const diverged = !!row && base !== undefined && (base === 0 || (others && base !== row.version));
+  // The backstop: never for a span that diverged from a place its device had seen.
+  if (
+    row &&
+    (e.start === 'resume' || e.start === 'continue') &&
+    e.to_pos < row.position - 60 &&
+    !(diverged && base > 0)
+  )
+    return { id: e.id, status: 'not_applied', reason: 'resume_behind', other_place: place };
+  if (diverged) {
     if (e.to_pos > row.position) {
       const { position, device_id: from = '', updated_at } = row;
       apply({ position, device_id: from, device_name: '', updated_at });
       return { id: e.id, status: 'diverged', kept: 'event' };
     }
-    if (e.start === 'resume' && base === 0 && e.to_pos < row.position - 60)
-      return { id: e.id, status: 'not_applied', reason: 'resume_behind', other_place: place };
     return { id: e.id, status: 'diverged', kept: 'stored', other_place: place };
   }
   if (row && !(others && base === row.version) && e.ended_at <= row.updated_at)
@@ -72,7 +80,7 @@ function mockResolve(e: ListeningSpanEvent, device_id: string) {
   return { id: e.id, status: 'applied' };
 }
 const mockAnswer = <T>(answer: () => T) => {
-  if (!mockOnline) throw new NetworkError('offline');
+  if (mockOnline === false) throw new NetworkError('offline');
   return answer();
 };
 const mockClient = {
@@ -291,6 +299,44 @@ describe("another device's further place, past the end of a partial download", (
       device_id: expect.not.stringMatching('tablet'),
     });
     expect(mockToast).not.toHaveBeenCalled();
+  });
+
+  it('is not moved back by a start at that place, which the download alone cannot hold', async () => {
+    serverHas(true);
+    mockRow = at(500, now());
+    refresh();
+    await wait(60_000);
+    await startOffline(short(), 500);
+    engine.playOut();
+    await settle();
+    await comeBack(true);
+    await playOn();
+    expect(mockSent[0]).toMatchObject({ start: 'jump', base_version: 0 });
+    expect(mockRow).toMatchObject({ position: 500, device_id: 'tablet' });
+    expect(titles()).toEqual([OFFERED]);
+  });
+
+  it.each([
+    ['', true],
+    [' on a server without listening_sync', false],
+  ])('is not acknowledged by a resume that lands at the end of the part%s', async (_how, on) => {
+    serverHas(on);
+    mockRow = at(500, now());
+    await wait(60_000);
+    useDownloads.setState({ entries: { [contentKeyOf(ref)]: short() } });
+    mockOnline = undefined;
+    const { book, chapters } = short().manifest!;
+    await usePlayer.getState().playBook('c1', 2, book, chapters ?? undefined);
+    await settle();
+    engine.playOut();
+    await settle();
+    expect((await readMirror('c1', 2, 'B'))?.ack_version).toBeUndefined();
+    await wait(30_000);
+    expect(mockRow).toMatchObject({ position: 500, device_id: 'tablet' });
+    mockOnline = true;
+    await playOn();
+    expect(mockRow!.position).toBeGreaterThanOrEqual(500);
+    expect(titles().length).toBeGreaterThan(0);
   });
 
   it.each([
