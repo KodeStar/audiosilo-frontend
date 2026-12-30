@@ -52,12 +52,20 @@ export const endsBeforeBook = (
 ): boolean => !!endsBefore && trackIndexById(queue, trackIdOf(libraryId, endsBefore)) < 0;
 
 /** Whether whole-book `position` is in what `queue` plays: false past the downloaded part of a
- * `partial` queue, which can only land it at that part's end, and anywhere in one with a file of
- * unknown length (`audio` 0). */
-export const holdsPlace = (
-  queue: Pick<BookQueue, 'partial' | 'audio'>,
+ * `partial` queue, which can only land it at that part's end, and past the start of its first file
+ * of unknown length, from where whole-book seconds no longer tell the file. */
+export function holdsPlace(
+  queue: Pick<BookQueue, 'partial' | 'tracks'>,
   position: number,
-): boolean => !queue.partial || position <= queue.audio;
+): boolean {
+  if (!queue.partial) return true;
+  let end = 0;
+  for (const { duration } of queue.tracks) {
+    if (!duration) break;
+    end += duration;
+  }
+  return position <= end;
+}
 
 /** Default chapter length (seconds) used to synthesize markers for a long,
  * chapterless single-file book. Overridable per call (a user setting). */
