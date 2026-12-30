@@ -2027,6 +2027,18 @@ describe('adoptLoaded', () => {
         expectNothingSaved();
       });
 
+      it('plays on at the speed the book has there, one set while it stands included', async () => {
+        const rates = () => (mockSvc.setRate as jest.Mock).mock.calls.map(([r]) => r);
+        await adopt({ playing: false, askedAtEnd: false });
+        expect(usePlayer.getState().rate).toBe(1.5);
+        await usePlayer.getState().setRate(2);
+        await usePlayer.getState().toggle();
+        await untilCalled(mockSvc.load as jest.Mock);
+        await flushMicrotasks();
+        expect(usePlayer.getState().rate).toBe(2);
+        expect(rates().at(-1)).toBe(2);
+      });
+
       it('saves again from the first sound of a play paused before it', async () => {
         await adopt({ playing: false, askedAtEnd: true });
         await untilCalled(mockSvc.load as jest.Mock);

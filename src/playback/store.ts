@@ -7479,7 +7479,8 @@ async function playOnNow(
         past?.file ?? at + 1,
         undefined,
         undefined,
-        undefined,
+        // The speed it has: one set while it stood there unheard was saved nowhere (`quietAdopted`).
+        usePlayer.getState().rate,
         askedAt,
         started,
         unchecked,
