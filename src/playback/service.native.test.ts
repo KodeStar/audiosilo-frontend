@@ -190,7 +190,7 @@ describe('the native engine, Phase 6 events', () => {
   it("Android: a pause by another controller is told apart from the app's own", async () => {
     await setUp();
     const pause = jest.fn();
-    hearOutsidePresses({ pause, playAtEnd: jest.fn() });
+    hearOutsidePresses({ pause, playAtEnd: jest.fn(), toggleAtEnd: jest.fn() });
     send('onState', { state: 'loading', playWhenReady: true });
     send('onState', { state: 'paused', playWhenReady: false });
     expect(pause).not.toHaveBeenCalled();
@@ -201,7 +201,8 @@ describe('the native engine, Phase 6 events', () => {
   it("a play at a queue's end the store plays on from comes to it, once the binary is told", async () => {
     await setUp();
     const playAtEnd = jest.fn();
-    hearOutsidePresses({ pause: jest.fn(), playAtEnd });
+    const toggleAtEnd = jest.fn();
+    hearOutsidePresses({ pause: jest.fn(), playAtEnd, toggleAtEnd });
     // An older binary has no such call, and says nothing.
     holdPlayAtEnd(true);
     holdPlayAtEnd(false);
@@ -213,6 +214,11 @@ describe('the native engine, Phase 6 events', () => {
       expect(hold.mock.calls).toEqual([[true]]);
       send('onPlayAtEnd', {});
       expect(playAtEnd).toHaveBeenCalledTimes(1);
+      send('onPlayAtEnd', { toggles: false });
+      expect(playAtEnd).toHaveBeenCalledTimes(2);
+      expect(toggleAtEnd).not.toHaveBeenCalled();
+      send('onPlayAtEnd', { toggles: true });
+      expect([playAtEnd, toggleAtEnd].map((f) => f.mock.calls.length)).toEqual([2, 1]);
       holdPlayAtEnd(false);
       expect(hold).toHaveBeenLastCalledWith(false);
     } finally {
@@ -269,6 +275,44 @@ describe("the native engine's load", () => {
       ...book,
       load: expect.any(Number),
     });
+  });
+
+  // Its first reports name the new queue's file and place, before any state of its own.
+  it('tells no end of the queue it replaces, but still tells it once it failed', async () => {
+    const svc = await setUp();
+    send('onState', { state: 'ended', book });
+    const heard: string[] = [];
+    svc.subscribe((s) => heard.push(s.state));
+    (mockModule.load as jest.Mock).mockImplementationOnce(async (..._args: unknown[]) => {
+      const { load } = _args[4] as { load: number };
+      send('onProgress', { trackIndex: 1, position: 10, duration: 200, book, load });
+    });
+    await svc.load(tracks, 1, 10, [], book);
+    expect(heard).toEqual(['loading', 'ready']);
+    send('onState', { state: 'ended', book });
+    (mockModule.load as jest.Mock).mockRejectedValueOnce(new Error('no'));
+    await expect(svc.load(tracks, 0, 0, [], book)).rejects.toThrow('no');
+    expect(svc.getSnapshot().state).toBe('ended');
+  });
+
+  it('tells no replaced end while a later load is out, once the one before it failed', async () => {
+    const svc = await setUp();
+    send('onState', { state: 'ended', book });
+    let fail!: (err: Error) => void;
+    let land!: () => void;
+    (mockModule.load as jest.Mock)
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => (fail = reject)))
+      .mockImplementationOnce(() => new Promise<void>((resolve) => (land = resolve)));
+    const first = svc.load(tracks, 0, 0, [], book);
+    const second = svc.load(tracks, 1, 10, [], book);
+    const { load } = (mockModule.load as jest.Mock).mock.calls[1][4];
+    fail(new Error('no'));
+    await expect(first).rejects.toThrow('no');
+    send('onProgress', { trackIndex: 1, position: 10, duration: 200, book, load });
+    expect(svc.getSnapshot()).toMatchObject({ state: 'loading', trackIndex: 1, position: 10 });
+    land();
+    await second;
+    expect(svc.getSnapshot().state).toBe('ready');
   });
 
   it('keeps to four arguments on an older binary (more would throw there)', async () => {

@@ -4261,7 +4261,8 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
   and it carries its `BookRef` so native compares fields instead of decoding the id. Covers are
   files the app wrote (`car-artwork.ts`), never URLs. **Play specs are Android only**: a
   downloaded book's item carries `file://` tracks with NO headers, its chapter clips, its start
-  (`resumeStart`) and rate, so the service can start it with no JS; no session token ever
+  (`resumeStart`) and rate, and `endsEarly` when the download lacks the book's last file, so the
+  service can start it with no JS; no session token ever
   leaves expo-secure-store for the car.
 - **`car-controller.ts`** (`startCarSync`, from the root layout and the car task; a no-op on the
   web and on a binary without the car functions) **builds the full snapshot only once a car has
@@ -4410,7 +4411,8 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
   (the book, the file by path and index, the seconds in it) in a prefs file of its own
   (`audiosilo.liveplace`), every 10 s while it plays and at once on a play, a pause and a seek
   (`LivePlaceRecorder`); the end of the book, an emptied player (JS's `reset`: a stop, a
-  finish) and the app's own `load` drop it. A resumption (`CarSnapshot.resumable(live)`, read
+  finish) and the app's own `load` drop it, and the end of a partial download the service
+  started keeps it there ("Played out before JS took over", below). A resumption (`CarSnapshot.resumable(live)`, read
   by `ResumptionReceiver`, `onPlaybackResumption` and the placeholder's title) starts that book
   when the snapshot lists it with a play spec, else the book `resume` names. On that book the
   later place wins: the live place is stamped when saved (`savedAt`, the device's clock) and
@@ -4511,11 +4513,50 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     (`onPauseAsked`) ends the play-on below while it asks the server (on the web only: Android tells
     of the app's own pause too, late enough to end a Play pressed since; it tells of a pause by any
     other controller apart, `onRemotePause`, which the store takes as the app's own pause while it
-    plays on or a start loads: `outside-presses.ts`, fe#723). On the phones the store tells the engine that a play at that end is its own to make
+    plays on, a start loads or a play it asked for is not heard yet: `outside-presses.ts`, fe#723).
+    On the phones the store tells the engine that a play at that end is its own to make
     (`holdPlayAtEnd`): a Play by any controller but the app then starts nothing there and comes to the
     store (`onPlayAtEnd`, fe#729: Media3 answered it with the last file again before JS heard, and
     iOS had nothing left to play). iOS tells of any press there, one button toggling, so a second one
     ends the play-on; Android's Play turns off nothing, the next book's start included.
+    **A headset's pause and play/pause keys there on Android** (`EndKeys`, from
+    `LibraryCallback.onMediaButtonEvent`, fe#748): Media3 takes an ended player for a stopped one, so
+    its session offers a play and no pause. Until its notification controller connects (some 0.45 s
+    after the service starts) it leaves a pause key to Android, which drops one the session does not
+    offer: taken by `EndKeys.takesPause` instead. A play/pause key it makes a play, 0.3 s late (the
+    double-tap window): noted as it goes down, it ends a play still asked for, by the service
+    (`EndAsk`) or by JS once it holds that end (`onPlayAtEnd` with `toggles`), and asks for one
+    otherwise. A stop is not lost. With nothing loaded (the service restarted alone) a play/pause key
+    starts nothing at all: Media3 resumes only for a play.
+    **How long it stands**: exactly as long as the engine's own word is `ended`, so the native
+    bridge re-emits no other state for it (a speed set there, a load's first place): `adoptNow`
+    seeds the bridge with `ended` (`adoptPlace`), and `NativePlaybackService.load` takes the end of
+    the queue it replaces out of the snapshot, or the new queue's first tick finishes the book. An
+    ended Android engine still wants to play, so nothing is loaded there but for a play: removing
+    the download commits the stream for the next press (a fault, `switchCurrentBookSource`; a move
+    back from there shows its place, `showPlace`), and a new copy is loaded with the engine paused
+    first. The server telling the book's end while a queue built without it plays makes that queue
+    partial in place (`markPartial`).
+    **Played out before JS took over** (Android, fe#748): with the app ended, a headset's Play
+    resumes a book waiting at its download's end in the service alone, which reaches that end before
+    the JS it boots listens, so no `ended` ever reaches the store. The service knows such a queue by
+    itself (`CarPlaySpec.endsEarly`, on its items as `KEY_ENDS_EARLY`): a Play by any other
+    controller starts nothing there from the first press on, the live place stays, and the ask
+    is kept for JS for 30 s or until a pause (`EndAsk`). `getLoadedBook` then says `ended` and
+    `askedAtEnd`: `adoptNow` stands at `atPartialEnd` and holds the presses, and with a play still
+    asked it goes on as a press there does (`playOnAdopted`; offline, the notice). The service never
+    streams the rest itself: a spec holds no token. That place was never checked against the server,
+    so the start it goes on with is a `resume` (`playBook`'s `goesOn`; past a file of unknown
+    length a `jump`, as any play going on there): it acknowledges no other device's row, and its
+    `playing` runs the pick-up check. Nothing saves its place before that (`quietAdopted`, which the
+    start takes over), nor a speed set there, so the start is given the store's. A place this device
+    left past that end (it had streamed on) lands there too, in the service as in an offline start,
+    so a play-on starts at this device's own record when that is in a later file (`savedPastPart`),
+    else at the next file's start. The download gaining that file while the book stands there
+    unheard (removed, then downloaded again) takes the book to that record too (`ownPlaceIn` in
+    `switchCurrentBookSource`), and a play still asking its server through either change goes on.
+    And the live place kept at that end (`LivePlace.atEnd`) never takes the book back from a later
+    file a spec has by then.
     **Online again in the same session** it streams on
     (`playOnPastPart`): a Play pressed at that end, or the engine reaching it with the device
     online and the server marked reachable, asks the server's chapters (for
@@ -4541,8 +4582,10 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     `kept-offline.ts`), once per length, so one refused again stays on the list. The end
     credits' Play now never finishes such a book by its place (`queueEndsBook`): it
     stops, unfinished. Regression tests: `store-adopt.test.ts`, `store-listening.test.ts`
-    (its length), `end-credits.test.tsx`, `listening-outbox.test.ts` (span recovery, the
-    resend), `downloads/store.test.ts` (`endsBefore`, `bookDuration`).
+    (its length, the play going on), `store-partial-end.test.ts` (the store over the real bridge and
+    Android's engine as it reports, `src/testing/android-engine.ts`), `EndAskTest.kt`,
+    `EndKeysTest.kt`, `LivePlaceTest.kt`, `end-credits.test.tsx`, `listening-outbox.test.ts`
+    (span recovery, the resend), `downloads/store.test.ts` (`endsBefore`, `bookDuration`).
 - **CarPlay and the UIScene life cycle** (`plugins/withCarPlay.js`, tested over the SDK 58
   AppDelegate fixture `plugins/__fixtures__/app-delegate-sdk58.ts` by `withCarPlay.test.ts`).
   The SDK 58 template is already a scene app: its AppDelegate only builds the React Native

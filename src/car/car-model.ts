@@ -10,7 +10,7 @@ import { contentKeyOf } from '@/lib/content-key';
 import type { FilePlace } from '@/lib/paths';
 import { bookTitle } from '@/lib/paths';
 import { progressFractionRemaining } from '@/lib/progress-view';
-import { buildBookQueue, locateBookPlace } from '@/playback/book-queue';
+import { buildBookQueue, endsBeforeBook, locateBookPlace } from '@/playback/book-queue';
 import { localFromManifest, resumeStart } from '@/playback/book-source';
 import type { ResumeLookup } from '@/playback/progress-sync';
 import { bookSpeed, formatTimeLeft, timeLeft } from '@/playback/time-left';
@@ -66,6 +66,10 @@ export type CarPlaySpec = {
    * book wins over the spec's only when it is newer, a spec with none counting as older
    * (`CarPlaySpec.at`). */
   placeSavedAt?: number;
+  /** The download lacks the book's last file (`endsBeforeBook`): a play pressed at the end of
+   * these tracks never starts the last one over, JS plays on from there (fe#748). Absent: they
+   * end where the book does. */
+  endsEarly?: true;
 };
 
 export type CarItem = {
@@ -331,6 +335,7 @@ export function playSpec(
     positionInTrack,
     rate: paused ? paused.rate : bookSpeed(saved?.playback_speed, defaultRate),
     ...(placeSavedAt === undefined ? {} : { placeSavedAt }),
+    ...(endsBeforeBook(queue, ref.libraryId, manifest.endsBefore) ? { endsEarly: true } : {}),
   };
 }
 

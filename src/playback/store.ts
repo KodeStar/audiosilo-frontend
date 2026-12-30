@@ -41,7 +41,9 @@ import {
   buildBookQueue,
   chapterAt,
   fileOf,
+  endsBeforeBook,
   filePlaceIn,
+  fileStartsOf,
   endsShortOfBook,
   fileDurationOf,
   FINISHED_TOLERANCE,
@@ -57,6 +59,7 @@ import {
   trackIdOf,
   trackIndexById,
   type BookQueue,
+  type FileSpec,
   type FilePlaceAt,
 } from './book-queue';
 import {
@@ -674,9 +677,14 @@ let swapHold: {
  * `playing` (one reported while the reload's load holds the store only once the reload's own
  * play stands) and by `userMoved` (every book switch is one). Also set for a paused book the
  * removal of its download reloads onto the stream (`switchCurrentBookSource`): nothing was
- * heard there since its pause saved the place.
+ * heard there since its pause saved the place. And for one adopted at the end of its partial
+ * download (fe#748), until it plays on (`playOnNow`): the start that plays on takes it over, so
+ * one paused or failed before a sound saves nothing either.
  */
 let quietAdopted: string | null = null;
+/** The quiet place is the end of a partial download the service played out (`adoptNow`), not
+ * where the listener left the book: this device's own record can be further on (`ownRecordOf`). */
+let quietAtPartialEnd = false;
 const heldBySwap = (np: NowPlaying, trackIndex: number) =>
   swapHold !== null && swapHold.nowPlaying === np && trackIndex !== swapHold.trackIndex;
 /** The engine and store agree on file indexes again (on a refusal both still stream). */
@@ -1032,6 +1040,7 @@ function choosePlaceHere() {
   localMoves++;
   cancelTabSwapMoves();
   quietAdopted = null;
+  quietAtPartialEnd = false;
   otherTabPlayed = null;
   placeChosen = true;
 }
@@ -1130,7 +1139,10 @@ type PlayerState = {
    * for among the listener's presses (`startPressed`), else now. `connectionId` is the
    * server this book is loaded through - it scopes saves, downloads and invalidations.
    * `startSpeed` plays it at that speed; without it the book plays at its saved speed
-   * (else the default), also when it starts at an explicit place. */
+   * (else the default), also when it starts at an explicit place. `goesOn`: the start file is no
+   * place the listener chose but where an adopted book's own play goes on, and that place was never
+   * checked against the server (`quietAdopted`): it acknowledges no row of another device's, and is
+   * checked as it plays, as an adoption's is. */
   playBook: (
     connectionId: string,
     libraryId: number,
@@ -1143,6 +1155,7 @@ type PlayerState = {
     superseded?: () => boolean,
     askedAt?: number,
     press?: StartPress,
+    goesOn?: boolean,
   ) => Promise<void>;
   /** The app's Play/Pause press. Its pause stops whatever the engine plays, another book not
    * adopted included (`pauseOwnBook`). A play counts as the listener's last press
@@ -2298,6 +2311,13 @@ function placeNow(
   };
 }
 
+/** Where the loaded book is as `np`, the same book's next queue, takes its place; null when another
+ * book is loaded. */
+function prevPlaceOf(np: NowPlaying): SpanEnd | null {
+  const { nowPlaying, snapshot } = usePlayer.getState();
+  return nowPlaying && sameBook(nowPlaying, np) ? placeNow(nowPlaying, snapshot).end : null;
+}
+
 /** A span end as a place in `np`'s play order: its whole-book seconds and its file's index
  * (-1 for none, or one the queue lacks: whole-book seconds alone then, `placeBehind`). */
 function inPlayOrder(np: NowPlaying, end: SpanEnd): FilePlaceAt {
@@ -3039,10 +3059,33 @@ function serverLengthOf(
   return names ? chapters.duration : 0;
 }
 
+/** `queue` ends where the download over `manifest` does, short of its book (`endsBefore`): its end
+ * is a pause and no finish from here. `chapters` as in `serverLengthOf`. */
+function markPartial(
+  queue: BookQueue,
+  libraryId: number,
+  manifest: DownloadManifest | undefined,
+  chapters?: ChaptersResponse,
+) {
+  if (!endsBeforeBook(queue, libraryId, manifest?.endsBefore)) return;
+  queue.partial = { bookDuration: serverLengthOf(manifest, chapters) };
+}
+
 /** The engine last reported the end of such a queue (the store reads it as `paused`): a
- * play there has nothing to play. False again with the engine's next other state (a move
- * back, another book). */
+ * play there has nothing to play. It stands for as long as the engine's own word is `ended`, and
+ * ends with its next other state (a move back, another book). So the bridge's state has to be the
+ * engine's own in every report, one the engine did not send included (a speed set, a load's first
+ * place): `adoptNow` gives it the end it adopts, and a load takes the end of the queue it replaces
+ * from it (`NativePlaybackService.load`). While a fault holds the reports off, it stays
+ * until a move shows its place (`showPlace`). */
 let atPartialEnd = false;
+
+/** Whether the book stands at that end (`atPartialEnd`), and with it whether a play pressed there
+ * outside the app is the store's to make (`holdPlayAtEnd`). */
+function standAtPartialEnd(stands: boolean): void {
+  atPartialEnd = stands;
+  holdPlayAtEnd(stands);
+}
 
 /** Where the store last asked the engine to be (a load, a seek, a track jump), in file
  * coordinates, until the engine has played on from there (`PLAYED_ON` seconds into that file)
@@ -3135,6 +3178,10 @@ const faultHoldMs = () => (Platform.OS === 'web' ? 0 : FAULT_HOLD_MS);
  * lands. */
 let faultedBook: NowPlaying | null = null;
 let faultPause = { resolved: false, stopped: false };
+/** The book kept at its end, or its partial download's, on the stream when that download went
+ * (`switchCurrentBookSource`): faulted, its engine still holds the removed files, until it takes a
+ * move or a load of the store's (`engineTakes`). */
+let filesGone: NowPlaying | null = null;
 /** Does `state` say the engine stopped: neither playing nor about to (a load's `ready` with
  * its play on the way, a buffer)? */
 const stoppedState = (state: PlaybackState) => state === 'paused' || state === 'ended';
@@ -3216,6 +3263,9 @@ function showPlace(np: NowPlaying, trackIndex: number, position: number, faulted
   // Faulted before the snapshot is told: its subscribers read the place as the fault's
   // (`showsFaultPlace`).
   markFaulted(np, faulted);
+  // Off a partial download's end: a Play reloads the book here. One outside the app still comes to
+  // the store (`holdPlayAtEnd`), as the engine stays at that end until it does.
+  atPartialEnd = false;
   placeShown(np, trackIndex, position);
 }
 
@@ -3399,6 +3449,7 @@ async function engineTakes<T>(ask: EngineAsk, move: Promise<T>): Promise<T> {
     // book brings the fault back when refused. Not an ask from before the fault was called
     // off (its move landed before the place the engine faulted at).
     if (calledOff && ask.seq >= calledOff.from) calledOff = null;
+    if (filesGone === ask.np) filesGone = null;
     return taken;
   } catch (err) {
     if (pendingSeek === ask) {
@@ -3474,8 +3525,9 @@ async function listenerMove(
   // A book kept at its end on the stream when its download went (`switchCurrentBookSource`):
   // the engine still holds the download's items, in their order, and the fault that has the
   // next press reload the stream is held by no error (`reportsUnheard`), so an ask would end
-  // it. The engine is not asked: the move shows its place, the fault kept.
-  if (loadedFaulted() && usePlayer.getState().snapshot.state === 'ended') {
+  // it. The engine is not asked: the move shows its place, the fault kept. So at the end of a
+  // partial download that went, for every move until a press (`filesGone`).
+  if (loadedFaulted() && (usePlayer.getState().snapshot.state === 'ended' || filesGone === np)) {
     dropSeeks();
     if (usePlayer.getState().nowPlaying === np) showPlace(np, trackIndex, position, false);
     return;
@@ -4879,8 +4931,7 @@ async function createService(): Promise<PlaybackService> {
     // The end of a download that lacks the rest of its book (an adoption offline, D3, fe#185)
     // is a pause there with a notice, never the book's end: no credits, no finish.
     const partialEnd = state === 'ended' && endsPartial(usePlayer.getState().nowPlaying);
-    atPartialEnd = partialEnd;
-    holdPlayAtEnd(partialEnd);
+    standAtPartialEnd(partialEnd);
     if (partialEnd) state = 'paused';
     // A start pressed off while its load is on its way (`pressDuringStart`): until it lands the
     // engine still holds the book that load replaces (a Cast receiver plays it on, its queue's
@@ -5021,7 +5072,9 @@ async function createService(): Promise<PlaybackService> {
     // rest, when its server answers; else the listener is told. A network still unknown counts
     // as none here, as it does for the queue (`offlineShort` in `playBook`): a play-on would
     // only load the same short queue again, at its end.
-    if (partialEnd && prev.state !== 'paused') {
+    // Nor from a book that showed its own end, told only since that more follows (`markPartial`):
+    // it waits for a press.
+    if (partialEnd && prev.state !== 'paused' && prev.state !== 'ended') {
       const cid = usePlayer.getState().nowPlaying?.connectionId ?? '';
       if (isDeviceOnline() && isReachable(cid) && resolveClient(cid)) {
         void playOnPastPart(false).then((on) => {
@@ -5102,7 +5155,10 @@ async function createService(): Promise<PlaybackService> {
         // Playing again: its place is new from here. Not a play the engine reports while an
         // adoption's reload holds the store (still the old order's, and a paused one is paused
         // again once loaded): `reloadAdopted` clears it once its own play stands.
-        if (quietAdopted !== usePlayer.getState().loadingBook) quietAdopted = null;
+        if (quietAdopted !== usePlayer.getState().loadingBook) {
+          quietAdopted = null;
+          quietAtPartialEnd = false;
+        }
         // The span the transition above could not open while that held the place opens
         // now (a no-op with one open).
         openListeningSpan();
@@ -5181,6 +5237,12 @@ async function createService(): Promise<PlaybackService> {
     // The ended engine would only start its last file over (fe#729).
     if (!pressableStart() && standsAtPartialEnd()) {
       quietly(playPastPartialEnd(bookPlayPressed(nowPlaying.connectionId)));
+      return true;
+    }
+    // Moved back from an end whose download went (`filesGone`): the element holds only the removed
+    // file, whose play fails or starts it over. Reloaded where the book shows, as by a press.
+    if (!pressableStart() && filesGone === nowPlaying && loadedFaulted()) {
+      quietly(usePlayer.getState().retry(bookPlayPressed(nowPlaying.connectionId)));
       return true;
     }
     // The engine owns this start. An early OS pause or an autoplay refusal remains a
@@ -5357,25 +5419,32 @@ async function createService(): Promise<PlaybackService> {
     }
   });
   // Android: the listener paused outside the app while the store is about to play: past a partial
-  // download, or a start whose book is on its way into the engine. Taken as the app's own press,
-  // or that play would sound over it.
+  // download (one adopted there still waiting for its network included), or a start whose book is on
+  // its way into the engine. Or it just asked for one, not heard yet (`startingPlayback`): the pause
+  // may have reached the engine ahead of that play. Taken as the app's own press, or that play
+  // would sound over it.
+  const pressedPause = () => {
+    if (svc.isCasting?.()) return;
+    if (!playingOn && !adoptedPlayWaits && !pressableStart() && !startingPlayback) return;
+    quietly(usePlayer.getState().pause());
+  };
+  const pressedAtEnd = (toggles: boolean) => {
+    const { nowPlaying, snapshot, toggle } = usePlayer.getState();
+    if (!nowPlaying || svc.isCasting?.()) return;
+    const plays =
+      isTransportLiveState(snapshot.state) || (!!pressableStart()?.play && wantsPlayback);
+    if (toggles && adoptedPlayWaits) pressedPause();
+    else if (toggles || !plays) quietly(toggle());
+  };
   hearOutsidePresses({
-    pause: () => {
-      if (svc.isCasting?.() || (!playingOn && !pressableStart())) return;
-      quietly(usePlayer.getState().pause());
-    },
+    pause: pressedPause,
     // Play at the end of a partial download, which the engine would answer with its last file
     // again (Android) or not at all (iOS): streamed on, as from the app (fe#729). iOS tells of its
-    // one play/pause button, so a second press while the server is asked ends the play-on. Android
-    // tells of a Play, which never turns off the next book's start, about to play over that end:
-    // the paused end shows until the engine reports its load.
-    playAtEnd: () => {
-      const { nowPlaying, snapshot, toggle } = usePlayer.getState();
-      if (!nowPlaying || svc.isCasting?.()) return;
-      const plays =
-        isTransportLiveState(snapshot.state) || (!!pressableStart()?.play && wantsPlayback);
-      if (Platform.OS === 'ios' || !plays) quietly(toggle());
-    },
+    // one play/pause button, so a second press while the server is asked ends the play-on, and so
+    // does a headset's play/pause key on Android. Its Play never turns off the next book's start,
+    // about to play over that end: the paused end shows until the engine reports its load.
+    playAtEnd: () => pressedAtEnd(Platform.OS === 'ios'),
+    toggleAtEnd: () => pressedAtEnd(true),
   });
   // Native: the OS changed the speed and the engine already runs at it. Only a speed
   // outside the app's range goes back to the engine, clamped.
@@ -5426,6 +5495,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     superseded,
     pressedAt,
     pressedStart,
+    goesOn = false,
   ) => {
     // Only the person listening's books (Phase 8, `mayActFor`): every way a book starts
     // comes through here, so none can save to another person's account.
@@ -5534,10 +5604,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       // A download that ends before its book does (`endsBefore`, D3, fe#185), played without
       // the rest (offline, from the download's own copy): its end is a pause. A queue
       // streaming the rest from the server holds that file.
-      const endsBefore = local ? dl?.manifest.endsBefore : undefined;
-      if (endsBefore && trackIndexById(queue, trackIdOf(libraryId, endsBefore)) < 0) {
-        queue.partial = { bookDuration: serverLengthOf(dl?.manifest, chapterData) };
-      }
+      if (local) markPartial(queue, libraryId, dl?.manifest, chapterData);
       // Build the loaded book after the place reads so its streams use the current token.
       const loadedBook = (): NowPlaying => {
         const now = clientNow();
@@ -5549,20 +5616,21 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       let startAt = startBookPosition ?? 0;
       // An explicit chapter or a resumed save can name its file in any queue order.
       let startFile = typeof startTrack === 'object' ? startTrack : undefined;
+      // The listener's own place, unlike a resume's or one the book's own play goes on at.
+      const chosen = !goesOn && (startBookPosition !== undefined || startTrack !== undefined);
       // Why the first span begins: an explicit place is a deliberate move (0: starting again).
-      let start: ListeningStart =
-        startBookPosition === undefined && startTrack === undefined
-          ? 'resume'
-          : startBookPosition === 0 || (startBookPosition === undefined && startTrack === 0)
-            ? 'restart'
-            : 'jump';
+      let start: ListeningStart = !chosen
+        ? 'resume'
+        : startBookPosition === 0 || (startBookPosition === undefined && startTrack === 0)
+          ? 'restart'
+          : 'jump';
       let unfinish = false;
       const askedSpeed = startSpeed !== undefined && startSpeed > 0;
       // 1x for a kids profile, else the listener's setting (`listenerSettings`).
       const { defaultRate } = listenerSettings();
       let speed = clampRate(askedSpeed ? startSpeed : defaultRate);
       // The replay guard (fe#198): set below when the resume could not be checked.
-      let unchecked = false;
+      let unchecked = goesOn;
       // The stamp of the record a resume loaded its place from (`lastCapture`, below).
       let resumedStamp: string | undefined;
       // The server's place still to come for a downloaded book that stopped waiting for it.
@@ -5665,10 +5733,12 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         const known = await knownProgress(connectionId, libraryId, book.rel_path);
         const saved = known.newest?.playback_speed ?? 0;
         if (!askedSpeed && saved > 0) speed = clampRate(saved);
-        if (known.newest?.finished) unfinish = true;
+        // Of a play going on, only the speed: another device's place, or its finish, is the pick-up
+        // check's to follow.
+        if (known.newest?.finished && chosen) unfinish = true;
         // The server's own row, also when the page showed this device's newer place (a
         // record of this device's reads as version 0, and would acknowledge nothing).
-        if (known.row && known.row.version > 0 && usesListeningSync(connectionId)) {
+        if (chosen && known.row && known.row.version > 0 && usesListeningSync(connectionId)) {
           await ackVersion(
             connectionId,
             libraryId,
@@ -5688,10 +5758,20 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
               positionInTrack: 0,
             }
           : locateBookPlace(queue, libraryId, startAt, startFile);
-      if (typeof startTrack === 'object')
+      if (chosen && typeof startTrack === 'object')
         start = index === 0 && positionInTrack === 0 ? 'restart' : 'jump';
       const nowPlaying = loadedBook();
+      const was = goesOn ? prevPlaceOf(nowPlaying) : null;
       leaveLoaded(request);
+      if (goesOn) {
+        // Never looked up: its `playing` asks the server, as an adopted book's does, and nothing
+        // saves it until then (one paused or failed first would be dated now).
+        pausedAt = 0;
+        quietAdopted = contentKeyOf(nowPlaying);
+        // Its first span goes on from there: past a file of unknown length, as a `jump`
+        // (`openListeningSpan`).
+        if (was) lastSpanEnd = { key: contentKeyOf(nowPlaying), to: was };
+      }
       // The position we actually resumed from (covers resume, bookmark jump and startTrack);
       // the save guard won't let progress regress below it without a deliberate seek.
       resumeFloor = {
@@ -5715,7 +5795,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         : null;
       nextStart = start;
       // A resume is the place the book was left at; an explicit place is the listener's own.
-      placeChosen = startBookPosition !== undefined || startTrack !== undefined;
+      placeChosen = chosen;
       unfinishDue = unfinish && usesListeningSync(connectionId);
       finishSent = null;
       playedOut = null;
@@ -5923,6 +6003,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
   },
 
   pause: async () => {
+    // A play already asked of the engine, which has reported nothing of it yet.
+    const starting = startingPlayback;
     pausePressed();
     stopPlayOnThroughStall();
     clearPlaybackIntent();
@@ -5939,8 +6021,9 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
     if (pickUpWait) settlePickUpWaitPaused();
     if (st !== 'playing' && st !== 'loading') {
       // The store's book shows paused while the engine plays another book (the car's, not
-      // adopted, `otherBookNotAdopted`): the sound stops all the same.
-      if (engineOtherBookPlays()) await svc.pause();
+      // adopted, `otherBookNotAdopted`): the sound stops all the same. So does a play on its way
+      // to the engine, the book still shown paused.
+      if (starting || engineOtherBookPlays()) await svc.pause();
       return;
     }
     // Shown paused at once, as a press turns it off: a Cast receiver says nothing of the queue
@@ -6716,12 +6799,18 @@ function commitSourceSwap(
  * The web copy follows the stream within the same file. A move that needs a different
  * file or a Cast transition retries from the place and route the listener reached.
  * A stop, a replacement book or a copy that never became playable ends the attempt.
+ *
+ * A book adopted at the end of its partial download and not heard since goes to this device's
+ * own later place (`own`, read first) when the download now holds that file (`ownPlaceIn`).
  */
-async function switchCurrentBookSource() {
+async function switchCurrentBookSource(own?: ProgressSave | null): Promise<void> {
   const state = usePlayer.getState();
   const { nowPlaying, snapshot } = state;
   if (!nowPlaying) return;
   const toStream = !downloadedEntryOf(nowPlaying);
+  const atQuietEnd = () => quietAtPartialEnd && quietAdopted === contentKeyOf(nowPlaying);
+  if (own === undefined && !toStream && atQuietEnd())
+    return switchCurrentBookSource(await ownRecordOf(nowPlaying));
   if (toStream && !nowPlaying.queue.tracks.some((t) => t.local)) return;
   // Its place is still to be read, and the engine holds nothing of it: the download would be
   // loaded at 0:00, where a play from the lock screen starts and saves it. Retry looks the place
@@ -6792,12 +6881,46 @@ async function switchCurrentBookSource() {
   }
 
   // A book at its end plays nothing: the stream is committed for the next press, which
-  // reloads it (`faultedBook`), and no load runs the end of the book again.
-  if (toStream && usePlayer.getState().snapshot.state === 'ended') {
+  // reloads it (`faultedBook`), and no load runs the end of the book again. Nor one at its
+  // partial download's end: the ended engine still wants to play, so a load would go on by itself,
+  // or start the last file over (`playOnNow` goes on, for a press).
+  const played = usePlayer.getState().snapshot.state === 'ended';
+  // A play going on from that end still asks its server: the commit takes the book from under it
+  // (`playOnNow`), so it is asked again on what the book has now.
+  const goesOn = playingOn !== null && playingOn.np === nowPlaying && playingOn.due();
+  if (toStream && (played || standsAtPartialEnd())) {
     const moved = commitSourceSwap(nowPlaying, swap);
-    if (moved) markFaulted(moved, false);
+    if (!moved) return;
+    markFaulted(moved, false);
+    filesGone = moved;
+    const { snapshot: now } = usePlayer.getState();
+    // The spinner of the play the commit ended.
+    if (now.state === 'loading') usePlayer.setState({ snapshot: { ...now, state: 'paused' } });
+    if (goesOn) await playPastPartialEnd();
     return;
   }
+
+  // Loaded there as an adoption's reload is: still quiet, and checked as it plays.
+  const place = own && !toStream && atQuietEnd() ? ownPlaceIn(nowPlaying, queue, own) : null;
+  if (place) {
+    const landed = commitSourceSwap(nowPlaying, { ...swap, ...place }, true);
+    if (!landed) return;
+    standAtPartialEnd(false);
+    const playing = wantsPlayback || goesOn;
+    usePlayer.setState({
+      loadingBook: contentKeyOf(landed),
+      snapshot: {
+        ...snapshot,
+        state: playing ? 'loading' : 'paused',
+        trackIndex: place.index,
+        position: place.positionInTrack,
+        duration: fileDurationOf(queue, place.index, 0),
+      },
+    });
+    return reloadAdopted(svc, landed, place, usePlayer.getState().rate, playing);
+  }
+  // The copy made again holds what that play asks its server for: played from there.
+  if (goesOn && !toStream) return state.retry(Date.now());
 
   // The engine reports the download's track index before its swap or load returns: a load
   // from its call, a gapless swap from its switch (the stream reports its own until then).
@@ -6853,6 +6976,10 @@ async function switchCurrentBookSource() {
       // A play goes on through the load as a start's does: iOS's `load` pauses the player,
       // and that pause must read as the load's, not the listener's (`reloadAdopted`).
       if (wantsPlayback) beginPlaybackAttempt(playAskedAt, playIntent);
+      // The ended engine still wants to play, and Android's load keeps that. So does one whose
+      // files went at that end, the book moved back from it since (`filesGone`). Not waited for:
+      // the calls reach the engine in order, and no other start gets in between.
+      else if (standsAtPartialEnd() || filesGone === nowPlaying) quietly(svc.pause());
       const load = () => {
         const loading = svc.load(
           queue.tracks,
@@ -6934,7 +7061,9 @@ async function switchCurrentBookSource() {
  *   a resumption started it a moment ago) is that asked play, followed as a press is
  *   (`loading`, the stall watchdog), its span and save loop from its `playing`; a paused one
  *   saves nothing until it plays (its place is the engine's, already saved by whoever played
- *   it, and a save now would date that place as new);
+ *   it, and a save now would date that place as new), and one played out at the end of a partial
+ *   download stands there as the store's own does (`atPartialEnd`), its play going on past it
+ *   when it was asked a moment ago (`playOnAdopted`, fe#748);
  * - the place reconcile's pick-up check (`onPickedUpAgain`): at once for a playing book,
  *   before its first save, and on the next play for a paused one, since the engine's place
  *   was never checked against the server (a car start plays its snapshot's place).
@@ -7106,16 +7235,22 @@ async function adoptNow(
   if (local && !served) {
     if (loaded.files?.length && !loaded.currentFile) noteDownloadEnd(ref, loaded.files);
     const last = engineIds?.[engineIds.length - 1];
-    const endsBefore = downloadedEntryOf(ref)?.manifest.endsBefore;
     partial =
       (last !== undefined && trackIndexById(queue, last) < 0) ||
-      (!!endsBefore && trackIndexById(queue, trackIdOf(libraryId, endsBefore)) < 0);
+      endsBeforeBook(queue, libraryId, downloadedEntryOf(ref)?.manifest.endsBefore);
     if (partial) queue.partial = { bookDuration: serverLengthOf(downloadedEntryOf(ref)?.manifest) };
   }
   // The engine's place is past the downloaded part: it stays paused at that part's end, and
   // the listener is told why (a play there would end at once).
   const pastPart = partial && !!reload?.beyond;
-  const playing = loaded.playing && !pastPart;
+  // Played out at the downloaded part's end before the store took the book (Android: a headset's
+  // Play of a book waiting there, after the app was killed, fe#748), its `ended` told to nobody.
+  // One told while the read above was on its way counts too.
+  const playedOutHere =
+    partial &&
+    !reload &&
+    (!!loaded.ended || (loaded.playing && svc.getSnapshot().state === 'ended'));
+  const playing = loaded.playing && !pastPart && !playedOutHere;
   // Asked to play and not playing yet (the car, a headset or a resumption started it a moment
   // ago, and it still loads): the asked play, followed as a press of this book's (`loading`,
   // the stall watchdog from here), not a `playing` with nothing heard and no watchdog. The
@@ -7149,7 +7284,9 @@ async function adoptNow(
   // up again: a paused one on its next play (how long it has been paused is unknown), a
   // playing one at once, below (a reloaded one on its next `playing`).
   pausedAt = playing && !startsLoading ? null : 0;
-  svc.adoptPlace?.(snapshot);
+  // The bridge keeps the engine's own word of an end the store shows as a pause (`atPartialEnd`):
+  // told as `paused`, a speed set there read as the engine having left it.
+  svc.adoptPlace?.(playedOutHere ? { ...snapshot, state: 'ended' } : snapshot);
   const nowPlaying = nowPlayingOf(loaded, book, queue, api, local);
   // A removal during the service read could not see this book yet. Reload its stream
   // once the adoption has set the place and play intent.
@@ -7180,7 +7317,15 @@ async function adoptNow(
   // A speed outside the app's range (set by another controller while no JS listened) goes
   // back to the engine clamped, as `onRateChange` does: the store says what plays.
   if (rate !== loaded.rate) void svc.setRate(rate);
-  if (asked) {
+  if (playedOutHere) {
+    // As the engine's own end there reads (`onReport`): a play pressed there is the store's, and
+    // the one that ran to it goes on. The place was never checked against the server: nothing
+    // saves it until then.
+    standAtPartialEnd(true);
+    quietAdopted = contentKeyOf(nowPlaying);
+    quietAtPartialEnd = true;
+    if (loaded.askedAtEnd || loaded.playing) quietly(playOnAdopted(nowPlaying));
+  } else if (asked) {
     // Its `playing` opens the span and runs the pick-up check, as a press's does.
     beginPlaybackAttempt();
   } else if (playing) {
@@ -7295,6 +7440,23 @@ async function playPastPartialEnd(askedAt?: number): Promise<void> {
   if (!(await playOnPastPart(true, askedAt))) tellPartialEnd();
 }
 
+/** A book adopted at that end with its play still asked (Android, `LoadedBook.askedAtEnd`) plays on
+ * as a press there does. The app may only just have started for it: the device's first network
+ * reading is waited for (`waitForDeviceOnline`), unless a press or another start came meanwhile. */
+async function playOnAdopted(np: NowPlaying): Promise<void> {
+  const askedAt = Date.now();
+  const press = noPress();
+  const due = playOnDue();
+  adoptedPlayWaits = true;
+  await waitForDeviceOnline().finally(() => (adoptedPlayWaits = false));
+  if (usePlayer.getState().nowPlaying !== np || !standsAtPartialEnd()) return;
+  if (due() && !overtaken(press)) await playPastPartialEnd(askedAt);
+}
+
+/** `playOnAdopted` waits for that reading: a pause from outside the app still ends its play
+ * (`hearOutsidePresses`). */
+let adoptedPlayWaits = false;
+
 /** A `playOnPastPart`: the load it plays on, whether it still does, which a pause or a stop ends
  * (`playOnDue`), whether its network is still waited for or its server asked (the book not started
  * yet), and its answer. */
@@ -7306,6 +7468,53 @@ type PlayingOn = {
 };
 /** The latest one on its way, if any. */
 let playingOn: PlayingOn | null = null;
+
+/** This device's own last record of a book's place; null when it keeps none, a finished one or
+ * another device's (the pick-up check's to follow). */
+async function ownRecordOf({ connectionId, libraryId, path }: BookRef) {
+  const record = await readMirror(connectionId, libraryId, path).catch(() => null);
+  return record && !record.finished && record.device_id === (deviceId || cachedDeviceId())
+    ? record
+    : null;
+}
+
+/** Where `saved` is in the server's `files`, when that is past file `last`, the end of the
+ * downloaded part: the listener had streamed on, and a start of the download alone (the
+ * service's with the app ended, fe#748, or an offline one) lands at that end instead. */
+function savedPastPart(
+  saved: ProgressSave,
+  files: FileSpec[],
+  last: number,
+): { file: FilePlace; position: number } | null {
+  const starts = fileStartsOf(files);
+  const named = files.findIndex((f) => f.path === saved.file);
+  const { index, positionInTrack } =
+    named >= 0
+      ? { index: named, positionInTrack: saved.file_pos ?? 0 }
+      : locate(starts, saved.position);
+  if (index <= last) return null;
+  return {
+    file: { path: files[index].path, pos: positionInTrack },
+    position: starts[index] + positionInTrack,
+  };
+}
+
+/** Where `saved` is in `queue`, a download of `np`'s book, when that is past `np`'s own last
+ * file (`savedPastPart`): the place a partial download could not hold. */
+function ownPlaceIn(
+  np: NowPlaying,
+  queue: BookQueue,
+  saved: ProgressSave,
+): { index: number; positionInTrack: number } | null {
+  const manifest = downloadedEntryOf(np)?.manifest;
+  if (!manifest) return null;
+  const specs = bookFileSpecs(manifest.book, manifest.chapters ?? undefined);
+  const end = np.queue.tracks[np.queue.tracks.length - 1]?.id ?? '';
+  const last = specIds(specs, np.libraryId).indexOf(end);
+  const past = last >= 0 ? savedPastPart(saved, specs, last) : null;
+  const index = past ? trackIndexById(queue, trackIdOf(np.libraryId, past.file.path)) : -1;
+  return past && index >= 0 ? { index, positionInTrack: past.file.pos } : null;
+}
 
 async function playOnNow(
   own: PlayingOn,
@@ -7319,6 +7528,8 @@ async function playOnNow(
   const bookSource = downloadedEntryOf(np)?.manifest.book ?? lastPlayRequestFor(np)?.book;
   if (!resolveClient(np.connectionId) || !bookSource) return false;
   const ref = bookRefOf(np);
+  // Adopted at this end: its place is not checked against the server yet (`goesOn`).
+  const unchecked = quietAdopted === contentKeyOf(np);
   const press = noPress();
   const before = usePlayer.getState().snapshot;
   usePlayer.setState({ snapshot: { ...before, state: 'loading' } });
@@ -7330,6 +7541,7 @@ async function playOnNow(
   const served = online
     ? await serverChaptersOf(ref, resolveClient(np.connectionId), evenMarkedDown)
     : null;
+  const saved = served && (await ownRecordOf(ref));
   own.asking = false;
   // Another book (or another start of this one) since: it stands.
   if (usePlayer.getState().nowPlaying !== np) return true;
@@ -7361,8 +7573,10 @@ async function playOnNow(
   }
   // It answered: reachable, so the start streams the rest (`playBook`'s `offlineShort`).
   noteSuccess(np.connectionId);
+  const past = saved && savedPastPart(saved, specs, at);
   // By the file, not a book position: a file the server has not measured yet (duration 0)
-  // shares its offset with the next, and a position there would start past it.
+  // shares its offset with the next, and a position there would start past it. The next file's
+  // start, or the place this device left further on (`savedPastPart`).
   let started: StartPress;
   do {
     started = noPress();
@@ -7373,13 +7587,15 @@ async function playOnNow(
         np.libraryId,
         book,
         served,
-        undefined,
-        at + 1,
-        undefined,
+        past?.position,
+        past?.file ?? at + 1,
+        // The speed it has: one set while it stood there unheard was saved nowhere (`quietAdopted`).
+        usePlayer.getState().rate,
         undefined,
         undefined,
         askedAt,
         started,
+        unchecked,
       )
       .catch((err: unknown) => console.warn('[player] could not play on past the download', err));
     // A play of this book pressed before it loaded ended it, and asks for the same: again.
@@ -7663,6 +7879,12 @@ useDownloads.subscribe((state, prev) => {
     (prev.entries[key]?.status === 'downloaded')
   ) {
     syncLoadedDownload();
+  } else if (state.entries[key] !== prev.entries[key]) {
+    // The server may have told where the book ends (`DownloadManifest.endsBefore`) after its queue
+    // was built from the download (started offline, the network back since): partial from now, as a
+    // start would build it. In place: the fault, the asks and the engine's lengths are kept by
+    // this very `np`.
+    markPartial(np.queue, np.libraryId, downloadedEntryOf(np)?.manifest);
   }
 });
 

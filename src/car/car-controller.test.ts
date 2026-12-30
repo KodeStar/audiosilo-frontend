@@ -613,6 +613,29 @@ describe('startCarSync', () => {
     expect(played()).toEqual(['file:///d/2.mp3', 'file:///d/1.mp3']);
   });
 
+  // fe#748: the service holds a headset's Play at that end only when the spec says so.
+  it('rebuilds the spec when the server says the download ends before its book, or no longer', async () => {
+    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+    connect(['c1']);
+    mockClients.c1 = fakeClient({});
+    const whole = downloaded('c1', 'D');
+    useDownloads.setState({ entries: { 'c1:2:D': whole } });
+    stop = startCarSync();
+    await settle();
+    const spec = () => tab(lastSnapshot(), 'downloads')!.items[0].play!;
+    expect(spec()).not.toHaveProperty('endsEarly');
+
+    // The same chapters object: only the end is new.
+    const short = { ...whole, manifest: { ...whole.manifest, endsBefore: 'D/3.mp3' } };
+    useDownloads.setState({ entries: { 'c1:2:D': short } });
+    await settle(SETTLE_MS + MIN_GAP_MS);
+    expect(spec()).toMatchObject({ endsEarly: true });
+
+    useDownloads.setState({ entries: { 'c1:2:D': whole } });
+    await settle(SETTLE_MS + MIN_GAP_MS);
+    expect(spec()).not.toHaveProperty('endsEarly');
+  });
+
   it('leaves Up next out where the default server keeps no queue', async () => {
     connect(['c1']);
     mockClients.c1 = fakeClient({});

@@ -43,6 +43,14 @@ export function trackIndexById(queue: Pick<BookQueue, 'tracks'>, id: string | un
   return queue.tracks.findIndex((t) => t.id === id);
 }
 
+/** Whether `queue` lacks the book's last file, `endsBefore` (`DownloadManifest.endsBefore`, set for
+ * a download without it): its end is then a pause, never the book's (D3, fe#185). */
+export const endsBeforeBook = (
+  queue: Pick<BookQueue, 'tracks'>,
+  libraryId: number,
+  endsBefore: string | undefined,
+): boolean => !!endsBefore && trackIndexById(queue, trackIdOf(libraryId, endsBefore)) < 0;
+
 /** Default chapter length (seconds) used to synthesize markers for a long,
  * chapterless single-file book. Overridable per call (a user setting). */
 export const DEFAULT_VIRTUAL_CHAPTER_INTERVAL = 30 * 60;

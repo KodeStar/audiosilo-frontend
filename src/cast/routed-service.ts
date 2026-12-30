@@ -712,7 +712,10 @@ export class RoutedPlaybackService implements PlaybackService {
     this.loadedPlace = handler;
   }
   adoptPlace(snapshot: PlaybackSnapshot) {
-    this.snapshot = { ...snapshot };
+    // An end adopted is a partial download's, which the store shows as a pause (`adoptNow`): a
+    // session that begins there hands the book over, as it does no book at its own end.
+    const state = snapshot.state === 'ended' ? 'paused' : snapshot.state;
+    this.snapshot = { ...snapshot, state };
     this.route().adoptPlace?.(snapshot);
   }
   /** The phone's engine names its own reports' book. A receiver's reports are of the book

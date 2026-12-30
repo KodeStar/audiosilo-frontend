@@ -215,6 +215,25 @@ class AudiosiloPlayerService : MediaLibraryService() {
    * ([playFromCar] watches every pending play, fe#252). */
   private val pendingTimeout = Runnable { failPendingPlay() }
 
+  /** The play that ran to the end of a partial download the service started, or was pressed there,
+   * for JS to go on with ([playAskedAtEnd]). */
+  private val endAsk = EndAsk()
+  /** A headset's pause and play/pause keys there ([LibraryCallback.onMediaButtonEvent]). */
+  internal val endKeys = EndKeys()
+  /** That play no longer stands ([askAtEnd]): JS, kept for it, can go. Looked at again while the
+   * play JS went on with still loads: one paused or failed before a sound tells no
+   * onIsPlayingChanged. */
+  private val endAskOver = object : Runnable {
+    override fun run() {
+      val p = player ?: return
+      // Not an emptied player: idle, it keeps its playWhenReady.
+      val state = p.playbackState
+      val loads = p.playWhenReady && !p.isPlaying &&
+        (state == Player.STATE_BUFFERING || state == Player.STATE_READY)
+      if (loads) handler.postDelayed(this, EndAsk.WINDOW_MS) else maybeReleaseJs()
+    }
+  }
+
   /** Keeps where the engine is on disk, for a resumption after a crash or a kill ([LivePlace]). */
   private var livePlaces: LivePlaceRecorder? = null
 
@@ -387,7 +406,12 @@ class AudiosiloPlayerService : MediaLibraryService() {
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {
-      if (playbackState == Player.STATE_ENDED) livePlaces?.drop()
+      if (playbackState != Player.STATE_ENDED) return
+      val endsEarly = queueEndsEarly()
+      livePlaces?.onEnded(endsEarly)
+      // JS streams the rest. Asked for here too: a book resumed right at that end may never have
+      // reported that it played, which boots JS otherwise.
+      if (endsEarly) askAtEnd()
     }
 
     override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
@@ -395,15 +419,35 @@ class AudiosiloPlayerService : MediaLibraryService() {
     }
   }
 
+  /** Whether the queue is one the service started whose end is not its book's
+   * ([MediaItems.KEY_ENDS_EARLY]). */
+  private fun queueEndsEarly() = MediaItems.endsEarly(player?.currentMediaItem)
+
+  /** A play at the end of such a queue: JS, booted when it is not running, takes the book over and
+   * plays on past the download, or leaves it paused there. */
+  private fun askAtEnd() {
+    endAsk.ask()
+    needJs()
+    handler.removeCallbacks(endAskOver)
+    handler.postDelayed(endAskOver, EndAsk.WINDOW_MS + 1)
+  }
+
+  /** Whether that play still stands, for JS taking the book over (`getLoadedBook`). */
+  internal fun playAskedAtEnd(): Boolean {
+    val p = player ?: return false
+    return p.playbackState == Player.STATE_ENDED && endAsk.stands(p.playWhenReady)
+  }
+
   /** Where the engine is, as the [LivePlace] to keep: null with nothing loaded, at the end of
    * the book, or when the items name no book (a load from an older JS). */
   private fun livePlaceNow(): LivePlace? {
     val p = player ?: return null
-    if (p.playbackState == Player.STATE_ENDED) return null
+    val ended = p.playbackState == Player.STATE_ENDED
+    if (ended && !queueEndsEarly()) return null
     val item = p.currentMediaItem ?: return null
     val book = MediaItems.bookOf(item) ?: return null
     val (fileIndex, position) = currentFilePosition() ?: return null
-    return LivePlace(book, MediaItems.relPathOf(item), fileIndex, position)
+    return LivePlace(book, MediaItems.relPathOf(item), fileIndex, position, atEnd = ended)
   }
 
   /**
@@ -488,10 +532,24 @@ class AudiosiloPlayerService : MediaLibraryService() {
       PlayerBridge.sink?.remotePause()
     }
 
-    override fun holdsPlayAtEnd(): Boolean = PlayerBridge.holdsPlayAtEnd && PlayerBridge.sink != null
+    private fun jsHolds() = PlayerBridge.holdsPlayAtEnd && PlayerBridge.sink != null
+
+    override fun holdsPlayAtEnd(): Boolean = jsHolds() || queueEndsEarly()
 
     override fun onPlayAtEnd() {
-      PlayerBridge.sink?.playAtEnd()
+      when (endKeys.playAtEnd(jsHolds(), playAskedAtEnd())) {
+        EndKeys.Act.NOTHING -> Unit
+        EndKeys.Act.PAUSE -> player?.pause()
+        // JS has not taken the book over yet. The ended engine plays nothing for this; it only
+        // says again, after a pause there, that a play is wanted.
+        EndKeys.Act.ASK -> {
+          player?.playWhenReady = true
+          askAtEnd()
+          PlayerBridge.sink?.playAtEnd(toggles = false)
+        }
+        EndKeys.Act.TELL_PLAY -> PlayerBridge.sink?.playAtEnd(toggles = false)
+        EndKeys.Act.TELL_TOGGLE -> PlayerBridge.sink?.playAtEnd(toggles = true)
+      }
     }
 
     override fun requester(): String? = mediaSession?.controllerForCurrentRequest?.let(::describe)
@@ -1030,10 +1088,10 @@ class AudiosiloPlayerService : MediaLibraryService() {
 
   internal fun needJs() = JsRuntime.ensure(this)
 
-  /** No car and nothing playing: the car task can end. */
+  /** No car, nothing playing and no play for JS to go on with: the car task can end. */
   private fun maybeReleaseJs() {
     if (PlayerBridge.carConnected) return
-    if (player?.isPlaying == true) return
+    if (player?.isPlaying == true || playAskedAtEnd()) return
     JsRuntime.release()
   }
 

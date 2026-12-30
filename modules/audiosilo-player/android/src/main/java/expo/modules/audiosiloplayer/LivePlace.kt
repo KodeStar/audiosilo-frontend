@@ -21,6 +21,10 @@ data class LivePlace(
   /** When it was saved, by the device's clock (ms since the epoch; [LivePlaceRecorder] stamps
    * it). 0 for a place not saved yet. */
   val savedAt: Long = 0L,
+  /** The queue played out there with its book going on past it ([MediaItems.KEY_ENDS_EARLY]). A
+   * place further on, in a file the queue lacked, starts there too, so this says only that the
+   * book is that far or further ([at]). */
+  val atEnd: Boolean = false,
 )
 
 /**
@@ -29,6 +33,8 @@ data class LivePlace(
  * from the engine's), else by index. This spec as it is otherwise (null [live] included). The
  * later place wins: a live place a dead process left is older than one JS wrote since (another
  * device's listen it read, say), and a spec with no time counts as older than any live place.
+ * But a live place at the end of a partial download ([LivePlace.atEnd]) never takes the book back
+ * from a later file this spec has by now.
  */
 fun CarPlaySpec.at(live: LivePlace?): CarPlaySpec {
   if (live == null || live.book != book || savedAfter(live)) return this
@@ -37,7 +43,7 @@ fun CarPlaySpec.at(live: LivePlace?): CarPlaySpec {
   } else {
     live.fileIndex
   }
-  if (index !in tracks.indices) return this
+  if (index !in tracks.indices || (live.atEnd && startIndex > index)) return this
   return copy(startIndex = index, positionInTrack = live.position.coerceAtLeast(0.0))
 }
 
@@ -97,6 +103,7 @@ object LivePlaceStore {
   private const val KEY_FILE_INDEX = "fileIndex"
   private const val KEY_POSITION_MS = "positionMs"
   private const val KEY_SAVED_AT = "savedAt"
+  private const val KEY_AT_END = "atEnd"
 
   fun get(context: Context): LivePlace? {
     val prefs = prefs(context)
@@ -108,6 +115,7 @@ object LivePlaceStore {
       fileIndex = prefs.getInt(KEY_FILE_INDEX, 0),
       position = prefs.getLong(KEY_POSITION_MS, 0L) / 1000.0,
       savedAt = prefs.getLong(KEY_SAVED_AT, 0L),
+      atEnd = prefs.getBoolean(KEY_AT_END, false),
     )
   }
 
@@ -121,6 +129,7 @@ object LivePlaceStore {
       .putInt(KEY_FILE_INDEX, place.fileIndex)
       .putLong(KEY_POSITION_MS, (place.position * 1000).toLong())
       .putLong(KEY_SAVED_AT, place.savedAt)
+      .putBoolean(KEY_AT_END, place.atEnd)
       .apply()
   }
 
@@ -142,12 +151,13 @@ object LivePlaceStore {
 /**
  * Keeps the [LivePlace] current from the player's events (the service's main thread): every
  * [INTERVAL_MS] while it plays, and at once when it starts or stops playing (a pause, a stall,
- * the stop before the app replaces a queue) and on a seek. Dropped when the book ends, when the
- * player is emptied (a stop: JS's `reset`) and when the app loads a queue (a book the app loads
- * is the one the snapshot names, at the place JS gave it, until it plays or moves).
+ * the stop before the app replaces a queue), on a seek and at the end of a queue that ends before
+ * its book does. Dropped when the book ends, when the player is emptied (a stop: JS's `reset`)
+ * and when the app loads a queue (a book the app loads is the one the snapshot names, at the
+ * place JS gave it, until it plays or moves).
  *
  * The engine is reached through functions so the timing is tested on the JVM: [place] reads
- * where the player is (null with nothing loaded, an ended book or no book named), [save] and
+ * where the player is (null with nothing loaded, a book at its end or no book named), [save] and
  * [clear] write the disk, [schedule] and [unschedule] are the main looper's, [clock] stamps what
  * is saved ([LivePlace.savedAt]).
  */
@@ -178,6 +188,11 @@ internal class LivePlaceRecorder(
   }
 
   fun onSeek() = record()
+
+  /** The queue played out. One that ends before its book does ([endsEarly], a partial download the
+   * service started) leaves the book waiting there: kept, or a kill before JS wrote that place
+   * would start the next resumption from an older one (fe#748). */
+  fun onEnded(endsEarly: Boolean) = if (endsEarly) record() else drop()
 
   /** The book ended, the player was emptied or the app loaded a queue. */
   fun drop() {

@@ -107,6 +107,10 @@ object MediaItems {
   /** The tag of the app's load the item came from (`load`'s `book.load`), which the reports of
    * it carry back to JS ([reportedBook]); absent from a queue the service built itself. */
   const val KEY_LOAD = "audiosilo.load"
+  /** On every item of a queue the service started whose end is not the book's
+   * ([CarPlaySpec.endsEarly]). Never on the app's own load, whose end JS holds itself
+   * ([PlayerBridge.holdsPlayAtEnd]). */
+  const val KEY_ENDS_EARLY = "audiosilo.endsEarly"
 
   /**
    * The queue for one book: chapter clips when [clips] is non-empty (the lock screen gets a
@@ -116,7 +120,8 @@ object MediaItems {
    * A file too long to clip within [heapBytes] ([ClipBudget]) plays as one whole-file item
    * instead of its chapter clips (fe#194); the other files keep theirs.
    *
-   * [load]: the tag of the app's load (none for a queue the service starts), kept on every item.
+   * [load]: the tag of the app's load (none for a queue the service starts), kept on every item;
+   * so is [endsEarly] ([KEY_ENDS_EARLY]).
    */
   fun buildQueue(
     tracks: List<TrackSpec>,
@@ -126,6 +131,7 @@ object MediaItems {
     positionInTrack: Double,
     heapBytes: Long = Runtime.getRuntime().maxMemory(),
     load: Double? = null,
+    endsEarly: Boolean = false,
   ): BuiltQueue {
     if (tracks.isEmpty()) return BuiltQueue(emptyList(), 0, 0L)
     val items: List<MediaItem>
@@ -141,10 +147,10 @@ object MediaItems {
           // One whole-file item, where the file's first clip was; its other clips are dropped.
           if (!placed.add(clip.fileIndex)) continue
           val t = tracks[clip.fileIndex] // wholeFiles holds only indexes of tracks
-          built.add(toMediaItem(t, clip.fileIndex, book, load))
+          built.add(toMediaItem(t, clip.fileIndex, book, load, endsEarly))
           entries.add(TimelineMap.Entry(clip.fileIndex, 0.0, 0.0, t.duration, clip = false))
         } else {
-          built.add(toClipItem(clip, tracks, book, load))
+          built.add(toClipItem(clip, tracks, book, load, endsEarly))
           entries.add(entryFor(clip, tracks))
         }
       }
@@ -153,7 +159,7 @@ object MediaItems {
       itemIndex = idx
       itemPosMs = ms
     } else {
-      items = tracks.mapIndexed { i, t -> toMediaItem(t, i, book, load) }
+      items = tracks.mapIndexed { i, t -> toMediaItem(t, i, book, load, endsEarly) }
       itemIndex = startIndex
       itemPosMs = (positionInTrack * 1000).toLong().coerceAtLeast(0L)
     }
@@ -165,7 +171,9 @@ object MediaItems {
    * open ([ArtworkProvider.itemArtwork]). */
   fun startPositionOf(spec: CarPlaySpec, artworkAuthority: String): MediaItemsWithStartPosition {
     val tracks = withItemArtwork(spec.tracks, artworkAuthority)
-    val queue = buildQueue(tracks, spec.clips, spec.book, spec.startIndex, spec.positionInTrack)
+    val queue = buildQueue(
+      tracks, spec.clips, spec.book, spec.startIndex, spec.positionInTrack, endsEarly = spec.endsEarly,
+    )
     return MediaItemsWithStartPosition(queue.items, queue.index, queue.positionMs)
   }
 
@@ -179,12 +187,17 @@ object MediaItems {
   }
 
   /** A whole-file item (a multi-file book without chapter clips). */
-  fun toMediaItem(t: TrackSpec, fileIndex: Int, book: BookRef?, load: Double?): MediaItem {
+  fun toMediaItem(t: TrackSpec, fileIndex: Int, book: BookRef?, load: Double?, endsEarly: Boolean): MediaItem {
     val metadata = MediaMetadata.Builder()
       .setTitle(t.title)
       .setArtist(t.artist ?: "")
       .setAlbumTitle(t.album ?: t.title)
-      .setExtras(extras(fileIndex, 0.0, 0.0, t.duration, clip = false, book = book, track = t, load = load))
+      .setExtras(
+        extras(
+          fileIndex, 0.0, 0.0, t.duration,
+          clip = false, book = book, track = t, load = load, endsEarly = endsEarly,
+        ),
+      )
       .apply { artworkUriOf(t)?.let { setArtworkUri(it) } }
       .build()
     return MediaItem.Builder()
@@ -196,7 +209,13 @@ object MediaItems {
 
   /** A clipped item for one chapter: the file's URL clipped to the chapter's in-file range,
    * titled with the chapter (so the lock screen and the car's queue show the chapter). */
-  fun toClipItem(clip: ClipSpec, tracks: List<TrackSpec>, book: BookRef?, load: Double?): MediaItem {
+  fun toClipItem(
+    clip: ClipSpec,
+    tracks: List<TrackSpec>,
+    book: BookRef?,
+    load: Double?,
+    endsEarly: Boolean,
+  ): MediaItem {
     val t = tracks.getOrNull(clip.fileIndex) ?: tracks.first()
     val title = clip.title.ifEmpty { t.title }
     val metadata = MediaMetadata.Builder()
@@ -206,7 +225,7 @@ object MediaItems {
       .setExtras(
         extras(
           clip.fileIndex, clip.startInFile, clip.endInFile, t.duration,
-          clip = true, book = book, track = t, load = load,
+          clip = true, book = book, track = t, load = load, endsEarly = endsEarly,
         ),
       )
       .apply { artworkUriOf(t)?.let { setArtworkUri(it) } }
@@ -240,6 +259,7 @@ object MediaItems {
     book: BookRef?,
     track: TrackSpec,
     load: Double?,
+    endsEarly: Boolean,
   ) = Bundle().apply {
     putInt(KEY_FILE_INDEX, fileIndex)
     putDouble(KEY_START_IN_FILE, startInFile)
@@ -254,6 +274,7 @@ object MediaItems {
       putString(KEY_PATH, book.path)
     }
     load?.let { putDouble(KEY_LOAD, it) }
+    if (endsEarly) putBoolean(KEY_ENDS_EARLY, true)
   }
 
   private fun entryFor(clip: ClipSpec, tracks: List<TrackSpec>) = TimelineMap.Entry(
@@ -295,6 +316,9 @@ object MediaItems {
     val e = item?.mediaMetadata?.extras ?: return null
     return if (e.containsKey(KEY_LOAD)) e.getDouble(KEY_LOAD) else null
   }
+
+  /** Whether the end of the item's queue is short of the book's ([KEY_ENDS_EARLY]). */
+  fun endsEarly(item: MediaItem?): Boolean = item?.mediaMetadata?.extras?.getBoolean(KEY_ENDS_EARLY) == true
 
   /** The library-relative path of the file an item plays ([KEY_REL_PATH]), or null (an item
    * without our extras, or a track id of another shape). */

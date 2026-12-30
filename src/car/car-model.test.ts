@@ -462,6 +462,17 @@ describe('playSpec', () => {
     expect(playSpec(bookRef, twoFiles, lookup, 1, 1800)).not.toHaveProperty('placeSavedAt');
   });
 
+  // fe#748: a play pressed at the end of these tracks is no start of the last one over.
+  it('says when its tracks end before the book does, and nothing for a whole download', () => {
+    const lookup = { kind: 'empty' as const };
+    const short = { ...twoFiles, endsBefore: 'A/3.mp3' };
+    expect(playSpec(bookRef, short, lookup, 1, 1800)).toMatchObject({ endsEarly: true });
+    expect(playSpec(bookRef, twoFiles, lookup, 1, 1800)).not.toHaveProperty('endsEarly');
+    // The file it named arrived since.
+    const whole = { ...twoFiles, endsBefore: 'A/2.mp3' };
+    expect(playSpec(bookRef, whole, lookup, 1, 1800)).not.toHaveProperty('endsEarly');
+  });
+
   it('gives none when a file has no local copy', () => {
     const partial = { ...twoFiles, files: twoFiles.files.slice(0, 1) };
     expect(playSpec(bookRef, partial, { kind: 'empty' }, 1, 1800)).toBeUndefined();

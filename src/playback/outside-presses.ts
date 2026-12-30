@@ -11,6 +11,9 @@ export type OutsidePresses = {
   pause: () => void;
   /** Play at the end of a partial download (`holdPlayAtEnd`), where the engine starts nothing. */
   playAtEnd: () => void;
+  /** Android: a headset's play/pause key there, which also ends a play still asked for. iOS tells of
+   * any press as `playAtEnd`. */
+  toggleAtEnd: () => void;
 };
 
 let heard: OutsidePresses | null = null;

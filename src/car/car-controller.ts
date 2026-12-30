@@ -1596,9 +1596,10 @@ export function carSyncReady(): Promise<void> {
 
 /** Whether a book downloaded in both registries has other chapters in `next` (a chapters
  * refresh, `refreshedChapters`, or a start's, `adoptStartedChapters`, which can also give
- * its files a new play order): its play spec is built from them (`playSpec`), and a
- * refresh changes no download's status. */
-function chaptersChanged(
+ * its files a new play order), or ends before its book does now and did not, or the other way
+ * round (`endsBefore`, which a server answer sets with the chapters unchanged): its play spec is
+ * built from them (`playSpec`), and neither changes a download's status. */
+function specSourceChanged(
   next: Record<string, DownloadEntry>,
   prev: Record<string, DownloadEntry>,
 ): boolean {
@@ -1607,7 +1608,8 @@ function chaptersChanged(
     return (
       e.status === 'downloaded' &&
       was?.status === 'downloaded' &&
-      e.manifest.chapters !== was.manifest.chapters
+      (e.manifest.chapters !== was.manifest.chapters ||
+        e.manifest.endsBefore !== was.manifest.endsBefore)
     );
   });
 }
@@ -1670,7 +1672,7 @@ export function startCarSync(): () => void {
     useDownloads.subscribe((s, prev) => {
       if (s.entries === prev.entries) return;
       const sig = statusSignature(s.entries);
-      if (sig === downloadsSig && !chaptersChanged(s.entries, prev.entries)) return;
+      if (sig === downloadsSig && !specSourceChanged(s.entries, prev.entries)) return;
       downloadsSig = sig;
       request(false);
       resumableChanged();

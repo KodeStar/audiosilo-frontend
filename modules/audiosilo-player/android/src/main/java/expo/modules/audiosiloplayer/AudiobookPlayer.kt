@@ -27,7 +27,9 @@ interface AudiobookPlayerHooks {
   /** A remote controller paused the player. */
   fun onRemotePause()
 
-  /** Whether the app plays on itself from the end of the queue ([PlayerBridge.holdsPlayAtEnd]). */
+  /** Whether the app plays on itself from the end of the queue: it says so
+   * ([PlayerBridge.holdsPlayAtEnd]), or the queue ends before its book does and the app has yet to
+   * take it over ([MediaItems.KEY_ENDS_EARLY]). */
   fun holdsPlayAtEnd(): Boolean
 
   /** A remote controller pressed play there; the player was asked for nothing. */
@@ -140,11 +142,14 @@ class AudiobookPlayer(
     super.prepare()
   }
 
-  /** A remote play at the end of a queue the app plays on from itself (fe#729). Media3 answers a
-   * play on an ended player with a seek to the item's start, then the play
-   * (`Util.handlePlayButtonAction`), so both ask: the seek does nothing, the play is told. */
-  private fun playIsTheApps(): Boolean =
-    super.getPlaybackState() == Player.STATE_ENDED && isRemote() && hooks.holdsPlayAtEnd()
+  /** The player is at the end of a queue the app plays on from itself. */
+  val endIsTheApps: Boolean
+    get() = super.getPlaybackState() == Player.STATE_ENDED && hooks.holdsPlayAtEnd()
+
+  /** A remote play there (fe#729). Media3 answers a play on an ended player with a seek to the
+   * item's start, then the play (`Util.handlePlayButtonAction`), so both ask: the seek does
+   * nothing, the play is told. */
+  private fun playIsTheApps(): Boolean = isRemote() && endIsTheApps
 
   override fun play() {
     MediaKeyLog.d { "player: play from ${origin()}" }
