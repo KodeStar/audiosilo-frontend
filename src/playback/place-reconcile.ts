@@ -14,6 +14,7 @@ import { quietly } from '@/lib/quietly';
 import { sharedStart } from '@/lib/shared-start';
 import { onForeground, whenActive } from '@/lib/when-active';
 
+import { holdsPlace } from './book-queue';
 import { selectUndoFor, undoJump, useJumpUndo } from './jump-undo';
 import { type HeldListen, onSyncAnswer, usesListeningSync } from './listening-outbox';
 import {
@@ -38,6 +39,7 @@ import {
   answerAfterSpan,
   chooseLoadedPlace,
   engineHoldsOtherBook,
+  guardPlace,
   holdSaves,
   localMoveCount,
   localPlayAskedAt,
@@ -77,7 +79,8 @@ import {
  * `byAnotherDevice`), is newer than this device's own last save of the book
  * (the durable mirror holds every save of this device, queued or not; it also keeps the
  * records this device read, and those say where the book is, not where this engine is), is
- * not finished, and is more than `MOVE_THRESHOLD_S` from the engine's place. A
+ * not finished, is more than `MOVE_THRESHOLD_S` from the engine's place, and is not past the end
+ * of a partial download (`decide`). A
  * seek of the listener's own while the check was out wins (`localMoveCount`). The move is
  * the store's `seekBook` (the resume floor, the undo chip's detection), and a toast says
  * what happened with Undo.
@@ -252,7 +255,9 @@ export async function offerLoadedPlace(
     selectBookPosition(player),
     settledOffers({ answered: mirror?.answered, ignored }),
   );
-  if (!offer) return false;
+  // Past a partial download's end a Jump would land there, the row answered all the same: offered
+  // once the book plays on past it (`decide`).
+  if (!offer || !holdsPlace(np.queue, offer.position)) return false;
   const repeat = changed && offer.key === keptKey;
   if (!repeat && shownOffers.has(`${bookKey}|${offer.key}`)) return false;
   // The key is `device_id|updated_at`; an ISO time has no `|`.
@@ -394,7 +399,8 @@ async function checkLoadedPlace(np: NowPlaying, bookKey: string, client: ApiClie
   const moves = localMoveCount();
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), CHECK_TIMEOUT_MS);
-  let moved = false;
+  const before = usePlayer.getState();
+  let decision: Decision = 'stayed';
   try {
     // The answer's clock is read for the decisions after this one (`noteAnswerClock`): this
     // one goes on the skew known as it was asked.
@@ -405,16 +411,28 @@ async function checkLoadedPlace(np: NowPlaying, bookKey: string, client: ApiClie
       knownSkew(np.connectionId),
     ]);
     if (abort.signal.aborted) return;
-    moved = await moveOrOffer(np, bookKey, moves, server, deviceId, mirror, skewMs);
+    decision = await moveOrOffer(np, bookKey, moves, server, deviceId, mirror, skewMs);
+    // As after a late place (`applyLatePlace`): an Undo is the listener's own, never held back
+    // for the very place it left.
+    if (decision === 'moved') placeChecked(bookKey);
   } catch {
     // Unreachable, refused or too slow: stay where the engine is; the saves go on.
   } finally {
     clearTimeout(timer);
     // After a move the other device's place is already saved, and the engine may not
-    // have reported the move yet: the next save comes from the engine itself.
-    release({ flush: !moved });
+    // have reported the move yet: the next save comes from the engine itself. Nor does this
+    // place go dated now over a newer one the download can't reach, unless the book played on
+    // or was set another speed meanwhile.
+    const now = usePlayer.getState();
+    const changed =
+      selectBookPosition(now) !== selectBookPosition(before) || now.rate !== before.rate;
+    release({ flush: decision === 'stayed' || (decision === 'past-download' && changed) });
   }
 }
+
+/** What the reconcile came to: the book moved to the server's place, stayed (offered it or
+ * not), or that newer place is past the end of its partial download (`decide`). */
+type Decision = 'moved' | 'stayed' | 'past-download';
 
 /** An answer waiting for its tick to end (`moveOrOffer`), and what deciding it comes to:
  * its own decision, or the newer answer's that replaced it (`settle`). `late`: a late
@@ -422,20 +440,20 @@ async function checkLoadedPlace(np: NowPlaying, bookKey: string, client: ApiClie
 type TickAnswer = {
   row: Progress | null;
   late: boolean;
-  outcome: Promise<boolean>;
-  settle: (moved: Promise<boolean>) => void;
+  outcome: Promise<Decision>;
+  settle: (decision: Promise<Decision>) => void;
 };
 
 function tickAnswer(row: Progress | null, late: boolean): TickAnswer {
   let settle: TickAnswer['settle'] = () => undefined;
-  const outcome = new Promise<boolean>((resolve) => (settle = resolve));
+  const outcome = new Promise<Decision>((resolve) => (settle = resolve));
   return { row, late, outcome, settle };
 }
 
 /** The answer for each book waiting for its tick to end (`moveOrOffer`). */
 const tickAnswers = new Map<string, TickAnswer>();
 /** The move or offer under way for each book (`moveOrOffer`). */
-const deciding = new Map<string, Promise<boolean>>();
+const deciding = new Map<string, Promise<Decision>>();
 
 /** Whether the server's row `a` is at least as new as `b` (no row is the oldest). */
 function asNew(a: Progress | null, b: Progress | null): boolean {
@@ -462,8 +480,7 @@ function replaces(row: Progress | null, late: boolean, waiting: TickAnswer): boo
 /**
  * The reconcile's rule over the server's answer for the loaded book: moved to another
  * device's newer place (`placeToMoveTo`), else offered one (`offerLoadedPlace`). Not when
- * another book is loaded, nor once the listener moved since `moves` (theirs wins). Resolves
- * true when it moved.
+ * another book is loaded, nor once the listener moved since `moves` (theirs wins).
  *
  * Answers for the book that come in the same tick (a late place and a check's, say) are
  * decided once, on the newest row (the same row: as the late place weighs it, `replaces`):
@@ -481,7 +498,7 @@ async function moveOrOffer(
   mirror: ProgressSave | null,
   skewMs: number,
   { late = false }: { late?: boolean } = {},
-): Promise<boolean> {
+): Promise<Decision> {
   const waiting = tickAnswers.get(bookKey);
   if (waiting && !replaces(server, late, waiting)) return waiting.outcome;
   const answer = tickAnswer(server, late);
@@ -494,10 +511,10 @@ async function moveOrOffer(
   // Every decision under way first: one begun while this waited for another is waited for
   // too, or the two would each move from the place before the other's move.
   for (let before = deciding.get(bookKey); before; before = deciding.get(bookKey)) {
-    await before.catch(() => false);
+    await before.catch(() => undefined);
   }
   const decided = decide(np, bookKey, moves, server, deviceId, mirror, skewMs, late);
-  answer.settle(decided.catch(() => false));
+  answer.settle(decided.catch(() => 'stayed'));
   deciding.set(bookKey, decided);
   try {
     return await decided;
@@ -516,21 +533,28 @@ async function decide(
   mirror: ProgressSave | null,
   skewMs: number,
   late: boolean,
-): Promise<boolean> {
+): Promise<Decision> {
   const now = usePlayer.getState();
-  if (selectBookKey(now) !== bookKey || localMoveCount() !== moves) return false;
+  if (selectBookKey(now) !== bookKey || localMoveCount() !== moves) return 'stayed';
   // A book that played to its end stays there: its finish is already sent.
-  if (now.snapshot.state === 'ended') return false;
+  if (now.snapshot.state === 'ended') return 'stayed';
   // The engine plays another book (Android's car started it, adopted or not yet): a move,
   // or an offer's Jump, would seek that book, not this one.
-  if (engineHoldsOtherBook()) return false;
+  if (engineHoldsOtherBook()) return 'stayed';
   const from = selectBookPosition(now);
   const to = placeToMoveTo({ server, deviceId, mirror, enginePosition: from, skewMs, late });
   if (to === null) {
     // Sync v2: a place another device left that the server did not move to is offered (never
     // one with no device id, a late place's neither).
     await offerLoadedPlace(bookKey, server, deviceId, mirror);
-    return false;
+    return 'stayed';
+  }
+  // Past a partial download's end (D3) the seek would land at that end, on the row's version: the
+  // play going on from there then moved the other device's place back (fe#750). Neither moved nor
+  // acknowledged: that play streams the rest, and is checked again as it starts (`playOnNow`).
+  if (now.nowPlaying && !holdsPlace(now.nowPlaying.queue, to)) {
+    guardPlace(bookKey);
+    return 'past-download';
   }
   // The row it moved to is the place this device has now seen (Sync v2's ack), acknowledged
   // as a Jump is (`answerAfterSpan`): once the span heard before the move is in, so that span
@@ -554,12 +578,12 @@ async function decide(
         return true;
       },
     );
-    if (!moved) return false;
+    if (!moved) return 'stayed';
   } else {
     await usePlayer.getState().seekBook(to);
   }
   tell(bookKey, from, to);
-  return true;
+  return 'moved';
 }
 
 /**
@@ -586,7 +610,7 @@ async function applyLatePlace(
       knownSkew(np.connectionId),
     ]);
     if (answeredSince(bookKey, server, current)) return;
-    const moved = await moveOrOffer(np, bookKey, moves, server, deviceId, mirror, skewMs, {
+    const decision = await moveOrOffer(np, bookKey, moves, server, deviceId, mirror, skewMs, {
       late: true,
     });
     // The start's place is checked now (the replay guard, fe#198): unless the answer holds
@@ -595,7 +619,7 @@ async function applyLatePlace(
     const now = usePlayer.getState();
     if (selectBookKey(now) !== bookKey) return;
     const at = { position: selectBookPosition(now), device_id: deviceId, finished: false };
-    if (moved || !guardHolds(at, server, current?.answered)) placeChecked(bookKey);
+    if (decision === 'moved' || !guardHolds(at, server, current?.answered)) placeChecked(bookKey);
   } catch {
     // Stays where it is; the saves go on (guarded: the start was not checked, fe#198).
   }

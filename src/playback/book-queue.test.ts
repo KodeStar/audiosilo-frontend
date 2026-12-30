@@ -12,6 +12,7 @@ import {
   fileDurationOf,
   filePlaceIn,
   type FileSpec,
+  holdsPlace,
   locate,
   nextChapterEnd,
   placeEndsBook,
@@ -309,6 +310,25 @@ describe("buildBookQueue's audio length (Sync v2's event duration)", () => {
       ],
     });
     expect(buildBookQueue(fakeApi, 2, unknown).audio).toBe(0);
+  });
+});
+
+describe('holdsPlace', () => {
+  const queue = (durations: (number | undefined)[], partial = true) => ({
+    tracks: durations.map((duration, i) => ({ id: `2:B/${i}.mp3`, url: '', title: '', duration })),
+    ...(partial ? { partial: { bookDuration: 760 } } : {}),
+  });
+
+  it('is false past the end of a partial download only', () => {
+    expect(holdsPlace(queue([100, 60]), 160)).toBe(true);
+    expect(holdsPlace(queue([100, 60]), 160.5)).toBe(false);
+    expect(holdsPlace(queue([100, 60], false), 500)).toBe(true);
+  });
+
+  it('holds what comes before a file of unknown length', () => {
+    expect(holdsPlace(queue([100, undefined, 60]), 70)).toBe(true);
+    expect(holdsPlace(queue([100, undefined, 60]), 130)).toBe(false);
+    expect(holdsPlace(queue([undefined, 60]), 10)).toBe(false);
   });
 });
 

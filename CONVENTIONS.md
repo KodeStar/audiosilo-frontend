@@ -3498,7 +3498,16 @@ media GETs only.
   newer than this device's own last save in its mirror (a newer unsynced save here wins; a record
   it only read, which a downloaded book's page and its download keep there, does not), not
   finished, and more than 30 s away, and stands back if the listener moved meanwhile
-  (`localMoveCount`). The move goes
+  (`localMoveCount`). **Past the end of a partial download** (`holdsPlace`, fe#750) it neither moves
+  nor offers (the book page's line neither, `useListeningOffer`), acknowledges nothing and saves
+  nothing (`past-download`; a place played on to or a speed set meanwhile is saved): the seek or a
+  Jump would land at that end on the row's version, and the play going on from there moved the other
+  device's place back. On the PUT path the book's saves are guarded from there (`guardPlace`, the
+  replay guard above), or a play inside the download would move it back. The play-on past that end is
+  checked again, over the whole book. Past the start of a file of unknown length no place counts as
+  held. Nor does a start (`playBook`) acknowledge a row for a place its queue can't land on, a file past
+  its last by index too: it is guarded as an unchecked resume is, chosen or not. A move
+  lifts the replay guard (`placeChecked`), so its Undo is saved. The move goes
   through `seekBook` and a toast offers Undo. Answers for the book that come in the same tick
   (a late place and a check's) are decided once, on the newest row (`moveOrOffer`): each was
   weighed against the place before the other's move, so both moved and both said so. The
@@ -4556,11 +4565,8 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     is kept for JS for 30 s or until a pause (`EndAsk`). `getLoadedBook` then says `ended` and
     `askedAtEnd`: `adoptNow` stands at `atPartialEnd` and holds the presses, and with a play still
     asked it goes on as a press there does (`playOnAdopted`; offline, the notice). The service never
-    streams the rest itself: a spec holds no token. That place was never checked against the server,
-    so the start it goes on with is a `resume` (`playBook`'s `goesOn`; past a file of unknown
-    length a `jump`, as any play going on there): it acknowledges no other device's row, and its
-    `playing` runs the pick-up check. Nothing saves its place before that (`quietAdopted`, which the
-    start takes over), nor a speed set there, so the start is given the store's. A place this device
+    streams the rest itself: a spec holds no token. Nothing saves its place before it plays on
+    (`quietAdopted`), nor a speed set there, so the start is given the store's. A place this device
     left past that end (it had streamed on) lands there too, in the service as in an offline start,
     so a play-on starts at this device's own record when that is in a later file (`savedPastPart`),
     else at the next file's start. The download gaining that file while the book stands there
@@ -4573,7 +4579,11 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     online and the server marked reachable, asks the server's chapters (for
     `SERVED_ORDER_WAIT_MS`; a press asks a server marked down too, as the mark can predate
     the network coming back) and, when they go on past the queue's last file, starts the book
-    again (`playBook`) with them, where that file ends; no answer, the notice. A press with the app
+    again (`playBook`) with them, where that file ends; no answer, the notice. That start is no place
+    the listener chose, so it is a `resume` (`playBook`'s `goesOn`; past a file of unknown length a
+    `jump`, as any play going on there): it acknowledges no other device's row, saves nothing until it
+    plays, and its `playing` runs the pick-up check. As a `jump` on the row the lists had read since,
+    it moved that device's further place back (fe#750). A press with the app
     away (`isAway`: a headset, the lock screen, the car) that finds no network waits up to 3 s for
     it first (`networkBack`, `NETWORK_BACK_WAIT_MS`): Android blocks the network of an app about ten
     minutes in the background and tells that the press gave it back only a moment later. **A partial
@@ -4594,7 +4604,8 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     credits' Play now never finishes such a book by its place (`queueEndsBook`): it
     stops, unfinished. Regression tests: `store-adopt.test.ts`, `store-listening.test.ts`
     (its length, the play going on), `store-partial-end.test.ts` (the store over the real bridge and
-    Android's engine as it reports, `src/testing/android-engine.ts`), `EndAskTest.kt`,
+    Android's engine as it reports, `src/testing/android-engine.ts`),
+    `store-partial-elsewhere.test.ts` (another device's further place meanwhile), `EndAskTest.kt`,
     `EndKeysTest.kt`, `LivePlaceTest.kt`, `end-credits.test.tsx`, `listening-outbox.test.ts`
     (span recovery, the resend), `downloads/store.test.ts` (`endsBefore`, `bookDuration`).
 - **CarPlay and the UIScene life cycle** (`plugins/withCarPlay.js`, tested over the SDK 58
