@@ -10,7 +10,8 @@ const BUFFERS_FOR = 60;
 /** Turns until JS hears of a press the app's own play crossed (`pauseCrossesPlay`). */
 const HEARD_AFTER = 30;
 
-async function turns(count: number) {
+/** `count` turns of the promise queue. */
+export async function turns(count: number) {
   for (let i = 0; i < count; i++) await Promise.resolve();
 }
 

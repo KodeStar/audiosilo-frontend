@@ -3059,6 +3059,18 @@ function serverLengthOf(
   return names ? chapters.duration : 0;
 }
 
+/** `queue` ends where the download over `manifest` does, short of its book (`endsBefore`): its end
+ * is a pause and no finish from here. `chapters` as in `serverLengthOf`. */
+function markPartial(
+  queue: BookQueue,
+  libraryId: number,
+  manifest: DownloadManifest | undefined,
+  chapters?: ChaptersResponse,
+) {
+  if (!endsBeforeBook(queue, libraryId, manifest?.endsBefore)) return;
+  queue.partial = { bookDuration: serverLengthOf(manifest, chapters) };
+}
+
 /** The engine last reported the end of such a queue (the store reads it as `paused`): a
  * play there has nothing to play. It stands for as long as the engine's own word is `ended`, and
  * ends with its next other state (a move back, another book). So the bridge's state has to be the
@@ -5578,9 +5590,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       // A download that ends before its book does (`endsBefore`, D3, fe#185), played without
       // the rest (offline, from the download's own copy): its end is a pause. A queue
       // streaming the rest from the server holds that file.
-      if (local && endsBeforeBook(queue, libraryId, dl?.manifest.endsBefore)) {
-        queue.partial = { bookDuration: serverLengthOf(dl?.manifest, chapterData) };
-      }
+      if (local) markPartial(queue, libraryId, dl?.manifest, chapterData);
       // Build the loaded book after the place reads so its streams use the current token.
       const loadedBook = (): NowPlaying => {
         const now = clientNow();
@@ -7850,18 +7860,14 @@ useDownloads.subscribe((state, prev) => {
     (prev.entries[key]?.status === 'downloaded')
   ) {
     syncLoadedDownload();
-  } else if (state.entries[key] !== prev.entries[key]) notePartialEnd(np);
+  } else if (state.entries[key] !== prev.entries[key]) {
+    // The server may have told where the book ends (`DownloadManifest.endsBefore`) after its queue
+    // was built from the download (started offline, the network back since): partial from now, as a
+    // start would build it. In place: the fault, the asks and the engine's lengths are kept by
+    // this very `np`.
+    markPartial(np.queue, np.libraryId, downloadedEntryOf(np)?.manifest);
+  }
 });
-
-/** The server told where `np`'s book ends (`DownloadManifest.endsBefore`) after its queue was
- * built from the download (started offline, the network back since): the queue is partial from
- * now, as a start would build it (`playBook`), so its end is a pause and no finish. In place: the
- * fault, the asks and the engine's lengths are kept by this very `np`. */
-function notePartialEnd(np: NowPlaying) {
-  const manifest = downloadedEntryOf(np)?.manifest;
-  if (!endsBeforeBook(np.queue, np.libraryId, manifest?.endsBefore)) return;
-  np.queue.partial = { bookDuration: serverLengthOf(manifest) };
-}
 
 // --- selectors -------------------------------------------------------------
 export const selectBookPosition = (s: PlayerState): number =>

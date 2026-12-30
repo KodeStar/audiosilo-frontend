@@ -74,7 +74,7 @@ jest.mock('@/api/connection-clients', () => ({
 import { engine as downloadEngine } from '@/downloads/engine';
 import { useDownloads } from '@/downloads/store';
 import type { DownloadEntry } from '@/downloads/types';
-import { AndroidEngine } from '@/testing/android-engine';
+import { AndroidEngine, turns } from '@/testing/android-engine';
 
 import { onPartialDownloadEnd, usePlayer } from './store';
 /* eslint-enable import/first */
@@ -140,9 +140,8 @@ const setDownload = async (entry: DownloadEntry | null) => {
   await settle();
 };
 
-async function settle() {
-  for (let i = 0; i < 600; i++) await Promise.resolve();
-}
+/** Well past the engine's own delays. */
+const settle = () => turns(600);
 
 let engine: AndroidEngine;
 const os = Platform.OS;

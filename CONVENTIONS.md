@@ -4536,7 +4536,7 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     the download commits the stream for the next press (a fault, `switchCurrentBookSource`; a move
     back from there shows its place, `showPlace`), and a new copy is loaded with the engine paused
     first. The server telling the book's end while a queue built without it plays makes that queue
-    partial in place (`notePartialEnd`).
+    partial in place (`markPartial`).
     **Played out before JS took over** (Android, fe#748): with the app ended, a headset's Play
     resumes a book waiting at its download's end in the service alone, which reaches that end before
     the JS it boots listens, so no `ended` ever reaches the store. The service knows such a queue by
