@@ -2052,6 +2052,141 @@ describe('adoptLoaded', () => {
         expect(savedPaths()).toEqual(['B']);
       });
 
+      describe('with this device further on, in the file the download lacks', () => {
+        const readMirror = jest.requireMock('./progress-sync').readMirror as jest.Mock;
+        const downloadedWhole = (): DownloadEntry => {
+          const e = downloadedB();
+          return {
+            ...e,
+            manifest: {
+              ...e.manifest,
+              book: { ...twoFileBook, duration: 180 },
+              chapters: withB3,
+              files: [...e.manifest.files, { relPath: 'B/3.mp3', localUri: 'file:///d/3.mp3' }],
+            },
+          };
+        };
+        const at = () => {
+          const { snapshot } = usePlayer.getState();
+          return [snapshot.state, snapshot.trackIndex, snapshot.position];
+        };
+        beforeEach(async () => {
+          readMirror.mockResolvedValue({
+            path: 'B',
+            position: 172,
+            file: 'B/3.mp3',
+            file_pos: 12,
+            finished: false,
+            device_id: 'dev-1',
+          });
+          await adopt({ playing: false, askedAtEnd: false });
+        });
+        afterEach(() => readMirror.mockResolvedValue(null));
+
+        it('goes to that place, quietly, once the download holds the file', async () => {
+          // Removed, then downloaded again: nothing is loaded at the old end meanwhile.
+          useDownloads.setState({ entries: {} });
+          await flushMicrotasks(60);
+          expect(mockSvc.load).not.toHaveBeenCalled();
+          expect(at()).toEqual(['paused', 1, 60]);
+          useDownloads.setState({ entries: { 'c1:2:B': downloadedWhole() } });
+          await flushMicrotasks(60);
+          expect(loads()).toEqual([[2, 12]]);
+          expect(usePlayer.getState().loadingBook).toBeNull();
+          expect(at()).toEqual(['paused', 2, 12]);
+          expect(usePlayer.getState().nowPlaying?.queue.tracks[2].url).toBe('file:///d/3.mp3');
+          expect(held).toHaveBeenLastCalledWith(false);
+          pushSnapshot(snap('paused', 2, 12));
+          await flushMicrotasks();
+          expectNothingSaved();
+          const picked = jest.fn();
+          const stop = onPickedUpAgain(picked);
+          await usePlayer.getState().toggle();
+          pushSnapshot(snap('playing', 2, 12));
+          stop();
+          expect(mockSvc.play).toHaveBeenCalled();
+          expect(picked).toHaveBeenCalledTimes(1);
+        });
+
+        it('streams on from that place when Play comes once the download is removed', async () => {
+          useDownloads.setState({ entries: {} });
+          await flushMicrotasks(60);
+          await usePlayer.getState().toggle();
+          await untilCalled(mockSvc.load as jest.Mock);
+          expect(loads()).toEqual([[2, 12]]);
+        });
+
+        // The commit takes the book from under the play-on that asks: its press must neither be
+        // lost nor leave its spinner.
+        const inApp = () => void usePlayer.getState().toggle();
+        const headset = () => tellOutsidePress('playAtEnd');
+        const adoptedWith = async () => {
+          await usePlayer.getState().stop();
+          await adopt({ playing: false, askedAtEnd: true });
+        };
+        it.each<[string, string, Record<string, DownloadEntry>[], () => void | Promise<void>]>([
+          ['removed', 'in the app', [{}], inApp],
+          ['removed', 'on a headset', [{}], headset],
+          ['removed', 'it was adopted with', [{}], adoptedWith],
+          [
+            'made again whole',
+            'it was adopted with',
+            [{}, { 'c1:2:B': downloadedWhole() }],
+            adoptedWith,
+          ],
+          ['made again whole', 'in the app', [{}, { 'c1:2:B': downloadedWhole() }], inApp],
+          ['made again whole', 'on a headset', [{}, { 'c1:2:B': downloadedWhole() }], headset],
+        ])(
+          'plays on when the download is %s while a play %s asks the server',
+          async (_how, _from, steps, press) => {
+            const answers: ((c: ChaptersResponse) => void)[] = [];
+            mockFetchQuery.mockImplementation(
+              () => new Promise<ChaptersResponse>((resolve) => answers.push(resolve)),
+            );
+            (mockSvc.play as jest.Mock).mockClear();
+            await press();
+            await untilCalled(mockFetchQuery);
+            expect(usePlayer.getState().snapshot.state).toBe('loading');
+            for (const entries of steps) {
+              useDownloads.setState({ entries });
+              await flushMicrotasks(60);
+            }
+            for (const answer of answers) answer(withB3);
+            await flushMicrotasks(60);
+            expect(loads()).toEqual([[2, 12]]);
+            expect(mockSvc.play).toHaveBeenCalled();
+          },
+        );
+
+        it('stays paused when a pause ends that play before the download is removed', async () => {
+          mockFetchQuery.mockImplementation(() => new Promise(() => {}));
+          headset();
+          await untilCalled(mockFetchQuery);
+          await usePlayer.getState().pause();
+          useDownloads.setState({ entries: {} });
+          await flushMicrotasks(60);
+          expect(mockSvc.load).not.toHaveBeenCalled();
+          expect(usePlayer.getState().snapshot.state).toBe('paused');
+          expectNothingSaved();
+        });
+
+        it("stays at the end when the record is another device's", async () => {
+          readMirror.mockResolvedValue({
+            position: 172,
+            file: 'B/3.mp3',
+            file_pos: 12,
+            finished: false,
+            device_id: 'dev-2',
+          });
+          useDownloads.setState({ entries: {} });
+          await flushMicrotasks(60);
+          useDownloads.setState({ entries: { 'c1:2:B': downloadedWhole() } });
+          await flushMicrotasks(60);
+          expect(loads()).toEqual([[1, 60]]);
+          expectNothingSaved();
+        });
+      });
+
       it("leaves a whole download's end to the engine", async () => {
         useDownloads.setState({ entries: { 'c1:2:B': downloadedUneven() } });
         await adopt({ playing: false, askedAtEnd: true });
