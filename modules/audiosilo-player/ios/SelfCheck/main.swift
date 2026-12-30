@@ -484,12 +484,58 @@ do {
         "with an item the player's own state is told, a stall as loading")
   check(state(.paused, failed: true) == "loading" && state(.paused, startWaits: true) == "loading",
         "a failed item, or a play waiting for its start seek, is loading, not paused")
-  let deadLast = TransportReports.playedOut(ranOut: true, failed: true)
-  check(TransportReports.playedOut(ranOut: true, failed: false)
-        && !TransportReports.playedOut(ranOut: false, failed: false)
-        && !deadLast && state(waiting, playedOut: deadLast, failed: true) == "loading"
+  let deadLast = TransportReports.runOut(failed: true, reached: true, left: 0) == .ended
+  check(!deadLast && state(waiting, playedOut: deadLast, failed: true) == "loading"
         && state(.paused, playedOut: deadLast, failed: true) == "loading",
         "a queue whose last file failed is a dead stream, not the book's end")
+}
+
+// MARK: - TransportReports.runOut (fe#753)
+
+do {
+  /// A book of `files` files played from the first to where the engine stops, as the engine drives
+  /// it: `loads` says whether the nth load (0 first) of a file succeeds. The files heard, the
+  /// loads each took and what the queue stands at.
+  func play(_ files: Int, loads: (Int, Int) -> Bool) -> (heard: [Int], tries: [Int], at: TransportReports.RunOut) {
+    var heard: [Int] = [], tries = Array(repeating: 0, count: files), given = 0, reached = 0
+    func load(_ file: Int) -> Bool { tries[file] += 1; return loads(file, tries[file] - 1) }
+    given = 1
+    var ready = load(0)
+    while true {
+      if ready {
+        // The file plays with the one after it waiting behind it, and the player goes on into that
+        // one, unless it failed.
+        heard.append(reached)
+        if given < files {
+          given += 1
+          if load(given - 1) { reached += 1; continue }
+          ready = false
+        }
+      }
+      switch TransportReports.runOut(failed: !ready, reached: reached == given - 1, left: files - given) {
+      case .next: given += 1
+      case .again: break
+      case let end: return (heard, tries, end)
+      }
+      reached = given - 1
+      ready = load(reached)
+    }
+  }
+  let whole = play(5) { _, _ in true }
+  check(whole.heard == [0, 1, 2, 3, 4] && whole.tries == [1, 1, 1, 1, 1] && whole.at == .ended,
+        "a book whose files load plays to its end, each loaded once")
+  let dead = play(5) { file, _ in file != 2 }
+  check(dead.heard == [0, 1] && dead.tries == [1, 1, 2, 0, 0] && dead.at == .failed,
+        "a file that fails twice stops the book there, and nothing behind it is ever loaded")
+  let blip = play(5) { file, n in file != 2 || n > 0 }
+  check(blip.heard == [0, 1, 2, 3, 4] && blip.at == .ended,
+        "one that failed ahead of time and loads as it is reached plays on")
+  check(play(3) { file, _ in file != 0 } == ([], [1, 0, 0], .failed),
+        "the first file, or the one a skip goes to, is tried once: that failure is told")
+  check(play(3) { file, _ in file != 2 } == ([0, 1], [1, 1, 2], .failed),
+        "a last file that fails is no end of the book (fe#752)")
+  check(TransportReports.runOut(failed: false, reached: true, left: 2) == .next,
+        "a file that ended before the next was given goes on into it")
 }
 
 // MARK: - TransportReports.place (fe#752)

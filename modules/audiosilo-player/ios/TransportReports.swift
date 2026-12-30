@@ -64,10 +64,21 @@ enum TransportReports {
     return ClipTarget(fileIndex: i, position: max(0, at))
   }
 
-  /// Did a queue with nothing left in it (`ranOut`) play to its end? Not when its last item
-  /// `failed`: AVQueuePlayer drops such an item as it does a played one, and `ended` would finish a
-  /// book whose last file never played. That is a dead stream (`playerState`).
-  static func playedOut(ranOut: Bool, failed: Bool) -> Bool { ranOut && !failed }
+  /// What a player with no item left does: `next` plays the file after, `again` loads the one it
+  /// was given last once more, `failed` stands at that one, `ended` is the end of the queue.
+  enum RunOut { case next, again, failed, ended }
+
+  /// The queue ran out with `left` files the player was not given yet (`AudioEngine.feedQueue` gives
+  /// one at a time). The last one it was given `failed`: AVQueuePlayer drops such an item as it does
+  /// a played one.
+  ///  - Not `reached`, it failed while the file before it played, or as that one ended: nobody was
+  ///    told, and its server may be back by now.
+  ///  - `reached`, it is a dead stream (`playerState`): `ended` would finish a book whose last file
+  ///    never played (fe#752), and the next file would leave one out unheard (fe#753).
+  static func runOut(failed: Bool, reached: Bool, left: Int) -> RunOut {
+    if failed { return reached ? .failed : .again }
+    return left > 0 ? .next : .ended
+  }
 
   /// The second of the current file the listener is at. `read` is its item's own time, no number
   /// before it loads. An item played to its end reads a little short of its `length` (0 when
@@ -84,8 +95,8 @@ enum TransportReports {
   ///  - Waiting with an item (a buffer, an underrun) is `loading`: the JS stall watchdog makes an
   ///    `error` of one that lasts.
   ///  - So is a `failed` item, which parks the player at `.paused` (or, the queue's last, leaves it
-  ///    waiting with no item), and a rebuild whose play waits for its start seek (`startWaits`,
-  ///    fe#511): a press does not pause what still wants to play.
+  ///    waiting with no item), and a rebuild whose play waits for its start seek or its
+  ///    item (`startWaits`, fe#511, fe#753): a press does not pause what still wants to play.
   static func playerState(_ status: AVPlayer.TimeControlStatus, playedOut: Bool, failed: Bool,
                           startWaits: Bool) -> String? {
     if playedOut { return nil }

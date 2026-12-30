@@ -2601,9 +2601,8 @@ media GETs only.
   progress only. Unless it landed elsewhere (`TransportReports.landed`: the seek failed, or ran
   into another file): then the place it landed at is a second `onRemoteMove`, since a mere tick
   from the place a move left is dropped as one sent before the move (`staleSinceSeek`). An item
-  that failed meanwhile keeps the place told, until the queue goes on past it
-  (`dropSeekOnFailedItem`: AVQueuePlayer leaves a failed item by itself, and a seek still held
-  would keep the next file's change and progress from JS for good). As the move can be told while a `seekTo` or
+  that failed meanwhile keeps the place told: the queue never goes on past it (fe#753). As the
+  move can be told while a `seekTo` or
   `skipToTrack` of the app's own is still out (it replaced it), on iOS that call's place is not
   taken as it resolves (`ownMove`). Nor is one a later move, load or reset of the app's own replaced,
   on any platform: AVPlayer completes a seek whose queue was replaced after the call that replaced it
@@ -2647,6 +2646,21 @@ media GETs only.
   native change needs a full rebuild; only the pure parts (`ChapterClips`, `TransportReports`,
   `TrackKeys`, `VoiceBoostDSP` and the like) have a host check (Tests below). Known iOS gotchas
   handled in `AudioEngine.swift`:
+  - **A file that fails stops the book there** (fe#753), as on Android and the web. AVQueuePlayer
+    drops a failed item and plays the one behind it before the failure is told, so a whole file
+    went by unheard with the place past it. The player is therefore never given more than the
+    file it plays and the one after, that one once the playing one is ready (`feedQueue`; it loads
+    only one ahead anyway, so the hand-over stays gapless): with nothing behind a file that never
+    loaded, it runs out instead, and `goOn` decides by `TransportReports.runOut`. A file that failed
+    while the one before it still played is told to nobody and loaded once more as it is reached;
+    one that fails as it is reached or played is a dead stream, `loading` until the stall
+    watchdog's `error`, at that file's start (the end of the one heard). A damaged file fails
+    part-way with its item still ready (`failedToPlayToEndTime`), the next file waiting:
+    `stopAtFailedFile` takes that one back. An item that failed never plays again, so a play from
+    outside the app or a seek there loads its file afresh, as Retry does. A play asked while its item
+    is not ready stays `loading` (`wantsPlay`): AVQueuePlayer drops to paused by itself for some
+    ms then, and told, that ended the store's wish to play, so a skip to a broken file's start
+    stood paused with no error.
   - **Seek before ready.** Seeking a freshly-created `AVPlayerItem` before it reaches
     `.readyToPlay` is silently dropped (esp. streaming) - this made resume start from
     0. The resume/skip start position is **deferred** until `.readyToPlay`
@@ -4552,9 +4566,8 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     player itself reads 0:00. No state tells of a pause there either, so a call that begins or
     headphones that go are told apart (`onRemotePause`, `pauseByPhone`): the play-on below, still
     asking its server, would start over the call or out loud. A queue whose last file failed never
-    says `ended` (`TransportReports.playedOut`): AVQueuePlayer drops a failed item as it does a
-    played one, and the book would be finished with that file unheard. It is a dead stream, told as
-    `loading` until the stall watchdog's `error`, with JS still at the last place heard. The server
+    says `ended` (`TransportReports.runOut`): the book would be finished with that file unheard. It
+    stops there as at any file that fails (fe#753, "The iOS engine is split into files"). The server
     telling the book's end while a queue built without it plays makes that queue partial in place
     (`markPartial`).
     **Played out before JS took over** (Android, fe#748): with the app ended, a headset's Play
