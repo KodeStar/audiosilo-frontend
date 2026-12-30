@@ -2657,10 +2657,15 @@ media GETs only.
     watchdog's `error`, at that file's start (the end of the one heard). A damaged file fails
     part-way with its item still ready (`failedToPlayToEndTime`), the next file waiting:
     `stopAtFailedFile` takes that one back. An item that failed never plays again, so a play from
-    outside the app or a seek there loads its file afresh, as Retry does. A play asked while its item
+    outside the app or a seek there loads its file afresh, as Retry does (a skip or a scrub on the
+    lock screen too, though the player holds no item by then). Now Playing stands still there and a
+    press plays (`standsStill`), though the player goes on wanting to: a play from the lock
+    screen that fails again is told to a store already in `error`, which pauses nothing, and the
+    clock ran on in silence until a press that only paused. A play asked while its item
     is not ready stays `loading` (`wantsPlay`): AVQueuePlayer drops to paused by itself for some
     ms then, and told, that ended the store's wish to play, so a skip to a broken file's start
-    stood paused with no error.
+    stood paused with no error. It can read `playing` for some ms then too (a skip off a stalled
+    stream), which ends the wish only once the item is ready and no start seek waits.
   - **Seek before ready.** Seeking a freshly-created `AVPlayerItem` before it reaches
     `.readyToPlay` is silently dropped (esp. streaming) - this made resume start from
     0. The resume/skip start position is **deferred** until `.readyToPlay`

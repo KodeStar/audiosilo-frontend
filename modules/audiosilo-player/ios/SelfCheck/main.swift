@@ -493,6 +493,12 @@ do {
         && !TransportReports.started(waiting, seekWaits: false, ready: true)
         && TransportReports.started(.playing, seekWaits: false, ready: true),
         "a play asked for has begun once its item is ready and its start seek landed (fe#753)")
+  func still(_ s: AVPlayer.TimeControlStatus, _ playedOut: Bool, _ failed: Bool) -> Bool {
+    TransportReports.standsStill(s, playedOut: playedOut, failed: failed)
+  }
+  check(still(waiting, true, false) && still(waiting, false, true) && still(.paused, false, true)
+        && !still(waiting, false, false) && !still(.playing, false, true),
+        "the end of the queue and a file that failed stand still; a stall, or a damaged file that sounds, does not")
 }
 
 // MARK: - TransportReports.runOut (fe#753)

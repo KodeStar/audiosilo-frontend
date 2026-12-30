@@ -115,6 +115,14 @@ enum TransportReports {
     status == .playing && ready && !seekWaits
   }
 
+  /// Does the queue stand in silence, whatever the player still wants? At its end (`playedOut`), or
+  /// at a file that `failed`; a damaged one can sound for some seconds more. JS, in `error` already,
+  /// pauses nothing for a play that failed again, so Now Playing and a press take it for stopped, or
+  /// the lock screen's clock would run on and the next press only pause (fe#753).
+  static func standsStill(_ status: AVPlayer.TimeControlStatus, playedOut: Bool, failed: Bool) -> Bool {
+    playedOut || (failed && status != .playing)
+  }
+
   /// The body of an `onState` report. The first `playing` after the engine resumed by itself
   /// (`resuming`: a call or Siri ended) carries `resumed`, once.
   static func state(_ state: String, resuming: inout Bool) -> [String: Any] {

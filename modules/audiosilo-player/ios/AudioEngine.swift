@@ -141,6 +141,10 @@ final class AudioEngine: NSObject {
     TransportReports.runOut(failed: itemFailed, reached: currentIndex == lastGiven?.index,
                             left: queued.count - given)
   }
+  /// Nothing sounds, or will by itself (`TransportReports.standsStill`).
+  private var standsStill: Bool {
+    TransportReports.standsStill(player.timeControlStatus, playedOut: playedOut, failed: itemFailed)
+  }
   /// JS plays on from the end of the loaded queue itself (a partial download, whose rest its server
   /// holds): a press there is told (`onPlayAtEnd`), as the player has nothing left to play.
   var holdsPlayAtEnd = false
@@ -381,6 +385,7 @@ final class AudioEngine: NSObject {
     let behind = queued[(at + 1)..<given]
     given = at + 1
     behind.forEach { player.remove($0.item) }
+    updateNowPlayingInfo()
     send("onState", ["state": "loading"])
   }
 
@@ -744,7 +749,7 @@ final class AudioEngine: NSObject {
   }
 
   /// Whether the engine is playing or about to (a start waiting for its deferred seek or its item).
-  var isPlaying: Bool { wantsToPlay && !playedOut }
+  var isPlaying: Bool { wantsToPlay && !standsStill }
 
   /// Whether the player is to play, at the end of its queue too: nothing there turns it off.
   private var wantsToPlay: Bool { player.timeControlStatus != .paused || wantsPlay }
@@ -838,7 +843,7 @@ final class AudioEngine: NSObject {
       DispatchQueue.main.async {
         guard let self = self, !self.rebuilding else { return }
         self.endStartOncePlaying()
-        self.syncPlaybackState()
+        if self.itemFailed { self.updateNowPlayingInfo() } else { self.syncPlaybackState() }
         guard let state = TransportReports.playerState(
           p.timeControlStatus, playedOut: self.playedOut, failed: self.itemFailed,
           startWaits: self.wantsPlay)
@@ -1091,8 +1096,9 @@ final class AudioEngine: NSObject {
 
   // MARK: Now Playing
 
-  /// Now Playing's rate: the listener's speed while playing, 0 while paused or at the queue's end.
-  private var nowPlayingRate: Float { player.rate != 0 && !playedOut ? rate : 0 }
+  /// Now Playing's rate: the listener's speed while playing, 0 while paused, at the queue's end or
+  /// at a file that failed.
+  private var nowPlayingRate: Float { player.rate != 0 && !standsStill ? rate : 0 }
 
   private func updateNowPlayingInfo() {
     guard currentIndex < tracks.count else { return }
