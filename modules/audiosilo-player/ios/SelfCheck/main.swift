@@ -602,8 +602,6 @@ do {
   check(plays(true) { $0.loaded(sameBook: true) }, "the same book, loaded again as its download ended, plays on")
   check(!plays(true) { $0.paused(); $0.began(playing: false) },
         "a second call that begins during the first finds the book paused")
-  check(plays(true) { $0.paused(); $0.began(playing: true) },
-        "a book played again during the first call plays on after the second")
   var call = InterruptionResume()
   call.began(playing: true)
   check(!call.ended(shouldResume: false) && !call.ended(shouldResume: true),

@@ -1,6 +1,6 @@
 // What the engine sends when AVQueuePlayer runs out of items (fe#510), where a remote skip lands,
-// what a seek still landing allows (fe#724), and whether a call's end plays the book on. Pure, so the host self-check covers it
-// (SelfCheck/run.sh).
+// what a seek still landing allows (fe#724), and whether a call's end plays the book on
+// (fe#753). Pure, so the host self-check covers it (SelfCheck/run.sh).
 import AVFoundation
 
 enum TransportReports {
@@ -150,6 +150,7 @@ enum TransportReports {
 /// Whether the end of an interruption (a call, Siri) plays the book on: only while that interruption
 /// is still what paused it. The charging chime is one too, and its end says `shouldResume` whether
 /// the book played or not, so a book the listener had paused started as the phone was plugged in.
+/// The Apple Watch has its own, on its own rules (`Core/StartRefusal.swift`).
 struct InterruptionResume {
   /// The interruption under way paused the book, and nothing else has since.
   private(set) var holds = false
