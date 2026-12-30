@@ -584,6 +584,7 @@ do {
 // MARK: - InterruptionResume (fe#753)
 
 do {
+  let end = Date(timeIntervalSince1970: 0)
   /// Does the book play once a call ends that began with it `playing`, after `during`? It was on
   /// headphones or not (`from`), and would sound there or not (`to`) at the end.
   func plays(_ playing: Bool, from: Bool = false, to: Bool = false, shouldResume: Bool = true,
@@ -591,7 +592,7 @@ do {
     var call = InterruptionResume()
     call.began(playing: playing, onHeadphones: from)
     during(&call)
-    return call.ended(shouldResume: shouldResume, onHeadphones: to)
+    return call.ended(shouldResume: shouldResume, onHeadphones: to, at: end)
   }
   check(plays(true), "a call on a playing book plays it on")
   check(!plays(false), "a book paused before the call, or the charging chime, stays paused")
@@ -611,10 +612,29 @@ do {
   check(!plays(true, from: true, to: true) { $0.headphonesGone(); $0.paused() },
         "a pause after the headphones went stands")
   var call = InterruptionResume()
-  check(!call.ended(shouldResume: true, onHeadphones: true), "an end that never began plays nothing")
+  check(!call.ended(shouldResume: true, onHeadphones: true, at: end), "an end that never began plays nothing")
   call.began(playing: true, onHeadphones: false)
-  check(!call.ended(shouldResume: false, onHeadphones: false)
-        && !call.ended(shouldResume: true, onHeadphones: false), "a call that is over holds nothing")
+  check(!call.ended(shouldResume: false, onHeadphones: false, at: end)
+        && !call.ended(shouldResume: true, onHeadphones: false, at: end), "a call that is over holds nothing")
+
+  /// The book was on headphones, and the route still names the speaker as the call ends. Does it
+  /// play once they are back, `after` seconds later?
+  func playsBack(after: TimeInterval, shouldResume: Bool = true,
+                 _ meanwhile: (inout InterruptionResume) -> Void = { _ in }) -> Bool {
+    var call = InterruptionResume()
+    call.began(playing: true, onHeadphones: true)
+    if call.ended(shouldResume: shouldResume, onHeadphones: false, at: end) { return false }
+    meanwhile(&call)
+    return call.routeChanged(onHeadphones: true, at: end + after)
+  }
+  check(playsBack(after: 1), "headphones back a moment after the call play the book on")
+  check(playsBack(after: 1) { _ = $0.routeChanged(onHeadphones: false, at: end) },
+        "another route change before they are back ends nothing")
+  check(!playsBack(after: 60), "headphones put on later start nothing")
+  check(!playsBack(after: 1, shouldResume: false), "nor after an end that does not say so")
+  check(!playsBack(after: 1) { $0.paused() }, "nor after a pause meanwhile")
+  check(!playsBack(after: 1) { $0.began(playing: false, onHeadphones: false) }, "nor into the next call")
+  check(!playsBack(after: 1) { _ = $0.routeChanged(onHeadphones: true, at: end) }, "and once only")
 }
 
 // MARK: - TrackKeys (fe#247)

@@ -2700,7 +2700,8 @@ media GETs only.
     that. Not a load of the same book: its download can finish during the call. Nor headphones
     gone (`oldDeviceUnavailable`): a call that takes AirPods over may be told the same way. Instead
     a book that was on headphones resumes only onto some, by the route read once the session is
-    active again, and never out of the phone's own speaker.
+    active again, and never out of the phone's own speaker. That route may lag a Bluetooth
+    headset's way back from the call, so a route change in the 5 s after the end is asked too.
   - **Chapter Now Playing (parity with Android).** `load` keeps the chapter clips (the same
     clips Android plays as items; one naming a file outside the tracks drops back to file
     mode, as `buildChapterClips` does). With 2+ clips Now Playing shows the chapter: its title,

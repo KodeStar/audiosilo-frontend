@@ -966,26 +966,37 @@ final class AudioEngine: NSObject {
         rawValue: info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0).contains(.shouldResume)
       // The route is the call's until the session is ours again.
       if interruption.holds, shouldResume { try? AVAudioSession.sharedInstance().setActive(true) }
-      if interruption.ended(shouldResume: shouldResume, onHeadphones: Self.onHeadphones) {
-        play()
-        // Nobody pressed play: JS never takes it for the listener's (fe#723).
-        resumingByItself = true
+      if interruption.ended(shouldResume: shouldResume, onHeadphones: Self.onHeadphones, at: Date()) {
+        resumeByItself()
       }
     @unknown default:
       break
     }
   }
 
+  /// Play on after a call. Nobody pressed play: JS never takes it for the listener's (fe#723).
+  private func resumeByItself() {
+    play()
+    resumingByItself = true
+  }
+
   @objc private func handleRouteChange(_ n: Notification) {
     guard let info = n.userInfo,
           let raw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
           let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
-    // Headphones unplugged, say. iOS posts this on a secondary thread, unlike an interruption, and
-    // the queue `pauseByPhone` reads is the main thread's.
-    guard reason == .oldDeviceUnavailable else { return }
+    // iOS posts this on a secondary thread, unlike an interruption, and the queue `pauseByPhone`
+    // reads is the main thread's.
     onMain { [weak self] in
-      self?.interruption.headphonesGone()
-      self?.pauseByPhone()
+      guard let self else { return }
+      if reason == .oldDeviceUnavailable {
+        // Headphones unplugged, say.
+        self.interruption.headphonesGone()
+        self.pauseByPhone()
+      }
+      // Whatever the reason: the call's own route going can be the word that they are back.
+      if self.interruption.routeChanged(onHeadphones: Self.onHeadphones, at: Date()), !self.isPlaying {
+        self.resumeByItself()
+      }
     }
   }
 

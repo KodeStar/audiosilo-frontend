@@ -156,11 +156,18 @@ struct InterruptionResume {
   private(set) var holds = false
   /// The book was on headphones (a car, a speaker over Bluetooth), or some went since.
   private var onHeadphones = false
+  /// It ended, the book to play on, its headphones not back yet: until when they are waited for.
+  private var waitsUntil: Date?
+
+  /// How long after the end the route may still name the phone's speaker while Bluetooth goes back
+  /// from the call to music. Not longer: headphones put on later are not the call's end.
+  static let routeSlack: TimeInterval = 5
 
   /// It began. `playing`: the book was, before the engine paused for it. One that begins during
   /// another finds it paused, so that one's end plays nothing either. `onHeadphones`: not on the
   /// phone's own speaker.
   mutating func began(playing: Bool, onHeadphones: Bool) {
+    paused()
     holds = playing
     self.onHeadphones = onHeadphones
   }
@@ -170,19 +177,33 @@ struct InterruptionResume {
   mutating func headphonesGone() { onHeadphones = true }
 
   /// The book was paused or stopped: the listener's press, the sleep timer, a stop. A play during
-  /// the call takes nothing away, as iOS can refuse it; a pause after it does.
-  mutating func paused() { holds = false }
+  /// the call takes nothing away, as iOS can refuse it; a pause after it does, the JS stall
+  /// watchdog's too (the book shows its error then).
+  mutating func paused() {
+    holds = false
+    waitsUntil = nil
+  }
 
   /// The engine loaded a queue. Another book was never playing before the call. The same one is
   /// loaded again without anyone asking, once its download finishes, and still plays on.
   mutating func loaded(sameBook: Bool) {
-    if !sameBook { holds = false }
+    if !sameBook { paused() }
   }
 
   /// It ended. Whether to play the book, asked once. `onHeadphones`: where it would sound now. A
-  /// book that was on headphones never starts out loud.
-  mutating func ended(shouldResume: Bool, onHeadphones now: Bool) -> Bool {
-    defer { holds = false }
-    return holds && shouldResume && (now || !onHeadphones)
+  /// book that was on headphones never starts out loud: it waits for them a moment (`routeChanged`).
+  mutating func ended(shouldResume: Bool, onHeadphones back: Bool, at now: Date) -> Bool {
+    let plays = holds && shouldResume
+    holds = false
+    guard plays, onHeadphones, !back else { return plays }
+    waitsUntil = now + Self.routeSlack
+    return false
+  }
+
+  /// The route changed. Whether to play the book, its headphones back just after the end.
+  mutating func routeChanged(onHeadphones back: Bool, at now: Date) -> Bool {
+    guard let until = waitsUntil, back else { return false }
+    waitsUntil = nil
+    return now < until
   }
 }
