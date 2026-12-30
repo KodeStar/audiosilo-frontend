@@ -6,7 +6,9 @@ import type { Chapter, Progress } from '@/api/types';
 import { selectIsLoaded } from '@/components/player/playing-target';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
-import { holdsPlace } from '@/playback/book-queue';
+import { useDownloadEntry } from '@/downloads/store';
+import { useOutOfReach } from '@/lib/server-away';
+import { bookFileSpecs, holdsPlace } from '@/playback/book-queue';
 import { describePlace, offerOf, type PlaceOffer, settledOffers } from '@/playback/place-reconcile';
 import { answerOffer, getDeviceId, type ProgressSave, readMirror } from '@/playback/progress-sync';
 import { answerAfterSpan, usePlayer } from '@/playback/store';
@@ -20,8 +22,9 @@ export type Target = { connectionId: string; libraryId: number; path: string };
  * `here` (where a press on the primary plays from), else null; undefined while this device's
  * id and mirror are still being read for a row that may hold one (nothing else offers
  * meanwhile: `PlaceOfferLine`). Reads them once per row. Null too while the book is loaded from
- * a partial download that ends before the place, as for the player's toast (`offerLoadedPlace`):
- * a press would land at that end on the row's version and move the other device's place back.
+ * a partial download that ends before the place, as for the player's toast (`offerLoadedPlace`),
+ * or would be (its server out of reach): a press would land at that end on the row's version and
+ * move the other device's place back.
  */
 export function useListeningOffer(
   target: Target,
@@ -33,7 +36,9 @@ export function useListeningOffer(
   >(null);
   const { connectionId, libraryId, path } = target;
   const version = row?.version;
-  const queue = usePlayer((s) => (selectIsLoaded(target)(s) ? s.nowPlaying?.queue : undefined));
+  const loaded = usePlayer((s) => (selectIsLoaded(target)(s) ? s.nowPlaying?.queue : undefined));
+  const manifest = useDownloadEntry(connectionId, libraryId, path)?.manifest;
+  const away = useOutOfReach()(connectionId);
   useEffect(() => {
     if (!row?.other_place && !row?.device_id) return;
     let live = true;
@@ -52,7 +57,17 @@ export function useListeningOffer(
   const from = here ?? mine.mirror?.position ?? row.position;
   const { deviceId, mirror } = mine;
   const offer = offerOf(row, deviceId, mirror?.ack_version, from, settledOffers(mirror));
-  return offer && queue && !holdsPlace(queue, offer.position) ? null : offer;
+  if (!offer) return null;
+  // Not loaded, a press starts the part alone while its server is away (`playBook`).
+  const queue =
+    loaded ??
+    (away && manifest?.endsBefore
+      ? {
+          partial: { bookDuration: 0 },
+          tracks: bookFileSpecs(manifest.book, manifest.chapters ?? undefined),
+        }
+      : null);
+  return queue && !holdsPlace(queue, offer.position) ? null : offer;
 }
 
 /**

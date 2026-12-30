@@ -20,7 +20,11 @@ jest.mock('@/playback/progress-sync', () => ({
 }));
 
 /* eslint-disable import/first */
+import { useReachability } from '@/api/reachability';
 import type { Progress } from '@/api/types';
+import { useDownloads } from '@/downloads/store';
+import { contentKeyOf } from '@/lib/content-key';
+import { download } from '@/testing/partial-download';
 import { type MockNowPlaying, mockQueue, playerStoreMock } from '@/testing/player-store-mock';
 
 import { useListeningOffer } from './listening-offer';
@@ -121,6 +125,25 @@ describe('useListeningOffer', () => {
       await act(async () => playerStoreMock().usePlayer.setState({ nowPlaying: null }));
       await rerender({ position: 2100 });
       expect(result.current).toMatchObject({ position: 2100 });
+    });
+
+    it("offers only a place its short download holds while the server's away", async () => {
+      const short = download(2, { endsBefore: 'B/3.mp3', bookDuration: 760 });
+      useDownloads.setState({ entries: { [contentKeyOf(TARGET)]: { ...short, ...TARGET } } });
+      useReachability.setState({ online: { c1: false } });
+      const { result, rerender } = await renderHook(
+        ({ position }: { position: number }) => useListeningOffer(TARGET, row({ position }), 10),
+        { initialProps: { position: 500 } },
+      );
+      await waitFor(() => expect(result.current).toBeNull());
+      await rerender({ position: 150 });
+      expect(result.current).toMatchObject({ position: 150 });
+      await rerender({ position: 500 });
+      expect(result.current).toBeNull();
+      // Back, a press streams the rest.
+      await act(async () => useReachability.setState({ online: {} }));
+      expect(result.current).toMatchObject({ position: 500 });
+      await act(async () => useDownloads.setState({ entries: {} }));
     });
 
     it('offers nothing for a row it acknowledged', async () => {

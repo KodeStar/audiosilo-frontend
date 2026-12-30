@@ -55,7 +55,7 @@ export const endsBeforeBook = (
  * `partial` queue, which can only land it at that part's end, and past the start of its first file
  * of unknown length, from where whole-book seconds no longer tell the file. */
 export function holdsPlace(
-  queue: Pick<BookQueue, 'partial' | 'tracks'>,
+  queue: { partial?: BookQueue['partial']; tracks: readonly { duration?: number }[] },
   position: number,
 ): boolean {
   if (!queue.partial) return true;
