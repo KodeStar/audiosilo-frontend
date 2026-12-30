@@ -26,8 +26,9 @@ interface PlayerEventSink {
   fun remotePause()
 
   /** A controller other than the app pressed play on a queue that has played out, while JS holds
-   * that press ([PlayerBridge.holdsPlayAtEnd]): the engine starts nothing. */
-  fun playAtEnd()
+   * that press ([PlayerBridge.holdsPlayAtEnd]): the engine starts nothing. [toggles]: it was a
+   * play/pause key, which ends a play JS still asks for ([EndKeys]). */
+  fun playAtEnd(toggles: Boolean)
 
   /** The bookmark button was pressed at (fileIndex, seconds within that file) of [book], the
    * book the engine has loaded (null when its items carry none, e.g. an older JS load).

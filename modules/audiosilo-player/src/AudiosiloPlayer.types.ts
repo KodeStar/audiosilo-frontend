@@ -169,8 +169,9 @@ export type AudiosiloPlayerModuleEvents = {
   onRemotePause: () => void;
   /** A play pressed outside the app at the end of a queue JS plays on from itself
    * (`holdPlayAtEnd`): the engine started nothing. On iOS any play or pause press there, as its
-   * lock screen and headsets send either for the one button. Never sent by an older binary. */
-  onPlayAtEnd: () => void;
+   * lock screen and headsets send either for the one button. Never sent by an older binary.
+   * `toggles` (Android): a headset's play/pause key, which ends a play still asked for. */
+  onPlayAtEnd: (event: { toggles?: boolean }) => void;
   onRemoteBookmark: (event: RemoteBookmarkEvent) => void;
   onCarConnection: (event: CarConnectionEvent) => void;
   onCarPlayRequest: (event: CarPlayRequestEvent) => void;

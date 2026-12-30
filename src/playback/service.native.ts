@@ -451,7 +451,9 @@ class NativePlaybackService implements PlaybackService {
         },
       ),
       AudiosiloPlayer.addListener('onRemotePause', () => tellOutsidePress('pause')),
-      AudiosiloPlayer.addListener('onPlayAtEnd', () => tellOutsidePress('playAtEnd')),
+      AudiosiloPlayer.addListener('onPlayAtEnd', ({ toggles }) =>
+        tellOutsidePress(toggles ? 'toggleAtEnd' : 'playAtEnd'),
+      ),
       AudiosiloPlayer.addListener('onRateChange', ({ rate, book, load }) => {
         if (!Number.isFinite(rate) || rate <= 0) return;
         if (!this.name(book, load)) return;

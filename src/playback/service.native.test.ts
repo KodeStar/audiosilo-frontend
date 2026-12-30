@@ -190,7 +190,7 @@ describe('the native engine, Phase 6 events', () => {
   it("Android: a pause by another controller is told apart from the app's own", async () => {
     await setUp();
     const pause = jest.fn();
-    hearOutsidePresses({ pause, playAtEnd: jest.fn() });
+    hearOutsidePresses({ pause, playAtEnd: jest.fn(), toggleAtEnd: jest.fn() });
     send('onState', { state: 'loading', playWhenReady: true });
     send('onState', { state: 'paused', playWhenReady: false });
     expect(pause).not.toHaveBeenCalled();
@@ -201,7 +201,8 @@ describe('the native engine, Phase 6 events', () => {
   it("a play at a queue's end the store plays on from comes to it, once the binary is told", async () => {
     await setUp();
     const playAtEnd = jest.fn();
-    hearOutsidePresses({ pause: jest.fn(), playAtEnd });
+    const toggleAtEnd = jest.fn();
+    hearOutsidePresses({ pause: jest.fn(), playAtEnd, toggleAtEnd });
     // An older binary has no such call, and says nothing.
     holdPlayAtEnd(true);
     holdPlayAtEnd(false);
@@ -213,6 +214,11 @@ describe('the native engine, Phase 6 events', () => {
       expect(hold.mock.calls).toEqual([[true]]);
       send('onPlayAtEnd', {});
       expect(playAtEnd).toHaveBeenCalledTimes(1);
+      send('onPlayAtEnd', { toggles: false });
+      expect(playAtEnd).toHaveBeenCalledTimes(2);
+      expect(toggleAtEnd).not.toHaveBeenCalled();
+      send('onPlayAtEnd', { toggles: true });
+      expect([playAtEnd, toggleAtEnd].map((f) => f.mock.calls.length)).toEqual([2, 1]);
       holdPlayAtEnd(false);
       expect(hold).toHaveBeenLastCalledWith(false);
     } finally {

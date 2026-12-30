@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
+import android.view.ViewConfiguration
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -38,6 +39,7 @@ internal const val CMD_SET_EFFECTS = "audiosilo.SET_EFFECTS"
 @androidx.annotation.OptIn(UnstableApi::class)
 internal class LibraryCallback(private val service: AudiosiloPlayerService) : MediaLibrarySession.Callback {
   private val main = Handler(Looper.getMainLooper())
+  private val toggleOver = Runnable { service.endKeys.toggleOver() }
 
   /**
    * Grants the custom commands (so the skip and bookmark buttons are enabled) to every
@@ -76,10 +78,14 @@ internal class LibraryCallback(private val service: AudiosiloPlayerService) : Me
    * Logged ([MediaKeyLog], fe#301). A next / previous track key from headphones or a keyboard
    * ([TrackKeys]) is ours while the listener's choice is to skip (fe#247,
    * [AudiobookPlayer.trackKey]): its first press down, its repeats and its release taken with
-   * it. Everything else is left to Media3 (false): the key reaches the player through the media
-   * notification controller (or, with none connected, the legacy session's own handling), and a
-   * play/pause waits out Media3's double-tap window first. A double tap is a next, marked as the
-   * headset's for as long as this message runs ([AudiobookPlayer.playPauseKeyInProgress]).
+   * it. The rest is left to Media3 (false), but for the pause below: the key reaches the player
+   * through the media notification controller (or, with none connected, the legacy session's own
+   * handling), and a play/pause waits out Media3's double-tap window first. A double tap is a next,
+   * marked as the headset's for as long as this message runs
+   * ([AudiobookPlayer.playPauseKeyInProgress]).
+   *
+   * At the end of a partial download the app plays on from, a pause Media3 would lose is taken here
+   * and a play/pause is noted, as Media3 makes it a play ([EndKeys]).
    */
   override fun onMediaButtonEvent(
     session: MediaSession,
@@ -99,13 +105,29 @@ internal class LibraryCallback(private val service: AudiosiloPlayerService) : Me
     // Media3's own intents carry the session's uri (the notification's buttons, below Android 13
     // the lock screen's too); a key from a headset or keyboard has none.
     val press = TrackKeys.press(key.keyCode, service.isCarController(controllerInfo), drawn = intent.data != null)
-      ?: return false
     val firstDown = key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0
     val player = service.player
+    if (player != null && service.endKeys.takesPause(
+        key.keyCode,
+        firstDown,
+        atHeldEnd = player.endIsTheApps,
+        notificationController = session.mediaNotificationControllerInfo != null,
+      )
+    ) {
+      player.withOrigin(remote = true) { player.pause() }
+      return true
+    }
+    if (press == null) return false
     if (press == TrackKeys.Press.PLAY_PAUSE) {
       if (firstDown && player != null) {
         player.playPauseKeyInProgress = true
-        main.postAtFrontOfQueue { player.playPauseKeyInProgress = false }
+        service.endKeys.toggleDown()
+        main.postAtFrontOfQueue {
+          player.playPauseKeyInProgress = false
+          // Media3 set its own wait for a second one in the message before: this one ends after it.
+          main.removeCallbacks(toggleOver)
+          main.postDelayed(toggleOver, ViewConfiguration.getDoubleTapTimeout().toLong())
+        }
       }
       return false
     }

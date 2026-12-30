@@ -5397,24 +5397,28 @@ async function createService(): Promise<PlaybackService> {
   // its way into the engine. Or it just asked for one, not heard yet (`startingPlayback`): the pause
   // may have reached the engine ahead of that play. Taken as the app's own press, or that play
   // would sound over it.
+  const pressedPause = () => {
+    if (svc.isCasting?.()) return;
+    if (!playingOn && !adoptedPlayWaits && !pressableStart() && !startingPlayback) return;
+    quietly(usePlayer.getState().pause());
+  };
+  const pressedAtEnd = (toggles: boolean) => {
+    const { nowPlaying, snapshot, toggle } = usePlayer.getState();
+    if (!nowPlaying || svc.isCasting?.()) return;
+    const plays =
+      isTransportLiveState(snapshot.state) || (!!pressableStart()?.play && wantsPlayback);
+    if (toggles && adoptedPlayWaits) pressedPause();
+    else if (toggles || !plays) quietly(toggle());
+  };
   hearOutsidePresses({
-    pause: () => {
-      if (svc.isCasting?.()) return;
-      if (!playingOn && !adoptedPlayWaits && !pressableStart() && !startingPlayback) return;
-      quietly(usePlayer.getState().pause());
-    },
+    pause: pressedPause,
     // Play at the end of a partial download, which the engine would answer with its last file
     // again (Android) or not at all (iOS): streamed on, as from the app (fe#729). iOS tells of its
-    // one play/pause button, so a second press while the server is asked ends the play-on. Android
-    // tells of a Play, which never turns off the next book's start, about to play over that end:
-    // the paused end shows until the engine reports its load.
-    playAtEnd: () => {
-      const { nowPlaying, snapshot, toggle } = usePlayer.getState();
-      if (!nowPlaying || svc.isCasting?.()) return;
-      const plays =
-        isTransportLiveState(snapshot.state) || (!!pressableStart()?.play && wantsPlayback);
-      if (Platform.OS === 'ios' || !plays) quietly(toggle());
-    },
+    // one play/pause button, so a second press while the server is asked ends the play-on, and so
+    // does a headset's play/pause key on Android. Its Play never turns off the next book's start,
+    // about to play over that end: the paused end shows until the engine reports its load.
+    playAtEnd: () => pressedAtEnd(Platform.OS === 'ios'),
+    toggleAtEnd: () => pressedAtEnd(true),
   });
   // Native: the OS changed the speed and the engine already runs at it. Only a speed
   // outside the app's range goes back to the engine, clamped.

@@ -94,13 +94,13 @@ export class AndroidEngine {
   };
 
   /** The service resumed `book` by itself and played it to its end, no JS listening; a headset
-   * paused it there since. */
-  playedOutAlone(book: BookRef, files: EngineFile[]): LoadedBook {
+   * paused it there since, unless its play is still `asked`. */
+  playedOutAlone(book: BookRef, files: EngineFile[], asked = false): LoadedBook {
     this.queue = { files, book };
     this.file = files.length - 1;
     this.position = files[this.file].duration;
     this.state = 'ended';
-    this.playWhenReady = false;
+    this.playWhenReady = asked;
     return this.loadedBook()!;
   }
 
@@ -124,9 +124,9 @@ export class AndroidEngine {
     this.crossed = true;
   }
 
-  /** A headset's Play on an ended queue the store holds (`holdPlayAtEnd`). */
-  headsetPlayAtEnd() {
-    this.send('onPlayAtEnd', {});
+  /** A headset's Play on an ended queue the store holds (`holdPlayAtEnd`), or its play/pause key. */
+  headsetPlayAtEnd(toggles = false) {
+    this.send('onPlayAtEnd', { toggles });
   }
 
   get playing(): boolean {

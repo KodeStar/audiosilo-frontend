@@ -49,6 +49,7 @@ jest.mock('@/api/provider', () => ({
 }));
 jest.mock('@/lib/network', () => ({ canAutoDownload: jest.fn(async () => false) }));
 const mockOnline = jest.fn(() => true);
+const mockNetworkKnown = jest.fn(async () => mockOnline());
 jest.mock('@/lib/device-online', () => ({
   ...jest.requireActual('@/lib/device-online'),
   watchDeviceOnline: (listener: (online: boolean) => void) => {
@@ -56,7 +57,7 @@ jest.mock('@/lib/device-online', () => ({
     return () => {};
   },
   isDeviceOnline: () => mockOnline(),
-  waitForDeviceOnline: async () => mockOnline(),
+  waitForDeviceOnline: () => mockNetworkKnown(),
 }));
 const mockClient = {
   coverUrl: () => 'cover',
@@ -193,12 +194,13 @@ afterEach(async () => {
   engine.loaded = [];
 });
 
-/** Resumed offline by the service with the app ended, played out and paused there, then taken over
- * by the store as the app opens. */
-async function adoptAtEnd() {
+/** Resumed offline by the service with the app ended, played out and paused there (or its play still
+ * `asked`), then taken over by the store as the app opens. */
+async function adoptAtEnd(asked = false) {
   const loaded = engine.playedOutAlone(
     ref,
     FILES.slice(0, 2).map((f) => ({ path: f.rel_path, duration: f.duration })),
+    asked,
   );
   expect(await usePlayer.getState().adoptLoaded(loaded)).toBe(true);
   await settle();
@@ -342,4 +344,37 @@ it("lets a headset's pause win over a play on its way to the engine", async () =
   await usePlayer.getState().toggle();
   await settle();
   expect(engine.playing).toBe(true);
+});
+
+describe("a headset's play/pause key at that end", () => {
+  it('ends a play still asking the server, and starts one again', async () => {
+    await adoptAtEnd();
+    mockChapters.mockImplementation(() => new Promise(() => {}));
+    engine.headsetPlayAtEnd(true);
+    await settle();
+    expect(shown()[0]).toBe('loading');
+    // A Play asks for the same.
+    engine.headsetPlayAtEnd();
+    await settle();
+    expect(shown()[0]).toBe('loading');
+    engine.headsetPlayAtEnd(true);
+    await settle();
+    expect(shown()).toEqual(['paused', 1, 60]);
+    mockChapters.mockImplementation(async () => served);
+    engine.headsetPlayAtEnd(true);
+    await settle();
+    expect(engine.heard).toEqual([['B/3.mp3', 0]]);
+  });
+
+  it('ends a play adopted there that still waits for the network', async () => {
+    let known!: (online: boolean) => void;
+    mockNetworkKnown.mockReturnValueOnce(new Promise((resolve) => (known = resolve)));
+    await adoptAtEnd(true);
+    engine.headsetPlayAtEnd(true);
+    await settle();
+    known(true);
+    await settle();
+    expect(engine.heard).toEqual([]);
+    expect(shown()).toEqual(['paused', 1, 60]);
+  });
 });

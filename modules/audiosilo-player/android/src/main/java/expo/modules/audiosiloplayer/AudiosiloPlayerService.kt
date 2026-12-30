@@ -218,6 +218,8 @@ class AudiosiloPlayerService : MediaLibraryService() {
   /** The play that ran to the end of a partial download the service started, or was pressed there,
    * for JS to go on with ([playAskedAtEnd]). */
   private val endAsk = EndAsk()
+  /** A headset's pause and play/pause keys there ([LibraryCallback.onMediaButtonEvent]). */
+  internal val endKeys = EndKeys()
   /** That play no longer stands ([askAtEnd]): JS, kept for it, can go. Looked at again while the
    * play JS went on with still loads: one paused or failed before a sound tells no
    * onIsPlayingChanged. */
@@ -535,13 +537,19 @@ class AudiosiloPlayerService : MediaLibraryService() {
     override fun holdsPlayAtEnd(): Boolean = jsHolds() || queueEndsEarly()
 
     override fun onPlayAtEnd() {
-      if (!jsHolds()) {
+      when (endKeys.playAtEnd(jsHolds(), playAskedAtEnd())) {
+        EndKeys.Act.NOTHING -> Unit
+        EndKeys.Act.PAUSE -> player?.pause()
         // JS has not taken the book over yet. The ended engine plays nothing for this; it only
         // says again, after a pause there, that a play is wanted.
-        player?.playWhenReady = true
-        askAtEnd()
+        EndKeys.Act.ASK -> {
+          player?.playWhenReady = true
+          askAtEnd()
+          PlayerBridge.sink?.playAtEnd(toggles = false)
+        }
+        EndKeys.Act.TELL_PLAY -> PlayerBridge.sink?.playAtEnd(toggles = false)
+        EndKeys.Act.TELL_TOGGLE -> PlayerBridge.sink?.playAtEnd(toggles = true)
       }
-      PlayerBridge.sink?.playAtEnd()
     }
 
     override fun requester(): String? = mediaSession?.controllerForCurrentRequest?.let(::describe)

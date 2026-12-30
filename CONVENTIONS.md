@@ -4519,6 +4519,15 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     store (`onPlayAtEnd`, fe#729: Media3 answered it with the last file again before JS heard, and
     iOS had nothing left to play). iOS tells of any press there, one button toggling, so a second one
     ends the play-on; Android's Play turns off nothing, the next book's start included.
+    **A headset's pause and play/pause keys there on Android** (`EndKeys`, from
+    `LibraryCallback.onMediaButtonEvent`, fe#748): Media3 takes an ended player for a stopped one, so
+    its session offers a play and no pause. Until its notification controller connects (some 0.45 s
+    after the service starts) it leaves a pause key to Android, which drops one the session does not
+    offer: taken by `EndKeys.takesPause` instead. A play/pause key it makes a play, 0.3 s late (the
+    double-tap window): noted as it goes down, it ends a play still asked for, by the service
+    (`EndAsk`) or by JS once it holds that end (`onPlayAtEnd` with `toggles`), and asks for one
+    otherwise. A stop is not lost. With nothing loaded (the service restarted alone) a play/pause key
+    starts nothing at all: Media3 resumes only for a play.
     **How long it stands**: exactly as long as the engine's own word is `ended`, so the native
     bridge re-emits no other state for it (a speed set there, a load's first place): `adoptNow`
     seeds the bridge with `ended` (`adoptPlace`), and `NativePlaybackService.load` takes the end of
@@ -4575,8 +4584,8 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     stops, unfinished. Regression tests: `store-adopt.test.ts`, `store-listening.test.ts`
     (its length, the play going on), `store-partial-end.test.ts` (the store over the real bridge and
     Android's engine as it reports, `src/testing/android-engine.ts`), `EndAskTest.kt`,
-    `LivePlaceTest.kt`, `end-credits.test.tsx`, `listening-outbox.test.ts` (span recovery, the
-    resend), `downloads/store.test.ts` (`endsBefore`, `bookDuration`).
+    `EndKeysTest.kt`, `LivePlaceTest.kt`, `end-credits.test.tsx`, `listening-outbox.test.ts`
+    (span recovery, the resend), `downloads/store.test.ts` (`endsBefore`, `bookDuration`).
 - **CarPlay and the UIScene life cycle** (`plugins/withCarPlay.js`, tested over the SDK 58
   AppDelegate fixture `plugins/__fixtures__/app-delegate-sdk58.ts` by `withCarPlay.test.ts`).
   The SDK 58 template is already a scene app: its AppDelegate only builds the React Native

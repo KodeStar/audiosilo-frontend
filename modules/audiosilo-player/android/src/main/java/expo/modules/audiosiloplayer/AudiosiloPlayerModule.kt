@@ -174,7 +174,7 @@ class AudiosiloPlayerModule : Module() {
 
     override fun remotePause() = sendEvent("onRemotePause")
 
-    override fun playAtEnd() = sendEvent("onPlayAtEnd")
+    override fun playAtEnd(toggles: Boolean) = sendEvent("onPlayAtEnd", mapOf("toggles" to toggles))
 
     override fun remoteBookmark(fileIndex: Int, position: Double, book: BookRef?, relPath: String?) {
       val place: Map<String, Any> = mapOf("trackIndex" to fileIndex, "position" to position) +
