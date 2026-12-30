@@ -1,0 +1,234 @@
+import { Platform } from 'react-native';
+
+import type { Book, ChaptersResponse } from '@/api/types';
+
+import type { BookRef } from './types';
+
+// The end of a partial download (D3, fe#748) over the real native bridge (`service.native.ts`)
+// and Android's engine as it reports (`AndroidEngine`). The store's other suites push the reports
+// they expect; here each comes of the engine, the bridge's own ones included (a speed set, a load's
+// first place), which is where the end was lost.
+
+const mockEngine: { now: import('@/testing/android-engine').AndroidEngine | null } = { now: null };
+jest.mock('../../modules/audiosilo-player', () => ({
+  __esModule: true,
+  get default() {
+    return mockEngine.now!.module;
+  },
+}));
+jest.mock('./service', () => jest.requireActual('./service.native'));
+
+const mockSaveProgress = jest.fn(async (..._args: unknown[]) => {});
+const mockWriteMirror = jest.fn(async (..._args: unknown[]) => {});
+const mockReadMirror = jest.fn(async (..._args: unknown[]): Promise<unknown> => null);
+jest.mock('./progress-sync', () => ({
+  saveProgress: (...args: unknown[]) => mockSaveProgress(...args),
+  writeMirror: (...args: unknown[]) => mockWriteMirror(...args),
+  readMirror: (...args: unknown[]) => mockReadMirror(...args),
+  flushQueue: jest.fn(async () => {}),
+  flushConnection: jest.fn(async () => {}),
+  getDeviceId: jest.fn(async () => 'dev-1'),
+  loadInitialProgress: jest.fn(async () => ({ kind: 'empty' })),
+  guardSettled: () => false,
+}));
+
+/** The server's chapters answer. */
+const mockChapters = jest.fn<Promise<ChaptersResponse>, []>();
+jest.mock('@/api/provider', () => ({
+  queryClient: {
+    getQueryCache: () => ({ subscribe: () => () => {} }),
+    invalidateQueries: jest.fn(),
+    setQueryData: jest.fn(),
+    setQueryDefaults: jest.fn(),
+    fetchQuery: () => mockChapters(),
+    // A server without listening_sync (the PUT path).
+    getQueryData: (k: readonly unknown[]) =>
+      k?.[0] === 'server' ? { capabilities: {} } : undefined,
+    cancelQueries: jest.fn(async () => {}),
+  },
+}));
+jest.mock('@/lib/network', () => ({ canAutoDownload: jest.fn(async () => false) }));
+const mockOnline = jest.fn(() => true);
+jest.mock('@/lib/device-online', () => ({
+  ...jest.requireActual('@/lib/device-online'),
+  watchDeviceOnline: (listener: (online: boolean) => void) => {
+    listener(mockOnline());
+    return () => {};
+  },
+  isDeviceOnline: () => mockOnline(),
+  waitForDeviceOnline: async () => mockOnline(),
+}));
+const mockClient = {
+  coverUrl: () => 'cover',
+  streamUrl: (_lib: number, path: string) => `stream:${path}`,
+  authHeaders: () => ({}),
+  addHistory: jest.fn(async () => {}),
+};
+jest.mock('@/api/connection-clients', () => ({
+  resolveClient: () => mockClient,
+  sessionReady: jest.fn(() => true),
+}));
+
+/* eslint-disable import/first */
+import { engine as downloadEngine } from '@/downloads/engine';
+import { useDownloads } from '@/downloads/store';
+import type { DownloadEntry } from '@/downloads/types';
+import { AndroidEngine } from '@/testing/android-engine';
+
+import { onPartialDownloadEnd, usePlayer } from './store';
+/* eslint-enable import/first */
+
+const ref: BookRef = { connectionId: 'c1', libraryId: 2, path: 'B' };
+const FILES = [
+  { rel_path: 'B/1.mp3', seq: 0, duration: 100, format: 'mp3', size: 1 },
+  { rel_path: 'B/2.mp3', seq: 1, duration: 60, format: 'mp3', size: 1 },
+  { rel_path: 'B/3.mp3', seq: 2, duration: 600, format: 'mp3', size: 1 },
+];
+const book = {
+  id: 1,
+  library_id: 2,
+  rel_path: 'B',
+  is_folder: true,
+  title: 'B',
+  author: 'Author',
+  series: '',
+  series_index: 0,
+  narrator: '',
+  duration: 760,
+  format: 'mp3',
+  size: 0,
+} satisfies Partial<Book> as Book;
+const chaptersOf = (files: typeof FILES): ChaptersResponse => ({
+  library_id: 2,
+  path: 'B',
+  duration: files.reduce((sum, f) => sum + f.duration, 0),
+  is_folder: true,
+  files,
+  chapters: [],
+});
+const served = chaptersOf(FILES);
+
+/** A download of the first `count` files, made when the book had no more. */
+function download(
+  count: number,
+  end: { endsBefore?: string; bookDuration?: number } = {},
+): DownloadEntry {
+  const files = FILES.slice(0, count);
+  return {
+    connectionId: 'c1',
+    libraryId: 2,
+    path: 'B',
+    title: 'B',
+    status: 'downloaded',
+    progress: 1,
+    bytes: 0,
+    totalBytes: 0,
+    manifest: {
+      book: { ...book, duration: chaptersOf(files).duration },
+      chapters: chaptersOf(files),
+      files: files.map((f) => ({ relPath: f.rel_path, localUri: `file:///d/${f.rel_path}` })),
+      coverUri: null,
+      savedAt: '2026-01-01T00:00:00.000Z',
+      ...end,
+    },
+  };
+}
+const short = () => download(2, { endsBefore: 'B/3.mp3', bookDuration: 760 });
+const setDownload = async (entry: DownloadEntry | null) => {
+  useDownloads.setState({ entries: entry ? { 'c1:2:B': entry } : {} });
+  await settle();
+};
+
+async function settle() {
+  for (let i = 0; i < 600; i++) await Promise.resolve();
+}
+
+let engine: AndroidEngine;
+const os = Platform.OS;
+const told = jest.fn();
+let stops: (() => void)[] = [];
+/** Every state the player showed. */
+let states: Set<string>;
+
+/** What this device or the server was told of the book. */
+const saved = () =>
+  [
+    ...mockSaveProgress.mock.calls.map(([, save]) => save),
+    ...mockWriteMirror.mock.calls.map(([save]) => save),
+  ] as { position: number; finished: boolean }[];
+const shown = () => {
+  const { snapshot } = usePlayer.getState();
+  return [snapshot.state, snapshot.trackIndex, snapshot.position];
+};
+
+beforeAll(async () => {
+  Platform.OS = 'android';
+  engine = new AndroidEngine();
+  mockEngine.now = engine;
+});
+afterAll(() => {
+  Platform.OS = os;
+});
+beforeEach(() => {
+  jest.useFakeTimers();
+  jest.spyOn(downloadEngine, 'fileExists').mockResolvedValue(true);
+  mockOnline.mockReturnValue(true);
+  mockChapters.mockImplementation(async () => served);
+  mockReadMirror.mockResolvedValue(null);
+  useDownloads.setState({ entries: { 'c1:2:B': short() } });
+  states = new Set();
+  stops = [
+    onPartialDownloadEnd(told),
+    usePlayer.subscribe(({ snapshot }) => void states.add(snapshot.state)),
+  ];
+});
+afterEach(async () => {
+  await usePlayer.getState().stop();
+  await settle();
+  for (const stop of stops) stop();
+  jest.clearAllTimers();
+  jest.useRealTimers();
+  jest.clearAllMocks();
+  engine.heard = [];
+  engine.loaded = [];
+});
+
+/** Resumed offline by the service with the app ended, played out and paused there, then taken over
+ * by the store as the app opens. */
+async function adoptAtEnd() {
+  const loaded = engine.playedOutAlone(
+    ref,
+    FILES.slice(0, 2).map((f) => ({ path: f.rel_path, duration: f.duration })),
+  );
+  expect(await usePlayer.getState().adoptLoaded(loaded)).toBe(true);
+  await settle();
+  expect(shown()).toEqual(['paused', 1, 60]);
+}
+
+/** Started offline in the app and played to the download's end. */
+async function playToEnd() {
+  mockOnline.mockReturnValue(false);
+  await usePlayer.getState().playBook('c1', 2, book, undefined, undefined, 1);
+  await settle();
+  expect(engine.playing).toBe(true);
+  engine.playOut();
+  await settle();
+  expect(shown()).toEqual(['paused', 1, 60]);
+  mockOnline.mockReturnValue(true);
+  engine.heard = [];
+  engine.loaded = [];
+}
+
+describe('at the end of a partial download', () => {
+  // The bridge told the adopted end as `paused` with the speed, and the next Play started the
+  // last file over.
+  it('streams on at the speed set there after a cold resume', async () => {
+    await adoptAtEnd();
+    await usePlayer.getState().setRate(2);
+    await settle();
+    await usePlayer.getState().toggle();
+    await settle();
+    expect(engine.heard).toEqual([['B/3.mp3', 0]]);
+    expect(engine.rate).toBe(2);
+  });
+});

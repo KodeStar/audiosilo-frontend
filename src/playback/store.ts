@@ -7235,7 +7235,9 @@ async function adoptNow(
   // up again: a paused one on its next play (how long it has been paused is unknown), a
   // playing one at once, below (a reloaded one on its next `playing`).
   pausedAt = playing && !startsLoading ? null : 0;
-  svc.adoptPlace?.(snapshot);
+  // The bridge keeps the engine's own word of an end the store shows as a pause (`atPartialEnd`):
+  // told as `paused`, a speed set there read as the engine having left it.
+  svc.adoptPlace?.(playedOutHere ? { ...snapshot, state: 'ended' } : snapshot);
   const nowPlaying = nowPlayingOf(loaded, book, queue, api, local);
   // A removal during the service read could not see this book yet. Reload its stream
   // once the adoption has set the place and play intent.
