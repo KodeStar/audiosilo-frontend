@@ -4538,8 +4538,10 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     first. An ended iOS player still wants to play too, waiting with no item, and says so again at
     each speed or play there: the engine reports nothing of it (`TransportReports.playerState`,
     fe#752), not to JS, CarPlay or Now Playing (`isPlaying`), until a load or a move back into the
-    queue, which always tells a state of its own (`skip`). Only a queue whose last file failed still
-    says `loading`, as a dead stream does. The server telling the book's end while a queue built
+    queue, which always tells a state of its own (`skip`). A queue whose last file failed never
+    says `ended` (`TransportReports.playedOut`): AVQueuePlayer drops a failed item as it does a
+    played one, and the book would be finished with that file unheard. It is a dead stream, told as
+    `loading` until the stall watchdog's `error`, with JS still at the last place heard. The server telling the book's end while a queue built
     without it plays makes that queue partial in place (`markPartial`).
     **Played out before JS took over** (Android, fe#748): with the app ended, a headset's Play
     resumes a book waiting at its download's end in the service alone, which reaches that end before

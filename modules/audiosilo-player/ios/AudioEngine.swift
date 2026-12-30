@@ -117,9 +117,9 @@ final class AudioEngine: NSObject {
   /// Did the current item fail, or, once the queue ran out, its last one (AVQueuePlayer drops an
   /// item that fails)?
   private var itemFailed: Bool { (player.currentItem ?? queued.last?.item)?.status == .failed }
-  /// The queue ran out at its end. The player goes on wanting to play there, waiting for an item
-  /// that never comes: told to nobody (`TransportReports.playerState`, `isPlaying`).
-  private var playedOut: Bool { queueRanOut && !itemFailed }
+  /// The queue ran out at its end (`TransportReports.playedOut`). The player goes on wanting to
+  /// play there, waiting for an item that never comes: told to nobody (`playerState`, `isPlaying`).
+  private var playedOut: Bool { TransportReports.playedOut(ranOut: queueRanOut, failed: itemFailed) }
   /// JS plays on from the end of the loaded queue itself (a partial download, whose rest its server
   /// holds): a press there is told (`onPlayAtEnd`), as the player has nothing left to play.
   var holdsPlayAtEnd = false
@@ -717,9 +717,11 @@ final class AudioEngine: NSObject {
   // MARK: Observers
 
   /// The current-item observer, paused observer and seek completion can see the empty
-  /// queue in any order. The last queued item still owns its measured duration.
+  /// queue in any order. The last queued item still owns its measured duration. A queue whose
+  /// last file failed ends nothing: the status observer tells it as a dead stream, and the place
+  /// JS has stands.
   private func reportQueueEnd() {
-    guard !queueEndReported, !tracks.isEmpty else { return }
+    guard playedOut, !queueEndReported else { return }
     queueEndReported = true
     guard let last = queued.last else {
       send("onState", ["state": "ended"])
@@ -746,7 +748,7 @@ final class AudioEngine: NSObject {
         guard let self = self, !self.rebuilding else { return }
         self.syncPlaybackState()
         guard let state = TransportReports.playerState(
-          p.timeControlStatus, ranOut: self.queueRanOut, failed: self.itemFailed,
+          p.timeControlStatus, playedOut: self.playedOut, failed: self.itemFailed,
           startWaits: self.wantsPlay && self.pendingSeek > 0)
         else {
           self.reportQueueEnd()
