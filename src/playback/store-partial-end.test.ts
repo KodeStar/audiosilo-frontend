@@ -308,3 +308,24 @@ describe('at the end of a partial download', () => {
     expect(shown()).toEqual(['playing', 2, 0]);
   });
 });
+
+describe("a download whose book's end the server tells while it plays", () => {
+  it('pauses at its end, the book not finished, and Play streams on', async () => {
+    useDownloads.setState({ entries: { 'c1:2:B': download(2) } });
+    mockOnline.mockReturnValue(false);
+    await usePlayer.getState().playBook('c1', 2, book, undefined, undefined, 1);
+    await settle();
+    // The answer that `startChapterRefresh` keeps on the download.
+    await setDownload(short());
+    engine.heard = [];
+    engine.playOut();
+    await settle();
+    expect(shown()).toEqual(['paused', 1, 60]);
+    expect(told).toHaveBeenCalledTimes(1);
+    expect(saved().some((s) => s.finished)).toBe(false);
+    mockOnline.mockReturnValue(true);
+    await usePlayer.getState().toggle();
+    await settle();
+    expect(engine.heard).toEqual([['B/3.mp3', 0]]);
+  });
+});

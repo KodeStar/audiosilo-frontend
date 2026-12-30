@@ -7843,8 +7843,18 @@ useDownloads.subscribe((state, prev) => {
     (prev.entries[key]?.status === 'downloaded')
   ) {
     syncLoadedDownload();
-  }
+  } else if (state.entries[key] !== prev.entries[key]) notePartialEnd(np);
 });
+
+/** The server told where `np`'s book ends (`DownloadManifest.endsBefore`) after its queue was
+ * built from the download (started offline, the network back since): the queue is partial from
+ * now, as a start would build it (`playBook`), so its end is a pause and no finish. In place: the
+ * fault, the asks and the engine's lengths are kept by this very `np`. */
+function notePartialEnd(np: NowPlaying) {
+  const manifest = downloadedEntryOf(np)?.manifest;
+  if (!endsBeforeBook(np.queue, np.libraryId, manifest?.endsBefore)) return;
+  np.queue.partial = { bookDuration: serverLengthOf(manifest) };
+}
 
 // --- selectors -------------------------------------------------------------
 export const selectBookPosition = (s: PlayerState): number =>
