@@ -514,7 +514,8 @@ class NativePlaybackService implements PlaybackService {
     } catch (err) {
       // Not loaded: the engine may still hold that book, and its reports are its own.
       this.replaced = null;
-      if (ended && this.snapshot.state === 'loading') {
+      // Nor may a later load or reset, asked meanwhile, be told as that end.
+      if (ended && tag === this.loadFloor && this.snapshot.state === 'loading') {
         this.snapshot = { ...this.snapshot, state: 'ended' };
       }
       this.loadFailed(tag);

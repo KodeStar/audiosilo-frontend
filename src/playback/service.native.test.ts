@@ -295,6 +295,26 @@ describe("the native engine's load", () => {
     expect(svc.getSnapshot().state).toBe('ended');
   });
 
+  it('tells no replaced end while a later load is out, once the one before it failed', async () => {
+    const svc = await setUp();
+    send('onState', { state: 'ended', book });
+    let fail!: (err: Error) => void;
+    let land!: () => void;
+    (mockModule.load as jest.Mock)
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => (fail = reject)))
+      .mockImplementationOnce(() => new Promise<void>((resolve) => (land = resolve)));
+    const first = svc.load(tracks, 0, 0, [], book);
+    const second = svc.load(tracks, 1, 10, [], book);
+    const { load } = (mockModule.load as jest.Mock).mock.calls[1][4];
+    fail(new Error('no'));
+    await expect(first).rejects.toThrow('no');
+    send('onProgress', { trackIndex: 1, position: 10, duration: 200, book, load });
+    expect(svc.getSnapshot()).toMatchObject({ state: 'loading', trackIndex: 1, position: 10 });
+    land();
+    await second;
+    expect(svc.getSnapshot().state).toBe('ready');
+  });
+
   it('keeps to four arguments on an older binary (more would throw there)', async () => {
     const svc = await setUp(false);
     await svc.load(tracks, 1, 10, [], book);
