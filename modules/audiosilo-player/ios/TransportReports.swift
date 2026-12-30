@@ -100,10 +100,12 @@ enum TransportReports {
   ///  - So is a `failed` item, which parks the player at `.paused` (or, the queue's last, leaves it
   ///    waiting with no item), and a rebuild whose play waits for its start seek or its
   ///    item (`startWaits`, fe#511, fe#753): a press does not pause what still wants to play.
+  ///    A damaged file goes on `playing`, in silence past its damage: told, that ended the
+  ///    watchdog, and no error came.
   static func playerState(_ status: AVPlayer.TimeControlStatus, asked: Bool, playedOut: Bool,
                           failed: Bool, startWaits: Bool) -> String? {
     if playedOut { return nil }
-    if status == .playing, asked { return "playing" }
+    if status == .playing, asked, !failed { return "playing" }
     return asked || failed || startWaits ? "loading" : "paused"
   }
 

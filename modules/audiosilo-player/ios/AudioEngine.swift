@@ -472,10 +472,16 @@ final class AudioEngine: NSObject {
 
   /// `failedToPlayToEndTime`: the file stopped part-way (damaged, or its stream is gone) -
   /// fires instead of flipping `.status` to `.failed`. Posted on the main thread as a rule, and
-  /// handled there and then: the next file starts a moment later.
+  /// handled there and then: the next file starts a moment later. A file played from near its damage
+  /// fails as it starts, before the `playing` of that start was told (its hop to main): that one
+  /// goes first, as JS in `error` follows a play from outside the app by it alone.
   @objc private func itemFailedToEnd(_ n: Notification) {
     guard let item = n.object as? AVPlayerItem else { return }
-    onMain { [weak self] in self?.stopAtFailedFile(item) }
+    onMain { [weak self] in
+      guard let self else { return }
+      if item === self.player.currentItem { self.reportState() }
+      self.stopAtFailedFile(item)
+    }
   }
 
   /// `playbackStalled` (buffer underrun). Report a sustained `loading` so the shared JS stall

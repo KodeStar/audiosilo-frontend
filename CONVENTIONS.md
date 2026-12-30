@@ -2656,7 +2656,9 @@ media GETs only.
     one that fails as it is reached or played is a dead stream, `loading` until the stall
     watchdog's `error`, at that file's start (the end of the one heard). A damaged file fails
     part-way with its item still ready (`failedToPlayToEndTime`), the next file waiting:
-    `stopAtFailedFile` takes that one back. An item that failed never plays again, so a play from
+    `stopAtFailedFile` takes that one back. That file plays on, in silence past its damage, so a
+    failed item is never told as `playing`: told after the failure, that ended the stall watchdog
+    and no error came. An item that failed never plays again, so a play from
     outside the app or a seek there loads its file afresh, as Retry does (a skip or a scrub on the
     lock screen too, though the player holds no item by then). Now Playing stands still there and a
     press plays (`standsStill`), though the player goes on wanting to: a play from the lock

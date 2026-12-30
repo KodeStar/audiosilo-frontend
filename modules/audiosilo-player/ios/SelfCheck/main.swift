@@ -489,6 +489,8 @@ do {
         "a status that lags the play or pause asked for is not told: paused stays paused, a play is on its way")
   check(state(.paused, failed: true) == "loading" && state(.paused, startWaits: true) == "loading",
         "a failed item, or a play waiting for its start seek, is loading, not paused")
+  check(state(.playing, failed: true) == "loading",
+        "a damaged file that still sounds, or runs on in silence, is on its way to an error (fe#753)")
   let deadLast = TransportReports.runOut(failed: true, reached: true, left: 0) == .ended
   check(!deadLast && state(waiting, playedOut: deadLast, failed: true) == "loading"
         && state(.paused, playedOut: deadLast, failed: true) == "loading",
