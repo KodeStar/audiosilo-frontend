@@ -852,7 +852,9 @@ final class AudioEngine: NSObject {
     guard let info = n.userInfo,
           let raw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
           let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
-    if reason == .oldDeviceUnavailable { pauseByPhone() } // e.g. headphones unplugged
+    // Headphones unplugged, say. iOS posts this on a secondary thread, unlike an interruption, and
+    // the queue `pauseByPhone` reads is the main thread's.
+    if reason == .oldDeviceUnavailable { onMain { [weak self] in self?.pauseByPhone() } }
   }
 
   /// The phone stops the sound (a call begins, the headphones go). At the end of a queue JS plays on
