@@ -561,6 +561,23 @@ describe('RoutedPlaybackService', () => {
     expect(t.local.calls.at(-1)).toBe('local.play');
   });
 
+  // Android's service played a partial download out before the store took it (fe#748): the phone's
+  // bridge is told `ended`, but the book goes on past there.
+  it("hands over a book adopted at its partial download's end", async () => {
+    const adoptPlace = jest.fn();
+    const local = fakeEngine('local', { adoptPlace });
+    const router = new RoutedPlaybackService(local);
+    const ended = { ...INITIAL_SNAPSHOT, state: 'ended' as const, trackIndex: 1, position: 600 };
+    local.emit({ trackIndex: 1, position: 600 });
+    router.adoptPlace(ended);
+    expect(adoptPlace).toHaveBeenCalledWith(ended);
+    router.rememberLoad({ tracks: TRACKS, chapters: [], book: BOOK });
+    const cast = fakeCast();
+    await router.beginCast(cast as unknown as CastPlaybackService);
+    expect(cast.calls).toContain('cast.load(1,600)');
+    expect(cast.play).not.toHaveBeenCalled();
+  });
+
   it('keeps the download remembered during a refused handover on the phone, not the stream', async () => {
     const t = setup();
     await playingLocally(t);
