@@ -47,6 +47,7 @@ import {
   endsShortOfBook,
   fileDurationOf,
   FINISHED_TOLERANCE,
+  holdsPlace,
   locate,
   locateBookPlace,
   placeBehind,
@@ -597,7 +598,8 @@ const CAST_GIVE_WAY_FENCE_MS = 3_000;
  * file decides, not the seconds. Reset per book in `playBook`. */
 let resumeFloor: FilePlaceAt = { position: 0, trackIndex: 0 };
 /** The book (`contentKey`) whose session began at a place not checked against its server
- * (`ResumeLookup.unchecked`): on the legacy PUT path its saves carry the replay guard
+ * (`ResumeLookup.unchecked`), or whose server holds a place past its partial download
+ * (`guardPlace`): on the legacy PUT path its saves carry the replay guard
  * (`ProgressSave.guard`, fe#198) until one of them is PUT. Set per session in `playBook`,
  * with a new id each time (`guardFor`), so an earlier session's save PUT late never lifts a
  * later one's. */
@@ -678,8 +680,8 @@ let swapHold: {
  * play stands) and by `userMoved` (every book switch is one). Also set for a paused book the
  * removal of its download reloads onto the stream (`switchCurrentBookSource`): nothing was
  * heard there since its pause saved the place. And for one adopted at the end of its partial
- * download (fe#748), until it plays on (`playOnNow`): the start that plays on takes it over, so
- * one paused or failed before a sound saves nothing either.
+ * download (fe#748), and any book playing on past such an end (`playOnNow`): the start that plays
+ * on sets it, so one paused or failed before a sound saves nothing either.
  */
 let quietAdopted: string | null = null;
 /** The quiet place is the end of a partial download the service played out (`adoptNow`), not
@@ -1140,9 +1142,10 @@ type PlayerState = {
    * server this book is loaded through - it scopes saves, downloads and invalidations.
    * `startSpeed` plays it at that speed; without it the book plays at its saved speed
    * (else the default), also when it starts at an explicit place. `goesOn`: the start file is no
-   * place the listener chose but where an adopted book's own play goes on, and that place was never
-   * checked against the server (`quietAdopted`): it acknowledges no row of another device's, and is
-   * checked as it plays, as an adoption's is. */
+   * place the listener chose but where the book's own play goes on past a partial download
+   * (`playOnNow`): it acknowledges no row of another device's (fe#750), and its place is checked
+   * against the server as it plays, as an adoption's is (`quietAdopted`). It names its place and
+   * speed itself: nothing this device knows of the book is read for them. */
   playBook: (
     connectionId: string,
     libraryId: number,
@@ -1486,6 +1489,13 @@ export function saveLoadedPlace(): void {
  * no read of the server's row before the first of them. */
 export function placeChecked(bookKey: string): void {
   if (placeGuard?.key === bookKey) placeGuard = null;
+}
+
+/** Another device's newer place in the loaded book `bookKey` is past what its partial download
+ * holds: its saves are guarded from here, as an unchecked start's are, or the next PUT from
+ * inside the download would move that place back (fe#750). */
+export function guardPlace(bookKey: string): void {
+  placeGuard = guardFor(bookKey);
 }
 
 /** Nudge the Home/Browse "continue listening" + "finished" lists to re-read from
@@ -4770,9 +4780,10 @@ function claimPlayer(request: PlayRequest) {
  * `nowPlaying` (`switchBook`). Its last save: a seek still landing saves its target, as a stop
  * does. Not for an adoption, whose engine already plays another book: its snapshot is not the
  * loaded one's. Call it in the turn that swaps `nowPlaying`, before anything of the new book is
- * set. */
-function leaveLoaded(request: PlayRequest) {
-  void persist({ leaving: true });
+ * set. `goesOn` (`playBook`): not saved again. Its end was as it was heard, and dated now it
+ * would read as newer than a place another device left since (fe#750). */
+function leaveLoaded(request: PlayRequest, goesOn = false) {
+  if (!goesOn) void persist({ leaving: true });
   switchBook(request);
   pausedAt = null; // a book (re)started here just had its place looked up
   pickUpDue = null;
@@ -5539,7 +5550,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       if (!api && !local) return; // connection gone and nothing local; nothing to play
 
       // The loaded book started again: the lookup below resumes at its place as it is now.
-      if (selectBookKey(get()) === contentKeyOf(ref)) void persist({ leaving: true });
+      if (!goesOn && selectBookKey(get()) === contentKeyOf(ref)) void persist({ leaving: true });
       claimPlayer(request);
       // Called off (a car play its native side gave up on) with another start made since
       // (the play that took its place, the listener's own tap), or for a play native made in
@@ -5625,6 +5636,15 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
           ? 'restart'
           : 'jump';
       let unfinish = false;
+      // A place past a partial download's end lands at that end (`holdsPlace`), and a file past its
+      // last (by index) at that last file's start, whoever left or chose it: the server's row is not
+      // acknowledged for it, or what is heard from there moves another device's place back (fe#750).
+      // A file the queue has holds its place whatever the seconds.
+      const lands = () =>
+        typeof startTrack === 'number'
+          ? startTrack < queue.tracks.length
+          : (!!startFile && trackIndexById(queue, trackIdOf(libraryId, startFile.path)) >= 0) ||
+            holdsPlace(queue, startAt);
       const askedSpeed = startSpeed !== undefined && startSpeed > 0;
       // 1x for a kids profile, else the listener's setting (`listenerSettings`).
       const { defaultRate } = listenerSettings();
@@ -5685,7 +5705,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
           // Resumed from the server's row (this device's own records read as version 0):
           // its version is the one this tab has seen. Stored before the book plays: its
           // spans open on it and go on it (`seenBase`).
-          if (r.progress.version > 0) {
+          if (!lands()) unchecked = true;
+          else if (r.progress.version > 0) {
             await ackVersion(
               connectionId,
               libraryId,
@@ -5723,7 +5744,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         }
         // kind 'empty' (server reachable, genuinely new) or 'failed' for a downloaded book
         // (offline-first, never started) → startAt stays 0, which is correct.
-      } else {
+      } else if (chosen) {
         // An explicit place (a chapter tap, a bookmark, a deep link) skips the resume lookup,
         // so what it gives comes from what this device knows of the book: the saved speed
         // (starting at the default would save the default over the book's own), and on Sync
@@ -5733,12 +5754,12 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         const known = await knownProgress(connectionId, libraryId, book.rel_path);
         const saved = known.newest?.playback_speed ?? 0;
         if (!askedSpeed && saved > 0) speed = clampRate(saved);
-        // Of a play going on, only the speed: another device's place, or its finish, is the pick-up
-        // check's to follow.
-        if (known.newest?.finished && chosen) unfinish = true;
+        if (known.newest?.finished) unfinish = true;
         // The server's own row, also when the page showed this device's newer place (a
         // record of this device's reads as version 0, and would acknowledge nothing).
-        if (chosen && known.row && known.row.version > 0 && usesListeningSync(connectionId)) {
+        // A place the queue can't land on is not where it plays from: guarded, as a resume's.
+        if (!lands()) unchecked = true;
+        else if (known.row && known.row.version > 0 && usesListeningSync(connectionId)) {
           await ackVersion(
             connectionId,
             libraryId,
@@ -5762,7 +5783,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         start = index === 0 && positionInTrack === 0 ? 'restart' : 'jump';
       const nowPlaying = loadedBook();
       const was = goesOn ? prevPlaceOf(nowPlaying) : null;
-      leaveLoaded(request);
+      leaveLoaded(request, goesOn);
       if (goesOn) {
         // Never looked up: its `playing` asks the server, as an adopted book's does, and nothing
         // saves it until then (one paused or failed first would be dated now).
@@ -5783,8 +5804,8 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       const prev = get();
       const loadingBook = selectBookKey(prev) === key ? prev.loadingBook : key;
       set({ rate: speed, nowPlaying, loadingBook });
-      // An explicit place is the listener's own: unguarded, like a resume checked against
-      // the server.
+      // An explicit place the queue lands on is the listener's own: unguarded, like a resume
+      // checked against the server.
       placeGuard = unchecked ? guardFor(key) : null;
       // A resumed place is its record's, taken when that record was stamped: a stop before
       // anything of it is captured (a book left paused, then a sign-out) saves it again
@@ -7528,8 +7549,6 @@ async function playOnNow(
   const bookSource = downloadedEntryOf(np)?.manifest.book ?? lastPlayRequestFor(np)?.book;
   if (!resolveClient(np.connectionId) || !bookSource) return false;
   const ref = bookRefOf(np);
-  // Adopted at this end: its place is not checked against the server yet (`goesOn`).
-  const unchecked = quietAdopted === contentKeyOf(np);
   const press = noPress();
   const before = usePlayer.getState().snapshot;
   usePlayer.setState({ snapshot: { ...before, state: 'loading' } });
@@ -7595,7 +7614,7 @@ async function playOnNow(
         undefined,
         askedAt,
         started,
-        unchecked,
+        true, // `goesOn`: no place the listener chose
       )
       .catch((err: unknown) => console.warn('[player] could not play on past the download', err));
     // A play of this book pressed before it loaded ended it, and asks for the same: again.

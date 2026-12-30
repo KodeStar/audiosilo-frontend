@@ -20,7 +20,12 @@ jest.mock('@/playback/progress-sync', () => ({
 }));
 
 /* eslint-disable import/first */
+import { useReachability } from '@/api/reachability';
 import type { Progress } from '@/api/types';
+import { useDownloads } from '@/downloads/store';
+import { contentKeyOf } from '@/lib/content-key';
+import { download } from '@/testing/partial-download';
+import { type MockNowPlaying, mockQueue, playerStoreMock } from '@/testing/player-store-mock';
 
 import { useListeningOffer } from './listening-offer';
 /* eslint-enable import/first */
@@ -96,6 +101,49 @@ describe('useListeningOffer', () => {
     it("offers another device's newer row", async () => {
       const { result } = await renderHook(() => useListeningOffer(TARGET, row(), 600));
       await waitFor(() => expect(result.current).toMatchObject({ position: 2100 }));
+    });
+
+    // fe#750: Play from there would land at the download's end on the row's version, and the
+    // server would move the other device's place back to it.
+    it('offers only a place its partial download holds', async () => {
+      playerStoreMock().usePlayer.setState({
+        nowPlaying: {
+          ...TARGET,
+          queue: {
+            ...mockQueue({ chapters: [], total: 1500 }),
+            partial: { bookDuration: 3000 },
+          } as MockNowPlaying['queue'],
+        },
+      });
+      const { result, rerender } = await renderHook(
+        ({ position }: { position: number }) => useListeningOffer(TARGET, row({ position }), 600),
+        { initialProps: { position: 2100 } },
+      );
+      await waitFor(() => expect(result.current).toBeNull());
+      await rerender({ position: 1200 });
+      expect(result.current).toMatchObject({ position: 1200 });
+      await act(async () => playerStoreMock().usePlayer.setState({ nowPlaying: null }));
+      await rerender({ position: 2100 });
+      expect(result.current).toMatchObject({ position: 2100 });
+    });
+
+    it("offers only a place its short download holds while the server's away", async () => {
+      const short = download(2, { endsBefore: 'B/3.mp3', bookDuration: 760 });
+      useDownloads.setState({ entries: { [contentKeyOf(TARGET)]: { ...short, ...TARGET } } });
+      useReachability.setState({ online: { c1: false } });
+      const { result, rerender } = await renderHook(
+        ({ position }: { position: number }) => useListeningOffer(TARGET, row({ position }), 10),
+        { initialProps: { position: 500 } },
+      );
+      await waitFor(() => expect(result.current).toBeNull());
+      await rerender({ position: 150 });
+      expect(result.current).toMatchObject({ position: 150 });
+      await rerender({ position: 500 });
+      expect(result.current).toBeNull();
+      // Back, a press streams the rest.
+      await act(async () => useReachability.setState({ online: {} }));
+      expect(result.current).toMatchObject({ position: 500 });
+      await act(async () => useDownloads.setState({ entries: {} }));
     });
 
     it('offers nothing for a row it acknowledged', async () => {
