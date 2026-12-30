@@ -1140,9 +1140,9 @@ type PlayerState = {
    * server this book is loaded through - it scopes saves, downloads and invalidations.
    * `startSpeed` plays it at that speed; without it the book plays at its saved speed
    * (else the default), also when it starts at an explicit place. `goesOn`: the start file is no
-   * place the listener chose but where an adopted book's own play goes on, and that place was never
-   * checked against the server (`quietAdopted`): it acknowledges no row of another device's, and is
-   * checked as it plays, as an adoption's is. */
+   * place the listener chose but where the book's own play goes on past a partial download
+   * (`playOnNow`): it acknowledges no row of another device's (fe#750), and its place is checked
+   * against the server as it plays, as an adoption's is (`quietAdopted`). */
   playBook: (
     connectionId: string,
     libraryId: number,
@@ -4770,9 +4770,10 @@ function claimPlayer(request: PlayRequest) {
  * `nowPlaying` (`switchBook`). Its last save: a seek still landing saves its target, as a stop
  * does. Not for an adoption, whose engine already plays another book: its snapshot is not the
  * loaded one's. Call it in the turn that swaps `nowPlaying`, before anything of the new book is
- * set. */
-function leaveLoaded(request: PlayRequest) {
-  void persist({ leaving: true });
+ * set. `goesOn` (`playBook`): not saved again. Its end was as it was heard, and dated now it
+ * would read as newer than a place another device left since (fe#750). */
+function leaveLoaded(request: PlayRequest, goesOn = false) {
+  if (!goesOn) void persist({ leaving: true });
   switchBook(request);
   pausedAt = null; // a book (re)started here just had its place looked up
   pickUpDue = null;
@@ -5539,7 +5540,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
       if (!api && !local) return; // connection gone and nothing local; nothing to play
 
       // The loaded book started again: the lookup below resumes at its place as it is now.
-      if (selectBookKey(get()) === contentKeyOf(ref)) void persist({ leaving: true });
+      if (!goesOn && selectBookKey(get()) === contentKeyOf(ref)) void persist({ leaving: true });
       claimPlayer(request);
       // Called off (a car play its native side gave up on) with another start made since
       // (the play that took its place, the listener's own tap), or for a play native made in
@@ -5762,7 +5763,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         start = index === 0 && positionInTrack === 0 ? 'restart' : 'jump';
       const nowPlaying = loadedBook();
       const was = goesOn ? prevPlaceOf(nowPlaying) : null;
-      leaveLoaded(request);
+      leaveLoaded(request, goesOn);
       if (goesOn) {
         // Never looked up: its `playing` asks the server, as an adopted book's does, and nothing
         // saves it until then (one paused or failed first would be dated now).
@@ -7528,8 +7529,6 @@ async function playOnNow(
   const bookSource = downloadedEntryOf(np)?.manifest.book ?? lastPlayRequestFor(np)?.book;
   if (!resolveClient(np.connectionId) || !bookSource) return false;
   const ref = bookRefOf(np);
-  // Adopted at this end: its place is not checked against the server yet (`goesOn`).
-  const unchecked = quietAdopted === contentKeyOf(np);
   const press = noPress();
   const before = usePlayer.getState().snapshot;
   usePlayer.setState({ snapshot: { ...before, state: 'loading' } });
@@ -7595,7 +7594,9 @@ async function playOnNow(
         undefined,
         askedAt,
         started,
-        unchecked,
+        // No place the listener chose: a row the lists read since, another device's further on, is
+        // the check's to follow or offer, never acknowledged here (fe#750).
+        true,
       )
       .catch((err: unknown) => console.warn('[player] could not play on past the download', err));
     // A play of this book pressed before it loaded ended it, and asks for the same: again.

@@ -109,6 +109,12 @@ export class AndroidEngine {
     this.go('ended');
   }
 
+  /** The playing file plays on for `seconds`, told by one tick. */
+  playFor(seconds: number) {
+    this.position += seconds;
+    this.tellPlace();
+  }
+
   /** Paused by a controller other than the app: a headset, the lock screen. */
   headsetPause() {
     this.send('onRemotePause', {});
