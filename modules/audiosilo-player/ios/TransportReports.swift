@@ -69,6 +69,14 @@ enum TransportReports {
   /// book whose last file never played. That is a dead stream (`playerState`).
   static func playedOut(ranOut: Bool, failed: Bool) -> Bool { ranOut && !failed }
 
+  /// The second of the current file the listener is at. `read` is its item's own time, no number
+  /// before it loads. An item played to its end reads a little short of its `length` (0 when
+  /// unknown), so a queue that played out is at the end itself, as `queueEnded` tells JS.
+  static func place(_ read: Double, length: Double, playedOut: Bool) -> Double {
+    if playedOut, length > 0 { return length }
+    return read.isFinite ? read : 0
+  }
+
   /// The `onState` state for the player's own `status`, or nil for none: once the queue played out
   /// (`playedOut`) `ended` is the engine's last word (`queueEnded`), as JS holds the end of a
   /// partial download by it (fe#752). The player goes on wanting to play there, "waiting" with no

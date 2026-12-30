@@ -492,6 +492,17 @@ do {
         "a queue whose last file failed is a dead stream, not the book's end")
 }
 
+// MARK: - TransportReports.place (fe#752)
+
+do {
+  check(TransportReports.place(59.97, length: 60, playedOut: true) == 60
+        && TransportReports.place(59.97, length: 0, playedOut: true) == 59.97,
+        "a queue that played out is at its last file's end, or where that file stopped")
+  check(TransportReports.place(12, length: 60, playedOut: false) == 12
+        && TransportReports.place(.nan, length: 60, playedOut: false) == 0,
+        "before that the item's own time is the place, 0 until it has one")
+}
+
 // MARK: - TransportReports.state (fe#723)
 
 do {

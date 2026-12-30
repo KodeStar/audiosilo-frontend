@@ -632,7 +632,12 @@ final class AudioEngine: NSObject {
   }
 
   private func currentDuration() -> Double {
-    duration(of: player.currentItem, index: currentIndex)
+    duration(of: heardItem, index: currentIndex)
+  }
+
+  /// The player's item, or, with none left, the last one heard: it keeps its time and its length.
+  private var heardItem: AVPlayerItem? {
+    player.currentItem ?? queued.first(where: { $0.index == currentIndex })?.item
   }
 
   /// The item's measured duration, else the track's from the load.
@@ -642,12 +647,13 @@ final class AudioEngine: NSObject {
   }
 
   /// Where the current file is, or is about to be: the target of a seek still out, the deferred
-  /// start seek (the fresh item reads 0 until it lands) or a remote one.
+  /// start seek (the fresh item reads 0 until it lands) or a remote one. With no item left it is the
+  /// last file's end (`TransportReports.place`), not the empty player's 0.
   func currentPosition() -> Double {
     if pendingSeek > 0 { return pendingSeek }
     if let target = remoteSeekTarget, target.fileIndex == playingIndex { return target.position }
-    let t = player.currentTime().seconds
-    return t.isFinite ? t : 0
+    return TransportReports.place(heardItem?.currentTime().seconds ?? 0, length: currentDuration(),
+                                  playedOut: playedOut)
   }
 
   /// Whether the engine is playing or about to (a start waiting for its deferred seek).
@@ -734,6 +740,7 @@ final class AudioEngine: NSObject {
     publishedIndex = last.index
     TransportReports.queueEnded(told: told, index: last.index,
                                 duration: duration(of: last.item, index: last.index), send: send)
+    updateNowPlayingInfo()
   }
 
   private func observePlayer() {
