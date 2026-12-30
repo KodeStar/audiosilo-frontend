@@ -548,8 +548,13 @@ final class AudioEngine: NSObject {
   }
 
   func pause() {
-    resumingByItself = false
     interruption.paused()
+    stopSound()
+  }
+
+  /// `pause` without its word on the interruption under way (`InterruptionResume`).
+  private func stopSound() {
+    resumingByItself = false
     let cancelledStart = wantsPlay && player.timeControlStatus == .paused
     wantsPlay = false
     player.pause()
@@ -947,13 +952,21 @@ final class AudioEngine: NSObject {
       // player already, its status yet to follow: that counts too, but after a pause of ours.
       let playing = isPlaying
         || (pausedAt == nil && player.timeControlStatus != .paused && !standsStill)
+      // iOS 17 tells headphones pulled out of a playing book as an interruption too, the phone's
+      // own speaker its route by then.
+      var wasOnHeadphones = Self.onHeadphones
+      if #available(iOS 17.0, *), let reason = info[AVAudioSessionInterruptionReasonKey] as? UInt {
+        wasOnHeadphones = wasOnHeadphones
+          || reason == AVAudioSession.InterruptionReason.routeDisconnected.rawValue
+      }
+      interruption.began(playing: playing, onHeadphones: wasOnHeadphones)
       pauseByPhone()
-      // After that pause, which ends an earlier call's hold as any other does.
-      interruption.began(playing: playing)
     case .ended:
-      let options = AVAudioSession.InterruptionOptions(
-        rawValue: info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
-      if interruption.ended(shouldResume: options.contains(.shouldResume)) {
+      let shouldResume = AVAudioSession.InterruptionOptions(
+        rawValue: info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0).contains(.shouldResume)
+      // The route is the call's until the session is ours again.
+      if interruption.holds, shouldResume { try? AVAudioSession.sharedInstance().setActive(true) }
+      if interruption.ended(shouldResume: shouldResume, onHeadphones: Self.onHeadphones) {
         play()
         // Nobody pressed play: JS never takes it for the listener's (fe#723).
         resumingByItself = true
@@ -969,15 +982,27 @@ final class AudioEngine: NSObject {
           let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
     // Headphones unplugged, say. iOS posts this on a secondary thread, unlike an interruption, and
     // the queue `pauseByPhone` reads is the main thread's.
-    if reason == .oldDeviceUnavailable { onMain { [weak self] in self?.pauseByPhone() } }
+    guard reason == .oldDeviceUnavailable else { return }
+    onMain { [weak self] in
+      self?.interruption.headphonesGone()
+      self?.pauseByPhone()
+    }
   }
 
-  /// The phone stops the sound (a call begins, the headphones go). At the end of a queue JS plays on
-  /// from (`holdsPlayAtEnd`) no state tells of it (`playerState`), and JS may be asking its server for
-  /// the rest: told, or that rest would start over the call or out loud.
+  /// Does the sound go anywhere but the phone's own speaker (headphones, a car, AirPlay)?
+  private static var onHeadphones: Bool {
+    AVAudioSession.sharedInstance().currentRoute.outputs.contains {
+      $0.portType != .builtInSpeaker && $0.portType != .builtInReceiver
+    }
+  }
+
+  /// The phone stops the sound (a call begins, the headphones go), which may play on after a call
+  /// (`InterruptionResume`). At the end of a queue JS plays on from (`holdsPlayAtEnd`) no state tells
+  /// of it (`playerState`), and JS may be asking its server for the rest: told, or that rest would
+  /// start over the call or out loud.
   private func pauseByPhone() {
     if holdsPlayAtEnd, queueRanOut { send("onRemotePause", [:]) }
-    pause()
+    stopSound()
   }
 
   // MARK: Remote commands

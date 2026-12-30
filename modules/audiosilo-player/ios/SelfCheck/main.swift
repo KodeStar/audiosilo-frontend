@@ -584,15 +584,14 @@ do {
 // MARK: - InterruptionResume (fe#753)
 
 do {
-  /// Does the book play once a call ends that began with it `playing`, after `during`? The engine
-  /// pauses for the call itself first.
-  func plays(_ playing: Bool, shouldResume: Bool = true,
+  /// Does the book play once a call ends that began with it `playing`, after `during`? It was on
+  /// headphones or not (`from`), and would sound there or not (`to`) at the end.
+  func plays(_ playing: Bool, from: Bool = false, to: Bool = false, shouldResume: Bool = true,
              _ during: (inout InterruptionResume) -> Void = { _ in }) -> Bool {
     var call = InterruptionResume()
-    call.paused()
-    call.began(playing: playing)
+    call.began(playing: playing, onHeadphones: from)
     during(&call)
-    return call.ended(shouldResume: shouldResume)
+    return call.ended(shouldResume: shouldResume, onHeadphones: to)
   }
   check(plays(true), "a call on a playing book plays it on")
   check(!plays(false), "a book paused before the call, or the charging chime, stays paused")
@@ -600,12 +599,22 @@ do {
   check(!plays(true) { $0.paused() }, "a pause or a stop during the call stands after it")
   check(!plays(true) { $0.loaded(sameBook: false) }, "another book loaded during the call does not start")
   check(plays(true) { $0.loaded(sameBook: true) }, "the same book, loaded again as its download ended, plays on")
-  check(!plays(true) { $0.paused(); $0.began(playing: false) },
+  check(!plays(true) { $0.began(playing: false, onHeadphones: false) },
         "a second call that begins during the first finds the book paused")
+  check(plays(true, from: true, to: true), "a book on headphones plays on there")
+  check(plays(true, from: true, to: true) { $0.headphonesGone() },
+        "headphones the call took over and gave back play the book on")
+  check(!plays(true, from: true), "headphones gone by the end: the book never starts out loud")
+  check(!plays(true) { $0.headphonesGone() },
+        "nor when they were told gone, the route read as the call began being the call's own")
+  check(plays(true, to: true), "headphones put on during the call play the book on")
+  check(!plays(true, from: true, to: true) { $0.headphonesGone(); $0.paused() },
+        "a pause after the headphones went stands")
   var call = InterruptionResume()
-  call.began(playing: true)
-  check(!call.ended(shouldResume: false) && !call.ended(shouldResume: true),
-        "a call that is over holds nothing")
+  check(!call.ended(shouldResume: true, onHeadphones: true), "an end that never began plays nothing")
+  call.began(playing: true, onHeadphones: false)
+  check(!call.ended(shouldResume: false, onHeadphones: false)
+        && !call.ended(shouldResume: true, onHeadphones: false), "a call that is over holds nothing")
 }
 
 // MARK: - TrackKeys (fe#247)

@@ -152,15 +152,25 @@ enum TransportReports {
 /// the book played or not, so a book the listener had paused started as the phone was plugged in.
 /// The Apple Watch has its own, on its own rules (`Core/StartRefusal.swift`).
 struct InterruptionResume {
-  /// The interruption under way paused the book, and nothing else has since.
+  /// The interruption under way paused the book, and nobody has paused or stopped it since.
   private(set) var holds = false
+  /// The book was on headphones (a car, a speaker over Bluetooth), or some went since.
+  private var onHeadphones = false
 
-  /// It began, and the engine has paused for it (`paused`, so this comes after). `playing`: the book
-  /// was, as it began. One that begins during another finds it paused, and nothing resumes it.
-  mutating func began(playing: Bool) { holds = playing }
+  /// It began. `playing`: the book was, before the engine paused for it. One that begins during
+  /// another finds it paused, so that one's end plays nothing either. `onHeadphones`: not on the
+  /// phone's own speaker.
+  mutating func began(playing: Bool, onHeadphones: Bool) {
+    holds = playing
+    self.onHeadphones = onHeadphones
+  }
 
-  /// The engine paused or stopped: the listener's press, the sleep timer, headphones gone, a stop. A
-  /// play during the call takes nothing away, as iOS can refuse it; a pause after it does.
+  /// Headphones went. Not a pause: a call that takes them over may read the same as ones pulled
+  /// out (Apple's documentation does not say), and only the route at the end tells the two apart.
+  mutating func headphonesGone() { onHeadphones = true }
+
+  /// The book was paused or stopped: the listener's press, the sleep timer, a stop. A play during
+  /// the call takes nothing away, as iOS can refuse it; a pause after it does.
   mutating func paused() { holds = false }
 
   /// The engine loaded a queue. Another book was never playing before the call. The same one is
@@ -169,9 +179,10 @@ struct InterruptionResume {
     if !sameBook { holds = false }
   }
 
-  /// It ended. Whether to play the book, asked once.
-  mutating func ended(shouldResume: Bool) -> Bool {
+  /// It ended. Whether to play the book, asked once. `onHeadphones`: where it would sound now. A
+  /// book that was on headphones never starts out loud.
+  mutating func ended(shouldResume: Bool, onHeadphones now: Bool) -> Bool {
     defer { holds = false }
-    return holds && shouldResume
+    return holds && shouldResume && (now || !onHeadphones)
   }
 }
