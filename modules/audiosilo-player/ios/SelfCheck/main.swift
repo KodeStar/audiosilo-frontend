@@ -472,9 +472,10 @@ do {
 // MARK: - TransportReports.playerState (fe#752)
 
 do {
-  func state(_ status: AVPlayer.TimeControlStatus, playedOut: Bool = false, failed: Bool = false,
-             startWaits: Bool = false) -> String? {
-    TransportReports.playerState(status, playedOut: playedOut, failed: failed, startWaits: startWaits)
+  func state(_ status: AVPlayer.TimeControlStatus, asked: Bool? = nil, playedOut: Bool = false,
+             failed: Bool = false, startWaits: Bool = false) -> String? {
+    TransportReports.playerState(status, asked: asked ?? (status != .paused), playedOut: playedOut,
+                                 failed: failed, startWaits: startWaits)
   }
   let waiting = AVPlayer.TimeControlStatus.waitingToPlayAtSpecifiedRate
   check([waiting, .playing, .paused].allSatisfy { state($0, playedOut: true) == nil }
@@ -482,6 +483,10 @@ do {
         "a queue that played out reports nothing after ended, whatever its player still wants")
   check(state(.playing) == "playing" && state(waiting) == "loading" && state(.paused) == "paused",
         "with an item the player's own state is told, a stall as loading")
+  check(state(.playing, asked: false) == "paused" && state(waiting, asked: false) == "paused"
+        && state(.paused, asked: true) == "loading"
+        && state(.playing, asked: false, startWaits: true) == "loading",
+        "a status that lags the play or pause asked for is not told: paused stays paused, a play is on its way")
   check(state(.paused, failed: true) == "loading" && state(.paused, startWaits: true) == "loading",
         "a failed item, or a play waiting for its start seek, is loading, not paused")
   let deadLast = TransportReports.runOut(failed: true, reached: true, left: 0) == .ended

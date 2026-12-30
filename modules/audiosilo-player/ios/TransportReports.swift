@@ -92,20 +92,19 @@ enum TransportReports {
   /// (`playedOut`) `ended` is the engine's last word (`queueEnded`), as JS holds the end of a
   /// partial download by it (fe#752). The player goes on wanting to play there, "waiting" with no
   /// item, and says so again at every speed or play.
+  ///  - `asked`: its `rate`, which a play or pause changes at once. The status can lag it by some ms:
+  ///    `playing` right after a pause, or `paused` while the next file loads. Told as read, a paused
+  ///    book was playing to JS, and a playing one paused (fe#753).
   ///  - Waiting with an item (a buffer, an underrun) is `loading`: the JS stall watchdog makes an
   ///    `error` of one that lasts.
   ///  - So is a `failed` item, which parks the player at `.paused` (or, the queue's last, leaves it
   ///    waiting with no item), and a rebuild whose play waits for its start seek or its
   ///    item (`startWaits`, fe#511, fe#753): a press does not pause what still wants to play.
-  static func playerState(_ status: AVPlayer.TimeControlStatus, playedOut: Bool, failed: Bool,
-                          startWaits: Bool) -> String? {
+  static func playerState(_ status: AVPlayer.TimeControlStatus, asked: Bool, playedOut: Bool,
+                          failed: Bool, startWaits: Bool) -> String? {
     if playedOut { return nil }
-    switch status {
-    case .playing: return "playing"
-    case .waitingToPlayAtSpecifiedRate: return "loading"
-    case .paused: return failed || startWaits ? "loading" : "paused"
-    @unknown default: return "paused"
-    }
+    if status == .playing, asked { return "playing" }
+    return asked || failed || startWaits ? "loading" : "paused"
   }
 
   /// Has a play asked for begun? Not by the player's `status` alone: AVQueuePlayer can read `playing`

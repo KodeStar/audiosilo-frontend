@@ -2666,6 +2666,11 @@ media GETs only.
     ms then, and told, that ended the store's wish to play, so a skip to a broken file's start
     stood paused with no error. It can read `playing` for some ms then too (a skip off a stalled
     stream), which ends the wish only once the item is ready and no start seek waits.
+  - **Whether it is to play is the player's `rate`** (`wantsToPlay`; fe#753), which a play or a
+    pause changes at once. `timeControlStatus` can lag it by some ms: `playing` right after a
+    pause, `paused` right after a play. A skip that read the status in that moment started a book
+    just paused, or left a playing one paused, and JS was told the wrong one. `reportState` reads
+    both, on a change of either (`TransportReports.playerState`).
   - **Seek before ready.** Seeking a freshly-created `AVPlayerItem` before it reaches
     `.readyToPlay` is silently dropped (esp. streaming) - this made resume start from
     0. The resume/skip start position is **deferred** until `.readyToPlay`
@@ -2676,9 +2681,9 @@ media GETs only.
     `MPNowPlayingInfoCenter.playbackState` for third-party apps, so iOS infers our play state
     itself and can get stuck (sending Play while we're already playing, so the press no-ops).
     Fix: route the play, pause AND toggle remote commands all through one
-    real-transport-state `togglePlayback()` (reads `player.timeControlStatus`), so a single
+    real-transport-state `togglePlayback()` (`isPlaying`), so a single
     press always flips playback. The engine still sets `playbackState` (`syncPlaybackState`,
-    on every `timeControlStatus` change, whole-info rewrite and `reset`) because the
+    on every change of the player's state, whole-info rewrite and `reset`) because the
     **Simulator** honours it: without it CarPlay's Simulator window reads the app as paused. It
     is not the earbud fix; don't lean on it on a device.
   - **Auto-rewind never replaces a seek still landing** (fe#724): a play soon after a pause steps

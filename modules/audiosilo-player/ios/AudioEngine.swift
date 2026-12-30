@@ -66,6 +66,7 @@ final class AudioEngine: NSObject {
   private var pausedAt: Date?
   private var timeObserver: Any?
   private var statusObs: NSKeyValueObservation?
+  private var rateObs: NSKeyValueObservation?
   private var itemObs: NSKeyValueObservation?
   private var itemStatusObs: NSKeyValueObservation?
   /// Observes the current item's `.failed` status so a stream that dies (server
@@ -751,8 +752,10 @@ final class AudioEngine: NSObject {
   /// Whether the engine is playing or about to (a start waiting for its deferred seek or its item).
   var isPlaying: Bool { wantsToPlay && !standsStill }
 
-  /// Whether the player is to play, at the end of its queue too: nothing there turns it off.
-  private var wantsToPlay: Bool { player.timeControlStatus != .paused || wantsPlay }
+  /// Whether the player is to play, at the end of its queue too: nothing there turns it off. Its
+  /// `rate` says so at once; `timeControlStatus` can lag it (`TransportReports.playerState`), and a
+  /// skip that read that one started a book just paused, or left a playing one paused.
+  private var wantsToPlay: Bool { player.rate != 0 || wantsPlay }
 
   /// `onProgress` with the file it is in (`trackIndex`), as Android's tells it: JS reads the
   /// place and the length as that file's whatever order the events reach it in.
@@ -839,20 +842,12 @@ final class AudioEngine: NSObject {
     // currentIndex tears. This mirrors the item observers, which already hop. Re-reading
     // p.* on main also avoids acting on a value already superseded by a newer rebuild
     // (e.g. the transient nil currentItem during removeAllItems).
-    statusObs = player.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
-      DispatchQueue.main.async {
-        guard let self = self, !self.rebuilding else { return }
-        self.endStartOncePlaying()
-        if self.itemFailed { self.updateNowPlayingInfo() } else { self.syncPlaybackState() }
-        guard let state = TransportReports.playerState(
-          p.timeControlStatus, playedOut: self.playedOut, failed: self.itemFailed,
-          startWaits: self.wantsPlay)
-        else {
-          self.reportQueueEnd()
-          return
-        }
-        self.send("onState", TransportReports.state(state, resuming: &self.resumingByItself))
-      }
+    statusObs = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
+      DispatchQueue.main.async { self?.reportState() }
+    }
+    // The state is read from both, and they change apart.
+    rateObs = player.observe(\.rate, options: [.new]) { [weak self] _, _ in
+      DispatchQueue.main.async { self?.reportState() }
     }
     itemObs = player.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
       DispatchQueue.main.async {
@@ -874,6 +869,21 @@ final class AudioEngine: NSObject {
         }
       }
     }
+  }
+
+  /// Tell JS the player's own state (`TransportReports.playerState`).
+  private func reportState() {
+    guard !rebuilding else { return }
+    endStartOncePlaying()
+    if itemFailed { updateNowPlayingInfo() } else { syncPlaybackState() }
+    guard let state = TransportReports.playerState(
+      player.timeControlStatus, asked: player.rate != 0, playedOut: playedOut, failed: itemFailed,
+      startWaits: wantsPlay)
+    else {
+      reportQueueEnd()
+      return
+    }
+    send("onState", TransportReports.state(state, resuming: &resumingByItself))
   }
 
   /// The start asked for (`wantsPlay`) is over once it plays. The tick asks too: a player that read
@@ -925,8 +935,10 @@ final class AudioEngine: NSObject {
           let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
     switch type {
     case .began:
-      // Capture intent *before* pausing (pause() clears wantsPlay).
+      // Capture intent *before* pausing (pause() clears wantsPlay). The system may have stopped the
+      // player already, its status yet to follow: that counts too, but after a pause of ours.
       wasPlayingBeforeInterruption = isPlaying
+        || (pausedAt == nil && player.timeControlStatus != .paused && !standsStill)
       pauseByPhone()
     case .ended:
       // Only auto-resume if we were actually playing when the interruption began.
@@ -1206,6 +1218,7 @@ final class AudioEngine: NSObject {
   deinit {
     if let timeObserver = timeObserver { player.removeTimeObserver(timeObserver) }
     statusObs?.invalidate()
+    rateObs?.invalidate()
     itemObs?.invalidate()
     itemStatusObs?.invalidate()
     failureObs?.invalidate()
