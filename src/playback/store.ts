@@ -5072,7 +5072,9 @@ async function createService(): Promise<PlaybackService> {
     // rest, when its server answers; else the listener is told. A network still unknown counts
     // as none here, as it does for the queue (`offlineShort` in `playBook`): a play-on would
     // only load the same short queue again, at its end.
-    if (partialEnd && prev.state !== 'paused') {
+    // Nor from a book that showed its own end, told only since that more follows (`markPartial`):
+    // it waits for a press.
+    if (partialEnd && prev.state !== 'paused' && prev.state !== 'ended') {
       const cid = usePlayer.getState().nowPlaying?.connectionId ?? '';
       if (isDeviceOnline() && isReachable(cid) && resolveClient(cid)) {
         void playOnPastPart(false).then((on) => {

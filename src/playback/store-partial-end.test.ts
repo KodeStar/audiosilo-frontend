@@ -361,6 +361,26 @@ describe("a download whose book's end the server tells while it plays", () => {
     await settle();
     expect(engine.heard).toEqual([['B/3.mp3', 0]]);
   });
+
+  it('waits for a press when the book had ended there before', async () => {
+    useDownloads.setState({ entries: { 'c1:2:B': download(2) } });
+    mockOnline.mockReturnValue(false);
+    await usePlayer.getState().playBook('c1', 2, book, undefined, undefined, 1);
+    await settle();
+    engine.playOut();
+    await settle();
+    expect(shown()).toEqual(['ended', 1, 60]);
+    mockOnline.mockReturnValue(true);
+    await setDownload(short());
+    engine.heard = [];
+    // Any report of the ended engine.
+    await usePlayer.getState().setRate(2);
+    await settle();
+    expect(engine.heard).toEqual([]);
+    await usePlayer.getState().toggle();
+    await settle();
+    expect(engine.heard).toEqual([['B/3.mp3', 0]]);
+  });
 });
 
 it("lets a headset's pause win over a play on its way to the engine", async () => {
