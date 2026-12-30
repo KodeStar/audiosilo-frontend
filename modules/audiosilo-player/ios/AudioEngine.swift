@@ -559,7 +559,12 @@ final class AudioEngine: NSObject {
   /// after it).
   func seek(to seconds: Double, fileIndex: Int? = nil, remote: Bool = false, landed: (() -> Void)? = nil) {
     guard let item = player.currentItem else {
-      if let fileIndex { skip(to: fileIndex, position: seconds) }
+      // A move from outside the app names no file. Where the queue stopped at a file that failed,
+      // its item gone, it is a move in that file, loaded afresh; at the queue's end it is none.
+      if let file = fileIndex ?? (itemFailed ? currentIndex : nil) {
+        let target = remote ? TransportReports.remoteSkipTarget(seconds, length: currentDuration()) : seconds
+        skip(to: file, position: target, remote: remote)
+      }
       landed?()
       return
     }
@@ -617,8 +622,9 @@ final class AudioEngine: NSObject {
 
   /// The skip forward / back commands: always a remote move, one even into another file
   /// (`TransportReports.skipPlace`). A file's length is the item's own reading, else the load's.
+  /// Nothing at the queue's end; from a file that failed it moves on as from any other.
   private func remoteSeek(by delta: Double) {
-    guard player.currentItem != nil else { return }
+    guard player.currentItem != nil || itemFailed else { return }
     let playing = playingIndex
     // The app's own seek still out counts too: a skip never brings back the place before it.
     let out = seekOut?.target
