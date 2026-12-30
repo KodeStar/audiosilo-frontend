@@ -327,8 +327,7 @@ final class AudioEngine: NSObject {
       onMain {
         guard let self, self.seekGeneration == generation else { return }
         self.pendingSeek = 0
-        // Off the queue's end: nothing left to start (a play waiting for it would otherwise
-        // keep `isPlaying` true on an ended queue).
+        // Off the queue's end: no start is waiting any more (`skip` reads `wantsToPlay`).
         guard self.synchronizeCurrentIndex() else { self.wantsPlay = false; return }
         // The place only (`rebuildQueue` told the rest), and the file when the seek ran on.
         self.publishPlace(remote: false, fileChanged: self.player.currentItem !== item)
@@ -511,7 +510,7 @@ final class AudioEngine: NSObject {
         // A seek past the file end may already be in the next item, before its KVO
         // callback runs. Read that item's index and time together.
         guard self.synchronizeCurrentIndex() else {
-          if self.player.currentItem == nil { self.reportQueueEnd() }
+          self.reportQueueEnd()
           return
         }
         // A remote seek on an item that failed meanwhile lands nowhere: the place told stands (a
@@ -532,7 +531,7 @@ final class AudioEngine: NSObject {
   /// a completion still to come tells nothing.
   private func dropSeekOnFailedItem() {
     guard let target = remoteSeekTarget,
-          queued.first(where: { $0.index == target.fileIndex })?.item.status == .failed else { return }
+          queuedItem(target.fileIndex)?.status == .failed else { return }
     seekGeneration += 1
     seekOut = nil
   }
@@ -547,7 +546,7 @@ final class AudioEngine: NSObject {
     let position = out?.fileIndex == playing ? out?.position : nil
     let to = TransportReports.skipPlace(
       index: playing, position: position ?? currentPosition(), by: delta, count: tracks.count,
-      length: { i in self.duration(of: self.queued.first(where: { $0.index == i })?.item, index: i) })
+      length: { i in self.duration(of: self.queuedItem(i), index: i) })
     if to.fileIndex == playing {
       seek(to: to.position, remote: true)
     } else {
@@ -637,7 +636,12 @@ final class AudioEngine: NSObject {
 
   /// The player's item, or, with none left, the last one heard: it keeps its time and its length.
   private var heardItem: AVPlayerItem? {
-    player.currentItem ?? queued.first(where: { $0.index == currentIndex })?.item
+    player.currentItem ?? queuedItem(currentIndex)
+  }
+
+  /// File `index`'s item, one already played too.
+  private func queuedItem(_ index: Int) -> AVPlayerItem? {
+    queued.first(where: { $0.index == index })?.item
   }
 
   /// The item's measured duration, else the track's from the load.
@@ -723,9 +727,8 @@ final class AudioEngine: NSObject {
   // MARK: Observers
 
   /// The current-item observer, paused observer and seek completion can see the empty
-  /// queue in any order. The last queued item still owns its measured duration. A queue whose
-  /// last file failed ends nothing: the status observer tells it as a dead stream, and the place
-  /// JS has stands.
+  /// queue in any order, so each asks here. The last queued item still owns its measured duration.
+  /// A queue whose last file failed ends nothing (`playedOut`), and the place JS has stands.
   private func reportQueueEnd() {
     guard playedOut, !queueEndReported else { return }
     queueEndReported = true
@@ -779,7 +782,7 @@ final class AudioEngine: NSObject {
             self.updateNowPlayingInfo()
             if self.remoteSeekTarget == nil { self.sendTrackChange() }
           }
-        } else if self.queueRanOut {
+        } else {
           self.reportQueueEnd()
         }
       }
