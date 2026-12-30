@@ -231,4 +231,29 @@ describe('at the end of a partial download', () => {
     expect(engine.heard).toEqual([['B/3.mp3', 0]]);
     expect(engine.rate).toBe(2);
   });
+
+  it("keeps this device's later place when the download is removed and made again", async () => {
+    mockReadMirror.mockResolvedValue({
+      path: 'B',
+      position: 224,
+      file: 'B/3.mp3',
+      file_pos: 64,
+      finished: false,
+      device_id: 'dev-1',
+    });
+    await adoptAtEnd();
+    // Any press there has the engine tell its end to the bridge.
+    engine.headsetPause();
+    await setDownload(null);
+    await setDownload(download(3));
+    // The load's first report carried the old queue's end: the whole book's, by then.
+    expect(engine.place).toEqual(['B/3.mp3', 64]);
+    expect(shown()).toEqual(['paused', 2, 64]);
+    expect(saved()).toEqual([]);
+    expect([...states]).not.toContain('ended');
+    expect(engine.heard).toEqual([]);
+    await usePlayer.getState().toggle();
+    await settle();
+    expect(engine.heard).toEqual([['B/3.mp3', 64]]);
+  });
 });

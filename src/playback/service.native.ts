@@ -496,6 +496,10 @@ class NativePlaybackService implements PlaybackService {
     const key = told && contentKeyOf(told);
     if (!key || key === this.replaced) this.replaced = null;
     else if (was && was !== key) this.replaced = was;
+    // The end of the queue this load replaces is not the new one's: its first reports, its file
+    // and place, come before any state of its own, and told as `ended` they finished the book.
+    const ended = this.snapshot.state === 'ended';
+    if (ended) this.snapshot = { ...this.snapshot, state: 'loading' };
     try {
       if (told) {
         await AudiosiloPlayer.load(native, startIndex, positionInTrack, chapters ?? [], {
@@ -508,6 +512,9 @@ class NativePlaybackService implements PlaybackService {
     } catch (err) {
       // Not loaded: the engine may still hold that book, and its reports are its own.
       this.replaced = null;
+      if (ended && this.snapshot.state === 'loading') {
+        this.snapshot = { ...this.snapshot, state: 'ended' };
+      }
       this.loadFailed(tag);
       throw err;
     }

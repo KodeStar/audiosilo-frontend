@@ -271,6 +271,24 @@ describe("the native engine's load", () => {
     });
   });
 
+  // Its first reports name the new queue's file and place, before any state of its own.
+  it('tells no end of the queue it replaces, but still tells it once it failed', async () => {
+    const svc = await setUp();
+    send('onState', { state: 'ended', book });
+    const heard: string[] = [];
+    svc.subscribe((s) => heard.push(s.state));
+    (mockModule.load as jest.Mock).mockImplementationOnce(async (..._args: unknown[]) => {
+      const { load } = _args[4] as { load: number };
+      send('onProgress', { trackIndex: 1, position: 10, duration: 200, book, load });
+    });
+    await svc.load(tracks, 1, 10, [], book);
+    expect(heard).toEqual(['loading', 'ready']);
+    send('onState', { state: 'ended', book });
+    (mockModule.load as jest.Mock).mockRejectedValueOnce(new Error('no'));
+    await expect(svc.load(tracks, 0, 0, [], book)).rejects.toThrow('no');
+    expect(svc.getSnapshot().state).toBe('ended');
+  });
+
   it('keeps to four arguments on an older binary (more would throw there)', async () => {
     const svc = await setUp(false);
     await svc.load(tracks, 1, 10, [], book);

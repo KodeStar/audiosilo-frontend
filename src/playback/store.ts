@@ -3060,8 +3060,11 @@ function serverLengthOf(
 }
 
 /** The engine last reported the end of such a queue (the store reads it as `paused`): a
- * play there has nothing to play. False again with the engine's next other state (a move
- * back, another book). */
+ * play there has nothing to play. It stands for as long as the engine's own word is `ended`, and
+ * ends with its next other state (a move back, another book). So the bridge's state has to be the
+ * engine's own in every report, one the engine did not send included (a speed set, a load's first
+ * place): `adoptNow` gives it the end it adopts, and a load takes the end of the queue it replaces
+ * from it (`NativePlaybackService.load`). While a fault holds the reports off, it stays. */
 let atPartialEnd = false;
 
 /** Whether the book stands at that end (`atPartialEnd`), and with it whether a play pressed there
