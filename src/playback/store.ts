@@ -678,8 +678,8 @@ let swapHold: {
  * play stands) and by `userMoved` (every book switch is one). Also set for a paused book the
  * removal of its download reloads onto the stream (`switchCurrentBookSource`): nothing was
  * heard there since its pause saved the place. And for one adopted at the end of its partial
- * download (fe#748), until it plays on (`playOnNow`): the start that plays on takes it over, so
- * one paused or failed before a sound saves nothing either.
+ * download (fe#748), and any book playing on past such an end (`playOnNow`): the start that plays
+ * on sets it, so one paused or failed before a sound saves nothing either.
  */
 let quietAdopted: string | null = null;
 /** The quiet place is the end of a partial download the service played out (`adoptNow`), not
@@ -1142,7 +1142,8 @@ type PlayerState = {
    * (else the default), also when it starts at an explicit place. `goesOn`: the start file is no
    * place the listener chose but where the book's own play goes on past a partial download
    * (`playOnNow`): it acknowledges no row of another device's (fe#750), and its place is checked
-   * against the server as it plays, as an adoption's is (`quietAdopted`). */
+   * against the server as it plays, as an adoption's is (`quietAdopted`). It names its place and
+   * speed itself: nothing this device knows of the book is read for them. */
   playBook: (
     connectionId: string,
     libraryId: number,
@@ -5724,7 +5725,7 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         }
         // kind 'empty' (server reachable, genuinely new) or 'failed' for a downloaded book
         // (offline-first, never started) → startAt stays 0, which is correct.
-      } else {
+      } else if (chosen) {
         // An explicit place (a chapter tap, a bookmark, a deep link) skips the resume lookup,
         // so what it gives comes from what this device knows of the book: the saved speed
         // (starting at the default would save the default over the book's own), and on Sync
@@ -5734,12 +5735,10 @@ const playerStore = createStore<PlayerState>()((set, get) => ({
         const known = await knownProgress(connectionId, libraryId, book.rel_path);
         const saved = known.newest?.playback_speed ?? 0;
         if (!askedSpeed && saved > 0) speed = clampRate(saved);
-        // Of a play going on, only the speed: another device's place, or its finish, is the pick-up
-        // check's to follow.
-        if (known.newest?.finished && chosen) unfinish = true;
+        if (known.newest?.finished) unfinish = true;
         // The server's own row, also when the page showed this device's newer place (a
         // record of this device's reads as version 0, and would acknowledge nothing).
-        if (chosen && known.row && known.row.version > 0 && usesListeningSync(connectionId)) {
+        if (known.row && known.row.version > 0 && usesListeningSync(connectionId)) {
           await ackVersion(
             connectionId,
             libraryId,
@@ -7594,9 +7593,7 @@ async function playOnNow(
         undefined,
         askedAt,
         started,
-        // No place the listener chose: a row the lists read since, another device's further on, is
-        // the check's to follow or offer, never acknowledged here (fe#750).
-        true,
+        true, // `goesOn`: no place the listener chose
       )
       .catch((err: unknown) => console.warn('[player] could not play on past the download', err));
     // A play of this book pressed before it loaded ended it, and asks for the same: again.

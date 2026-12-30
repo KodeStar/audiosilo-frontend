@@ -80,7 +80,7 @@ const mockClient = {
   streamUrl: (_lib: number, path: string) => `stream:${path}`,
   authHeaders: () => ({}),
   addHistory: async () => {},
-  server: async () => mockAnswer(() => ({ capabilities: { listening_sync: mockListening } })),
+  serverInfo: async () => mockAnswer(() => ({ capabilities: { listening_sync: mockListening } })),
   chapters: async () => mockAnswer(() => served),
   getProgress: async () => mockAnswer(() => mockRow),
   // Last write wins.
@@ -112,8 +112,9 @@ import { qk } from '@/api/query-keys';
 import { noteFailure, noteSuccess } from '@/api/reachability';
 import { engine as downloadEngine } from '@/downloads/engine';
 import { useDownloads } from '@/downloads/store';
+import { contentKeyOf } from '@/lib/content-key';
 import { AndroidEngine, turns } from '@/testing/android-engine';
-import { download, served, short } from '@/testing/partial-download';
+import { download, ref, served, short } from '@/testing/partial-download';
 
 import { resetAckedForTests } from './acked-here';
 import { resetOutboxForTests } from './listening-outbox';
@@ -152,7 +153,7 @@ const here = () => selectBookPosition(usePlayer.getState());
 
 /** Starts the downloaded book with no network, from `position` (a chapter tap) or its own place. */
 async function startOffline(entry = short(), position?: number) {
-  useDownloads.setState({ entries: { 'c1:2:B': entry } });
+  useDownloads.setState({ entries: { [contentKeyOf(ref)]: entry } });
   mockOnline = false;
   const { book, chapters } = entry.manifest!;
   await usePlayer.getState().playBook('c1', 2, book, chapters ?? undefined, position);
