@@ -2537,7 +2537,7 @@ media GETs only.
   lengths, `smartSpeed`, `voiceBoost`, `headphoneKeys`), `setCarSnapshot(json)`, `getLoadedBook()` (Android; iOS
   null) and `consumePendingBookmarks()` (Android; iOS `[]`), `endCarPlay(id)` (Android),
   `tickIn(ms)` (Android) and `holdPlayAtEnd(held)`, all optional (an older binary has none);
-  events `onRemoteMove`, `onRateChange`, `onRemotePause` (Android), `onPlayAtEnd`, `onTick`
+  events `onRemoteMove`, `onRateChange`, `onRemotePause` (iOS only at a held end), `onPlayAtEnd`, `onTick`
   (Android), `onRemoteBookmark`, `onCarConnection`, `onCarPlayRequest`, `onCarPlayCancel` and `onCarPlayLoaded` (Android), `onProgress.silenceSaved` and `onProgress.trackIndex` (the file
   the tick is in, both platforms: Media3 reports a new item's place before its item change, so
   `TimelineMap.sample` names the file, and the service takes the tick under it, never the old
@@ -4540,11 +4540,13 @@ the full write-up is the docs' `docs-developers/frontend/native-integrations.md`
     fe#752), not to JS, CarPlay or Now Playing (`isPlaying`), until a load or a move back into the
     queue, which always tells a state of its own (`skip`). Its place meanwhile is the last file's
     end (`TransportReports.place`), in Now Playing and a CarPlay bookmark too, where the empty
-    player itself reads 0:00. A queue whose last file failed never says `ended`
-    (`TransportReports.playedOut`): AVQueuePlayer drops a failed item as it does a played one, and
-    the book would be finished with that file unheard. It is a dead stream, told as `loading` until
-    the stall watchdog's `error`, with JS still at the last place heard. The server telling the
-    book's end while a queue built without it plays makes that queue partial in place
+    player itself reads 0:00. No state tells of a pause there either, so a call that begins or
+    headphones that go are told apart (`onRemotePause`, `pauseByPhone`): the play-on below, still
+    asking its server, would start over the call or out loud. A queue whose last file failed never
+    says `ended` (`TransportReports.playedOut`): AVQueuePlayer drops a failed item as it does a
+    played one, and the book would be finished with that file unheard. It is a dead stream, told as
+    `loading` until the stall watchdog's `error`, with JS still at the last place heard. The server
+    telling the book's end while a queue built without it plays makes that queue partial in place
     (`markPartial`).
     **Played out before JS took over** (Android, fe#748): with the app ended, a headset's Play
     resumes a book waiting at its download's end in the service alone, which reaches that end before

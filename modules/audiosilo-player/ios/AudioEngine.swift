@@ -830,7 +830,7 @@ final class AudioEngine: NSObject {
     case .began:
       // Capture intent *before* pausing (pause() clears wantsPlay).
       wasPlayingBeforeInterruption = isPlaying
-      pause()
+      pauseByPhone()
     case .ended:
       // Only auto-resume if we were actually playing when the interruption began.
       // The charging chime (and other brief system sounds) fire an interruption
@@ -852,7 +852,15 @@ final class AudioEngine: NSObject {
     guard let info = n.userInfo,
           let raw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
           let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
-    if reason == .oldDeviceUnavailable { pause() } // e.g. headphones unplugged
+    if reason == .oldDeviceUnavailable { pauseByPhone() } // e.g. headphones unplugged
+  }
+
+  /// The phone stops the sound (a call begins, the headphones go). At the end of a queue JS plays on
+  /// from (`holdsPlayAtEnd`) no state tells of it (`playerState`), and JS may be asking its server for
+  /// the rest: told, or that rest would start over the call or out loud.
+  private func pauseByPhone() {
+    if holdsPlayAtEnd, queueRanOut { send("onRemotePause", [:]) }
+    pause()
   }
 
   // MARK: Remote commands
