@@ -3,11 +3,13 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import type { Chapter, Progress } from '@/api/types';
+import { selectIsLoaded } from '@/components/player/playing-target';
 import { Button } from '@/components/ui/button';
 import { Text } from '@/components/ui/text';
+import { holdsPlace } from '@/playback/book-queue';
 import { describePlace, offerOf, type PlaceOffer, settledOffers } from '@/playback/place-reconcile';
 import { answerOffer, getDeviceId, type ProgressSave, readMirror } from '@/playback/progress-sync';
-import { answerAfterSpan } from '@/playback/store';
+import { answerAfterSpan, usePlayer } from '@/playback/store';
 import { tabularNums } from '@/theme/tabular-nums';
 
 export type Target = { connectionId: string; libraryId: number; path: string };
@@ -17,7 +19,9 @@ export type Target = { connectionId: string; libraryId: number; path: string };
  * the server's row, this device's acknowledged version and answered offers), measured from
  * `here` (where a press on the primary plays from), else null; undefined while this device's
  * id and mirror are still being read for a row that may hold one (nothing else offers
- * meanwhile: `PlaceOfferLine`). Reads them once per row.
+ * meanwhile: `PlaceOfferLine`). Reads them once per row. Null too while the book is loaded from
+ * a partial download that ends before the place, as for the player's toast (`offerLoadedPlace`):
+ * a press would land at that end on the row's version and move the other device's place back.
  */
 export function useListeningOffer(
   target: Target,
@@ -29,6 +33,7 @@ export function useListeningOffer(
   >(null);
   const { connectionId, libraryId, path } = target;
   const version = row?.version;
+  const queue = usePlayer((s) => (selectIsLoaded(target)(s) ? s.nowPlaying?.queue : undefined));
   useEffect(() => {
     if (!row?.other_place && !row?.device_id) return;
     let live = true;
@@ -45,7 +50,9 @@ export function useListeningOffer(
   if (!row || mine === 'unread') return null;
   if (!mine) return row.other_place || row.device_id ? undefined : null;
   const from = here ?? mine.mirror?.position ?? row.position;
-  return offerOf(row, mine.deviceId, mine.mirror?.ack_version, from, settledOffers(mine.mirror));
+  const { deviceId, mirror } = mine;
+  const offer = offerOf(row, deviceId, mirror?.ack_version, from, settledOffers(mirror));
+  return offer && queue && !holdsPlace(queue, offer.position) ? null : offer;
 }
 
 /**
